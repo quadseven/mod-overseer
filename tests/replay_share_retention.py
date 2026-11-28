@@ -118,6 +118,14 @@ class BridgeReadDriftTest(unittest.TestCase):
             )
 
 
+# Needs a MySQL server, which check.decisions.yml starts and marks with
+# OVERSEER_MYSQL_REPLAY=1. A lane machine has none, so this class skips there
+# and says so, as the migration replay in scripts/check-locally.sh does; the
+# source checks above still run everywhere.
+@unittest.skipUnless(
+    os.environ.get("OVERSEER_MYSQL_REPLAY") == "1",
+    "needs the MySQL server CI starts (OVERSEER_MYSQL_REPLAY unset)",
+)
 class ShareRetentionReplayTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
