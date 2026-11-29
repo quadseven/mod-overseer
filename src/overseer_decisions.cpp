@@ -9015,6 +9015,8 @@ RoamRefusal IndividualRoamRefusal(IndividualRoamFacts const& facts)
         return RoamRefusal::FamilyLinked;
     if (!facts.ownAim.empty())
         return RoamRefusal::HasErrand;
+    if (facts.apartFromLeader)
+        return RoamRefusal::OtherMap;
     if (facts.now < facts.offUntil)
         return RoamRefusal::DeathLimit;
     if (!ZoneBandAdmits(facts.zoneHasBand, facts.zoneBandTop, facts.level))
@@ -9036,6 +9038,8 @@ char const* RoamRefusalName(RoamRefusal refusal)
             return "family linked";
         case RoamRefusal::HasErrand:
             return "has an errand";
+        case RoamRefusal::OtherMap:
+            return "on another map than its leader";
         case RoamRefusal::DeathLimit:
             return "death limit";
         case RoamRefusal::OutOfBand:

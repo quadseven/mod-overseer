@@ -118,6 +118,30 @@ int main()
         Check(IndividualRoamRefusal(f) == RoamRefusal::OutOfBand,
               "a zone the table has no band for is refused");
     }
+    {
+        // mod-overseer#1143, measured on the dev realm 2026-11-26 to 27: a
+        // level 60 member landed beside its leader on map 1, was granted the
+        // roam in a zone below its band, was back on map 0 within the hour,
+        // and the grant kept DriveCatchUp from ever starting its crossing for
+        // 5 h 25 min. A roam is fenced to the leader's map.
+        auto f = Roaming();
+        f.apartFromLeader = true;
+        Check(!IndividualRoams(f), "a member on another map than its leader does not roam");
+        Check(IndividualRoamRefusal(f) == RoamRefusal::OtherMap, "and the other map is named");
+        Check(std::string(RoamRefusalName(RoamRefusal::OtherMap)) == "on another map than its leader",
+              "the refusal reads as what it is");
+        Check(RoamRefusalIsSaid(RoamRefusal::OtherMap), "and it is said once when it changes");
+        Check(IndividualRoamStep(true, IndividualRoams(f)) == RoamStep::TakeBack,
+              "a roamer that ends up on another map has its grant taken back");
+        f.ownAim = "at:1:1,2,3";
+        Check(IndividualRoamRefusal(f) == RoamRefusal::HasErrand,
+              "an errand is still named first: its own rule walks it");
+    }
+    {
+        IndividualRoamFacts const nothingKnown;
+        Check(!nothingKnown.apartFromLeader,
+              "an unread leader map is not a split: the roam answers as it did before");
+    }
 
     // --- the take-back ---------------------------------------------------------
     Check(IndividualRoamStep(false, true) == RoamStep::Grant, "not holding it and allowed: grant");
