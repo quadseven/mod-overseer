@@ -121,6 +121,9 @@ run_decisions() {
     "$workdir/$name"
   done
   test "$found" = 1 || { echo "no tests/test_*.cpp found" >&2; return 1; }
+  if [ "${OVERSEER_MYSQL_REPLAY:-}" = 1 ]; then
+    python3 -B tests/replay_raid_first_clear_evidence.py "$workdir/test_raid_first_clear_evidence"
+  fi
 }
 
 run_adapter() {
