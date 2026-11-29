@@ -107,6 +107,13 @@ int main()
     Check(Has(refresh, "enabled ? ReadFamilyLinks() : FamilyLinkRead()"),
           "the roster is read only while the switch is on");
     Check(Has(refresh, "facts.enabled = enabled;"), "the switch reaches the pure rule");
+    Check(Has(refresh, "ObjectAccessor::FindPlayer(group->GetLeaderGUID())") &&
+              Has(refresh, "facts.apartFromLeader =\n"
+                           "                    leader && leader != bot && "
+                           "leader->GetMapId() != bot->GetMapId();"),
+          "the roam is asked whether the member stands on its leader's map (#1143)");
+    Check(Before(refresh, "facts.apartFromLeader =", "OverseerDecisions::IndividualRoamRefusal(facts)"),
+          "and the map is read before the refusal is asked");
     Check(Count(text, "_individualRoams.insert(") == 1 &&
               Has(refresh, "_individualRoams.insert(name);"),
           "one statement in the whole file puts a name in the set, and it is in this poll");

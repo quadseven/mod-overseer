@@ -30881,8 +30881,9 @@ private:
     // Overseer.Individual.Enable, off by default. A follower of a family on no
     // dungeon or raid job, with an empty errand column, is handed `new rpg`
     // only while the zone it stands in tops out at most one level above it.
-    // Leaving the zone, the family re-linking, the switch going off, an aim in
-    // its column or more than three deaths in five minutes takes it back, and
+    // Leaving the zone or its leader's map (#1143), the family re-linking, the
+    // switch going off, an aim in its column or more than three deaths in five
+    // minutes takes it back, and
     // the follow drive walks it to its leader from the next party poll.
     //
     // WITH THE SWITCH OFF AND NO GRANT OUTSTANDING THIS RETURNS AT ONCE: no
@@ -30937,6 +30938,19 @@ private:
             // The column as this poll read it, or an aim claimed since.
             auto const aim = aims.find(name);
             facts.ownAim = aim != aims.end() ? aim->second : _travelAims.TargetFor(name);
+            // ON ITS LEADER'S MAP (#1143). A roamer that wandered onto a boat
+            // landed on the other continent still holding its grant, and the
+            // grant kept DriveCatchUp from starting its crossing back for over
+            // five hours. Off the leader's map the grant is refused, so it is
+            // taken back and the crossing drive takes the member home. A
+            // leader not in the world is not read as a split.
+            {
+                Group* const group = bot->GetGroup();
+                Player* const leader =
+                    group ? ObjectAccessor::FindPlayer(group->GetLeaderGUID()) : nullptr;
+                facts.apartFromLeader =
+                    leader && leader != bot && leader->GetMapId() != bot->GetMapId();
+            }
             // THE BAND OF THE GROUND IT STANDS ON, FOR ITS SIDE. Never inside a
             // dungeon, a raid or a battleground, whatever the table holds for
             // that map: individual mode is for the open world.

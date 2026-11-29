@@ -10104,6 +10104,12 @@ struct IndividualRoamFacts
     // The member's own `travel_npc`. Any aim is an errand, a catch-up, an
     // escort or a run's claim, and each of those has its own rule.
     std::string ownAim;
+    // The member is on another map than its party's leader (#1143). A roam
+    // is fenced to the leader's map: a roamer that boards a boat by wandering
+    // onto it would otherwise keep its grant on the far continent, and the
+    // grant keeps DriveCatchUp from starting its crossing back. False when the
+    // leader is not read, so an unread leader changes nothing.
+    bool apartFromLeader{false};
     // The band of the zone the member stands in, for the member's side.
     bool zoneHasBand{false};
     uint32_t zoneBandTop{0};
@@ -10122,6 +10128,7 @@ enum class RoamRefusal
     Leader,
     FamilyLinked,
     HasErrand,
+    OtherMap,
     DeathLimit,
     OutOfBand,
 };
