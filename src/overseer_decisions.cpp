@@ -11231,6 +11231,45 @@ std::string TravelTargetExplanation(TravelTargetChoice const& choice,
 }
 
 
+unsigned DeathsAlongWalk(std::vector<LiquidDeathSpot> const& deaths, uint32_t mapId,
+                         float fromX, float fromY, float toX, float toY,
+                         DeathCrossingLimits const& limits)
+{
+    float const dx = toX - fromX;
+    float const dy = toY - fromY;
+    float const span2 = dx * dx + dy * dy;
+    float const corridor2 = limits.corridorYards * limits.corridorYards;
+    float const clear2 = limits.startClearYards * limits.startClearYards;
+    unsigned count = 0;
+    for (LiquidDeathSpot const& death : deaths)
+    {
+        if (death.mapId != mapId)
+            continue;
+        float const ox = death.x - fromX;
+        float const oy = death.y - fromY;
+        // Where the walker already stands is not ground the walk crosses.
+        if (ox * ox + oy * oy <= clear2)
+            continue;
+        // The nearest point of the walk itself, clamped to its two ends: a
+        // death past either end is not on the way.
+        float t = span2 > 0.f ? (ox * dx + oy * dy) / span2 : 0.f;
+        t = std::max(0.f, std::min(1.f, t));
+        float const px = ox - dx * t;
+        float const py = oy - dy * t;
+        if (px * px + py * py <= corridor2)
+            ++count;
+    }
+    return count;
+}
+
+bool WalkCrossesDeathGround(std::vector<LiquidDeathSpot> const& deaths, uint32_t mapId,
+                            float fromX, float fromY, float toX, float toY,
+                            DeathCrossingLimits const& limits)
+{
+    return limits.minDeaths &&
+           DeathsAlongWalk(deaths, mapId, fromX, fromY, toX, toY, limits) >= limits.minDeaths;
+}
+
 char const* KillerKindName(KillerKind kind)
 {
     switch (kind)

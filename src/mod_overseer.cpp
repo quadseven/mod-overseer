@@ -16416,6 +16416,40 @@ private:
         return C::IsOutsideClassic(mapId, zoneId);
     }
 
+    // THE LIQUID DEATH LEDGER (wow-overseer#2536): self deaths in magma or
+    // slime over the bridge's own seven-day window, read from overseer_death
+    // at most once per LIQUID_DEATH_READ_SECONDS rather than once per resolve,
+    // for the reason ReadZoneDeaths gives. A schema without `liquid_type`, or
+    // any failed read, leaves the last reading (empty at start), so the gate
+    // below refuses nothing it cannot read: the check is advisory.
+    static constexpr std::time_t LIQUID_DEATH_READ_SECONDS = 300;
+    static constexpr uint32 LIQUID_DEATH_WINDOW_DAYS = 7;
+
+    static std::vector<OverseerDecisions::LiquidDeathSpot> const& LiquidDeathSpots(std::time_t now)
+    {
+        static std::vector<OverseerDecisions::LiquidDeathSpot> spots;
+        static std::time_t readAt = 0;
+        if (readAt && now - readAt < LIQUID_DEATH_READ_SECONDS)
+            return spots;
+        readAt = now;
+        QueryResult result = CharacterDatabase.Query(
+            "SELECT map, pos_x, pos_y FROM overseer_death WHERE killer_type = 'self' "
+            "AND liquid_type IN ('magma', 'slime') "
+            "AND created_at >= NOW() - INTERVAL {} DAY",
+            LIQUID_DEATH_WINDOW_DAYS);
+        if (!result)
+            return spots;
+        std::vector<OverseerDecisions::LiquidDeathSpot> fresh;
+        do
+        {
+            Field* fields = result->Fetch();
+            fresh.push_back({fields[0].Get<uint16>(), fields[1].Get<float>(),
+                             fields[2].Get<float>()});
+        } while (result->NextRow());
+        spots.swap(fresh);
+        return spots;
+    }
+
     bool ResolveTravelTarget(Player* bot, std::string const& target,
                              uint32& outEntry, WorldPosition& outPos,
                              uint32 wantSkill = 0, std::string* outSaid = nullptr)
@@ -16901,6 +16935,31 @@ private:
                 candidates[shortlist[k]].routeRunYards = verdict.longestLethalRunYards;
                 candidates[shortlist[k]].routeLevel = verdict.worstLevel;
             }
+        }
+
+        // AND WHETHER THE WALK TO EACH CROSSES GROUND THE FAMILY BURNED ON
+        // (wow-overseer#2536). Asked of every counter still in the running,
+        // not only the shortlist: the deaths are a short list read on their
+        // own clock, and a holder past the shortlist would otherwise be chosen
+        // unmeasured. Town counters only - the raid run's bag walk and the
+        // dungeon run's TOWN step claim those keywords in this module, out of
+        // the bridge's reach. A crossing reads as a route this character
+        // cannot survive, so the next holder is chosen, or none.
+        if (townCounterRole)
+        {
+            std::vector<OverseerDecisions::LiquidDeathSpot> const& burned =
+                LiquidDeathSpots(std::time(nullptr));
+            if (!burned.empty())
+                for (std::size_t i = 0; i < candidates.size(); ++i)
+                {
+                    if (!candidates[i].mayInteract || candidates[i].guardCount ||
+                        !candidates[i].routeSurvivable)
+                        continue;
+                    if (OverseerDecisions::WalkCrossesDeathGround(
+                            burned, mapId, fromX, fromY, spawns[i]->x, spawns[i]->y,
+                            OverseerDecisions::TOWN_WALK_DEATH_LIMITS))
+                        candidates[i].routeSurvivable = false;
+                }
         }
 
         OverseerDecisions::TravelTargetChoice const choice =
