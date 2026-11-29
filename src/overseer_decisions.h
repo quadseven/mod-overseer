@@ -12763,6 +12763,51 @@ TravelTargetChoice ChooseTravelTarget(std::vector<TravelTargetCandidate> const& 
 std::string TravelTargetExplanation(TravelTargetChoice const& choice,
                                     std::vector<TravelTargetCandidate> const& candidates);
 
+// GROUND THE FAMILY BURNED ON IS NOT A WALK TO A COUNTER (wow-overseer#2536).
+//
+// The bridge refuses a keyword aim whose nearest holder lies past its death
+// discs, but only for the aims it writes itself. The raid run's bag walk and
+// the dungeon run's TOWN step claim `vendor` in this module, and the resolver
+// then picked the nearest vendor whatever lay between: on the dev realm a
+// leader on Blackrock Mountain's south face was sent through the lava band
+// inside the mountain to entry 14437 and died there again and again.
+//
+// A self death in magma or slime is a place, not a creature, so the guard and
+// route sweeps never see it. This counts such deaths (the caller reads them
+// from overseer_death) that lie within `corridorYards` of the straight walk,
+// and the walk is refused once `minDeaths` of them are on it. Deaths within
+// `startClearYards` of the walker are where it already stands, not ground it
+// crosses, so a walker in the band is not pinned there by them. Lines, not
+// routes, as the bridge's own discs: a refusal means "pick another counter or
+// none", never "route round it". Drowning is left out for the bridge's reason:
+// water deaths sit in every lake.
+struct LiquidDeathSpot
+{
+    uint32_t mapId{0};
+    float x{0.f};
+    float y{0.f};
+};
+
+struct DeathCrossingLimits
+{
+    float corridorYards;
+    unsigned minDeaths;
+    float startClearYards;
+};
+
+// Three deaths as the floor: the bridge's discs start at two, and a counter
+// walk past two stray accidents beside a city forge is still the common case.
+// Sixty yards is the bridge's disc margin.
+constexpr DeathCrossingLimits TOWN_WALK_DEATH_LIMITS{60.f, 3, 40.f};
+
+unsigned DeathsAlongWalk(std::vector<LiquidDeathSpot> const& deaths, uint32_t mapId,
+                         float fromX, float fromY, float toX, float toY,
+                         DeathCrossingLimits const& limits);
+
+bool WalkCrossesDeathGround(std::vector<LiquidDeathSpot> const& deaths, uint32_t mapId,
+                            float fromX, float fromY, float toX, float toY,
+                            DeathCrossingLimits const& limits);
+
 
 // -------------------------------------------- who the kill hooks named --
 //
