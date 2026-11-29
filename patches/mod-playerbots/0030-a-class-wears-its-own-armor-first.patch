@@ -1,0 +1,152 @@
+Subject: [PATCH] equip: a class wears its own armor first
+
+WHY THIS PATCH EXISTS
+
+wow-overseer#2623. On the dev realm, 54 of the 65 warriors, paladins,
+hunters, shamans and druids of level 20 or more in the two guilds wear a
+lighter armor type than their class in 2 or more of the 8 body armor slots
+(read 2026-11-28; 34 of 44 at the first read). The bridge's equip scoring
+already prefers the class's own armor (wow-overseer#2695), and the pieces are
+in reach: dozens of those characters carry a heavier piece of their own armor
+type in their own bags. They are refused here.
+
+ItemUsageValue::QueryItemUsageForEquip decides "is it an upgrade" on the
+StatsWeightCalculator score alone:
+
+    bool isBetter = false;
+    if (itemScore > oldScore)
+        isBetter = true;
+
+and StatsWeightCalculator prices armor at 0.001 a point, so the armor type
+counts for nothing. RandomItemMgr::CanEquipArmor knows the class's own armor
+(plate for a warrior or paladin from 40, mail for a hunter or shaman from 40),
+but in this loop its answer is overwritten by the score test
+(`shouldEquipInSlot = itemScore > oldScore * EquipUpgradeThreshold`).
+
+Two consequences, both measured in the bridge log 2026-11-25 to 2026-11-29:
+
+  * mod-overseer refuses an `e` the bot's own upgrade pass would undo
+    (mod-overseer#954), reading this verdict. A plate piece the bridge asks a
+    paladin to put on over a mail or cloth one is refused when it scores a
+    hair lower: "the bot keeps Slayer's Cuffs: Alabaster Plate Vambraces
+    scores 9.92 against 10.48" (a level 60 paladin, mail worn), "the bot
+    keeps Mindthrust Bracers: Heavy Lamellar Vambraces scores 7.41 against
+    7.62" (a level 60 paladin, cloth worn): eight heavier-over-lighter
+    refusals in four days.
+  * The bot's own upgrade pass replaces a worn plate piece with any cloth or
+    leather piece that scores 10 percent more.
+
+WHAT IT CHANGES
+
+Between two body armor pieces of different subclasses where the heavier one
+is no heavier than the class's own armor, the class's own armor wins the
+slot unless the lighter piece scores more than 1 / 0.8 = 1.25 times it:
+
+  * a heavier piece (up to the class's own) is better when it scores more
+    than zero and at least 0.8 of the worn lighter piece: ITEM_USAGE_REPLACE;
+  * a lighter piece is better than a worn heavier one only when 0.8 of its
+    score still beats the worn piece (and the upgrade threshold for an
+    equip).
+
+One factor both ways, so a piece put on for its armor is never taken off for
+the lighter piece it replaced. Cloaks, shields, jewelry, weapons, two pieces
+of one subclass, and armor above the class's own are scored as before.
+
+WHAT WOULD LET THIS PATCH BE DELETED
+
+Upstream pricing the class's own armor type in the equip verdict.
+
+APPLIES TO
+
+    mod-playerbots @ 40884e9c135c1daf27ffd894a6047502a5701130
+    src/Ai/Base/Value/ItemUsageValue.cpp, ItemUsageValue::QueryItemUsageForEquip
+    Replayed by tests/replay_armor_class.py against the pinned file
+    (tests/fixtures/armor_class/ItemUsageValue.cpp).
+
+diff --git a/src/Ai/Base/Value/ItemUsageValue.cpp b/src/Ai/Base/Value/ItemUsageValue.cpp
+index 516fdec..72eef2e 100644
+--- a/src/Ai/Base/Value/ItemUsageValue.cpp
++++ b/src/Ai/Base/Value/ItemUsageValue.cpp
+@@ -19,6 +19,56 @@
+ 
+ #include <unordered_set>
+ 
++// mod-overseer: A CLASS WEARS ITS OWN ARMOR FIRST (wow-overseer#2623).
++// The armor subclass a class wears as its own at a level: the table
++// RandomItemMgr::CanEquipArmor reads (plate for a warrior or paladin from 40,
++// mail for a hunter or shaman from 40).
++static uint32 OwnArmorSubClass(uint8 cls, uint8 level)
++{
++    switch (cls)
++    {
++        case CLASS_WARRIOR:
++        case CLASS_PALADIN:
++            return level >= 40 ? ITEM_SUBCLASS_ARMOR_PLATE : ITEM_SUBCLASS_ARMOR_MAIL;
++        case CLASS_DEATH_KNIGHT:
++            return ITEM_SUBCLASS_ARMOR_PLATE;
++        case CLASS_HUNTER:
++        case CLASS_SHAMAN:
++            return level >= 40 ? ITEM_SUBCLASS_ARMOR_MAIL : ITEM_SUBCLASS_ARMOR_LEATHER;
++        case CLASS_ROGUE:
++        case CLASS_DRUID:
++            return ITEM_SUBCLASS_ARMOR_LEATHER;
++        default:
++            return ITEM_SUBCLASS_ARMOR_CLOTH;
++    }
++}
++
++// +1 when `item` is heavier body armor than `old` and no heavier than the
++// class's own, -1 when it is lighter than `old` and `old` is no heavier than
++// the class's own, 0 otherwise (not both body armor, a cloak, the same
++// subclass, or armor above the class's own).
++static int OwnArmorOrder(ItemTemplate const* item, ItemTemplate const* old, uint8 cls, uint8 level)
++{
++    if (item->Class != ITEM_CLASS_ARMOR || old->Class != ITEM_CLASS_ARMOR)
++        return 0;
++    if (item->InventoryType == INVTYPE_CLOAK || old->InventoryType == INVTYPE_CLOAK)
++        return 0;
++    if (item->SubClass < ITEM_SUBCLASS_ARMOR_CLOTH || item->SubClass > ITEM_SUBCLASS_ARMOR_PLATE ||
++        old->SubClass < ITEM_SUBCLASS_ARMOR_CLOTH || old->SubClass > ITEM_SUBCLASS_ARMOR_PLATE)
++        return 0;
++    uint32 const own = OwnArmorSubClass(cls, level);
++    if (item->SubClass > old->SubClass && item->SubClass <= own)
++        return 1;
++    if (item->SubClass < old->SubClass && old->SubClass <= own)
++        return -1;
++    return 0;
++}
++
++// The share of the lighter piece's score the class's own armor needs to win
++// the slot. One factor both ways, so a piece put on for its armor is never
++// taken off again for the lighter piece it replaced.
++static float const OWN_ARMOR_SCORE_SHARE = 0.8f;
++
+ ItemUsage ItemUsageValue::Calculate()
+ {
+     ParsedItemUsage const parsed = GetItemIdFromQualifier();
+@@ -332,6 +382,25 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto,
+         bool isBetter = false;
+         if (itemScore > oldScore)
+             isBetter = true;
++
++        // mod-overseer (wow-overseer#2623): between two body armor pieces of
++        // different subclasses, the class's own armor wins the slot unless the
++        // lighter piece scores more than 1 / OWN_ARMOR_SCORE_SHARE times it.
++        // The score alone (armor is priced at 0.001) let a higher-scored cloth
++        // or leather piece keep a plate wearer's slot, and refused the plate
++        // piece the bridge asked it to put on.
++        int const armorOrder = OwnArmorOrder(itemProto, oldItemProto, bot->getClass(), bot->GetLevel());
++        if (armorOrder > 0)
++        {
++            isBetter = itemScore > 0.0f && itemScore >= oldScore * OWN_ARMOR_SCORE_SHARE;
++            shouldEquipInSlot = isBetter;
++        }
++        else if (armorOrder < 0)
++        {
++            isBetter = itemScore * OWN_ARMOR_SCORE_SHARE > oldScore;
++            shouldEquipInSlot = isBetter && itemScore * OWN_ARMOR_SCORE_SHARE >
++                                                oldScore * sPlayerbotAIConfig.EquipUpgradeThreshold;
++        }
+         // else if (newItemPower == oldScore && itemProto->Quality > oldItemProto->Quality)
+         //     isBetter = true;
+         // else if (newItemPower == oldScore && itemProto->Quality == oldItemProto->Quality && itemProto->ItemId >

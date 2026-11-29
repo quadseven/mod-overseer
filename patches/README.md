@@ -207,6 +207,17 @@ quest item is the reason the corpse was opened, so neither is skipped that way
 any more (#1424: Blackrock Depths' Prison Cell Key and Ironfel). The core's own
 store check still refuses an item with no room.
 
+**`mod-playerbots/0030-a-class-wears-its-own-armor-first.patch` fixes
+upstream behaviour** - dropping it costs the fix and nothing else.
+`ItemUsageValue::QueryItemUsageForEquip` judged an armor upgrade on the stat
+score alone, and that score prices armor at 0.001 a point, so a paladin kept a
+cloth or mail piece over a plate one that scored a hair lower, and swapped worn
+plate for cloth that scored 10 percent more (wow-overseer#2623). Between two
+body armor pieces of different subclasses the class's own armor now wins unless
+the lighter piece scores more than 1.25 times it; cloaks, shields, jewelry,
+weapons and same-subclass pieces are scored as before. Proven by
+`tests/replay_armor_class.py`.
+
 **`mod-playerbots/0024-the-legacy-quests-keep-their-log-slot.patch` fixes
 upstream behaviour** - dropping it costs the fix and nothing else.
 `NewRpgBaseAction::OrganizeQuestLog` removes every dungeon-type quest and every
