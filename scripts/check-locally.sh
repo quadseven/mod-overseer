@@ -76,7 +76,6 @@ run_decisions() {
   python3 -B tests/replay_dismount_fall.py
   python3 -B tests/replay_errand_death_owner.py
   python3 -B tests/replay_mail_batch.py
-  python3 -B tests/replay_share_retention.py
   python3 -B tests/test_route_cost_build_input.py
   python3 -B tests/test_route_cost_replay.py
   python3 -B tests/test_share_refusal_contract.py
@@ -113,6 +112,8 @@ run_decisions() {
   scratch_dirs+=("$workdir")
   # Compiled once and linked into every test, as check.decisions.yml does.
   g++ -std=c++17 -Wall -Wextra -Isrc -c src/overseer_decisions.cpp -o "$workdir/overseer_decisions.o"
+  CXX=g++ OVERSEER_DECISIONS_OBJECT="$workdir/overseer_decisions.o" \
+    python3 -B tests/replay_share_retention.py
   for test_src in tests/test_*.cpp; do
     found=1
     name="$(basename "$test_src" .cpp)"
