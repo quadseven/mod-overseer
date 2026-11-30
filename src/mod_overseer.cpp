@@ -44130,12 +44130,15 @@ private:
         // THE MARK IS A POSITION AND THE RATCHET TAKES ONE NUMBER, so the mark is
         // dropped here exactly as KeepRosterFollowing's stall check drops its
         // own, and for the same reason.
+        //
+        // A STOPPED MODULE'S YARDS ARE NOT PROGRESS, WHOEVER HOLDS THE STOP
+        // (#1483). The stop text is the party-wide one read above, not the
+        // leader's alone, so a stop on another member is seen here too.
         float const movedFromMark =
             coord.clearMarked ? leader->GetExactDist2d(coord.clearX, coord.clearY) : 0.f;
         OverseerDecisions::RatchetVerdict const progress = OverseerDecisions::Ratchet(
             coord.clearProgress,
-            OverseerDecisions::DungeonClearWatchdogYards(movedFromMark,
-                                                         DungeonBrainStopReason(leader)),
+            OverseerDecisions::DungeonClearWatchdogYards(movedFromMark, stopReason),
             now, DUNGEON_CLEAR_RATCHET);
 
         if (!coord.clearMarked || progress.progressed)
@@ -44314,9 +44317,16 @@ private:
         // BUT ONLY WHEN THE INSTANCE MASK DOES NOT CONTRADICT IT (#1514). The
         // module's boss list can be shorter than the map's: run 1903593 on map 230
         // was booked 'complete' at mask 495 with the Emperor alive.
+        //
+        // THE STOP TEXT IS THE PARTY'S, READ AGAIN HERE (#1483). The module logs
+        // its stop on its own elected leader, which need not be the run's
+        // leader, so a clear counted on another member read empty from the
+        // leader and the run was booked stalled. It is read after the refused
+        // skip above, so a stop the skip itself caused is the one booked.
+        std::string const endStopReason = PartyBrainStopReason(leader, states);
         if (coord.clearSkipRefused &&
             OverseerDecisions::DungeonModuleStopProvesComplete(
-                DungeonBrainStopReason(leader),
+                endStopReason,
                 OverseerDecisions::DungeonRunCompletion(
                     ExpectedEncounterMask(insideMapId, leader), CompletedEncounters(leader))))
         {
@@ -44327,13 +44337,13 @@ private:
                      "module's own count on map {} ({}), so EXIT walks the party out and "
                      "the row says complete rather than stalled",
                      coord.runNumber, coord.campaignId, insideMapId,
-                     OverseerDecisions::DungeonModuleStopWords(DungeonBrainStopReason(leader)));
+                     OverseerDecisions::DungeonModuleStopWords(endStopReason));
         }
         else
         {
             coord.stalledReason =
                 coord.clearSkipRefused
-                    ? OverseerDecisions::DungeonModuleStopWords(DungeonBrainStopReason(leader)) +
+                    ? OverseerDecisions::DungeonModuleStopWords(endStopReason) +
                           "; it refused 'dc skip' " + std::to_string(coord.clearSkips) +
                           " inside map " + std::to_string(insideMapId) +
                           " with nothing left it could reach"
