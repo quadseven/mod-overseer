@@ -24289,6 +24289,23 @@ private:
         return true;
     }
 
+    // DOES THE MOVER'S OWN PATH REACH THIS POINT (#1557)? The mover builds a
+    // path with the stock filter to the point it is handed. A long walkway step
+    // is handed only when that path is a whole navmesh path (no shortcut, no
+    // partial corridor, both ends on the mesh) that ends where it was asked.
+    // Unlike NavmeshRoutes, a two-point path is a route here: the point lies on
+    // a string-pulled corridor, so a straight line to it is a navmesh line.
+    static bool StockPathWalks(Player* bot, float x, float y, float z)
+    {
+        PathGenerator path(bot);   // PathGenerator.h:61
+        if (!path.CalculatePath(x, y, z))
+            return false;
+        G3D::Vector3 const& end = path.GetActualEndPosition();
+        return OverseerDecisions::WalkwayStockPathWalks(
+            static_cast<uint32>(path.GetPathType()) == static_cast<uint32>(PATHFIND_NORMAL),
+            end.x, end.y, end.z, x, y, z);
+    }
+
     // ------------------------------- THE WALKWAY TO LOTHOS RIFTWAKER (#1573) --
     //
     // See OverseerDecisions::MoltenCoreWalkway for the finding. The navmesh holds
@@ -24301,13 +24318,17 @@ private:
     // the aim's own polygon, is not a route. Nothing is written down but the two
     // seams; the corners come from the navmesh as it is loaded.
     //
-    // THE STEP IS SHORT (STEP_YARDS). The mover is handed one point and builds
-    // its own path to it with the stock filter, which cannot cross a sliver: it
-    // walks to the sliver's edge and, standing there, draws the last yards
-    // straight (PointMovementGenerator.cpp:66-92 takes the straight branch for a
-    // path of two points or fewer). A short step keeps that straight line on the
-    // walkway. NOT YET SEEN LIVE: the next rehearsal has to show a character
-    // cross both slivers.
+    // THE STEP IS SHORT (STEP_YARDS) NEAR A SLIVER. The mover is handed one
+    // point and builds its own path to it with the stock filter, which cannot
+    // cross a sliver: it walks to the sliver's edge and, standing there, draws
+    // the last yards straight (PointMovementGenerator.cpp:66-92 takes the
+    // straight branch for a path of two points or fewer). A short step keeps
+    // that straight line on the walkway. NOT YET SEEN LIVE: the next rehearsal
+    // has to show a character cross both slivers.
+    //
+    // ELSEWHERE IT IS LONG (W::LONG_STEP_YARDS, #1557 round 2), so it lasts the
+    // poll: an eight-yard step was walked in a second and the rest of every
+    // poll went to the bot's own wander, which walked seats off the route.
     static bool MoltenCoreWalkwayLeg(Player* bot, WorldPosition const& want,
                                       WorldPosition& step)
     {
@@ -24351,10 +24372,19 @@ private:
         filter.setIncludeFlags(W::INCLUDE_FLAGS);
         filter.setExcludeFlags(W::EXCLUDE_FLAGS);
 
+        // FROM FAR AWAY THE SEARCH AIMS AT THE NEARER GATE (#1557, round 2):
+        // past W::SEARCH_REACH_YARDS a search for Lothos runs out of nodes over
+        // the open ground outside the mountain. Each gate routes to him, and a
+        // walker at a gate is inside the reach, so it searches for him next.
+        OverseerDecisions::WalkwaySearchTarget const target =
+            OverseerDecisions::WalkwaySearchTargetFor(bot->GetPositionX(), bot->GetPositionY(),
+                                                      ax, ay, az);
+        char const* const toward = target.gate ? W::GATE_NAME[target.gateIndex] : "Lothos";
+
         // Detour's axes are (y, z, x) of the world's.
         float const extents[3] = {4.f, 6.f, 4.f};
         float const from[3] = {bot->GetPositionY(), bot->GetPositionZ(), bot->GetPositionX()};
-        float const to[3] = {ay, az, ax};
+        float const to[3] = {target.y, target.z, target.x};
         dtPolyRef startRef = 0;
         dtPolyRef endRef = 0;
         float startAt[3] = {};
@@ -24385,9 +24415,9 @@ private:
                 last = now;
                 LOG_INFO("module.overseer",
                          "overseer: '{}' has no Molten Core walkway route from ({:.1f}, {:.1f}, "
-                         "{:.1f}): {} ({} polygons searched to) (#1557)",
+                         "{:.1f}) toward {}: {} ({} polygons searched to) (#1557)",
                          bot->GetName(), bot->GetPositionX(), bot->GetPositionY(),
-                         bot->GetPositionZ(), refused, corridorSize);
+                         bot->GetPositionZ(), toward, refused, corridorSize);
             }
             return false;
         }
@@ -24413,7 +24443,8 @@ private:
                 return false;
         }
 
-        if (!OverseerDecisions::WalkwayRouteArrives(endAt[2], endAt[0], endAt[1], ax, ay, az))
+        if (!OverseerDecisions::WalkwayRouteArrives(endAt[2], endAt[0], endAt[1], target.x,
+                                                    target.y, target.z))
             return false;
 
         static constexpr int MAX_CORNERS = 64;
@@ -24427,8 +24458,22 @@ private:
         std::vector<OverseerDecisions::MailWalkPoint> points;
         for (int i = 0; i < cornerCount; ++i)
             points.push_back({cornerAt[i * 3 + 2], cornerAt[i * 3], cornerAt[i * 3 + 1]});
-        OverseerDecisions::FirstLegPick const pick = OverseerDecisions::PickFirstLegWaypoint(
-            points, W::STEP_YARDS, TRAVEL_FIRST_LEG_STRIDE_YARDS, TRAVEL_GROUND_DROP_YARDS);
+        // A STEP THAT LASTS THE POLL (#1557, round 2): see W::LONG_STEP_YARDS.
+        // An eight-yard step is walked in a second, the aim at a place then ends
+        // in an idle, and the bot's own wander walked the rest of every poll
+        // somewhere else. The long step stays short near a sliver, and is taken
+        // only when the stock path the mover will build reaches it; otherwise
+        // the short step is handed as before.
+        float stepYards = OverseerDecisions::WalkwayStepYards(points);
+        OverseerDecisions::FirstLegPick pick = OverseerDecisions::PickFirstLegWaypoint(
+            points, stepYards, TRAVEL_FIRST_LEG_STRIDE_YARDS, TRAVEL_GROUND_DROP_YARDS);
+        if (pick.found && stepYards > W::STEP_YARDS &&
+            !StockPathWalks(bot, pick.point.x, pick.point.y, pick.point.z))
+        {
+            stepYards = W::STEP_YARDS;
+            pick = OverseerDecisions::PickFirstLegWaypoint(
+                points, stepYards, TRAVEL_FIRST_LEG_STRIDE_YARDS, TRAVEL_GROUND_DROP_YARDS);
+        }
         if (!pick.found)
             return false;
         step = WorldPosition(want.GetMapId(), pick.point.x, pick.point.y, pick.point.z);
@@ -24440,10 +24485,11 @@ private:
         {
             last = now;
             LOG_INFO("module.overseer",
-                     "overseer: '{}' is walking the Molten Core walkway: {} navmesh polygons, "
-                     "{} corners, next step to ({:.1f}, {:.1f}, {:.1f}) (#1573)",
-                     bot->GetName(), corridorSize, cornerCount, pick.point.x, pick.point.y,
-                     pick.point.z);
+                     "overseer: '{}' is walking the Molten Core walkway toward {}: {} navmesh "
+                     "polygons, {} corners, next step to ({:.1f}, {:.1f}, {:.1f}), up to {:.0f} "
+                     "yards along (#1573, #1557)",
+                     bot->GetName(), toward, corridorSize, cornerCount, pick.point.x,
+                     pick.point.y, pick.point.z, stepYards);
         }
         return true;
     }
