@@ -3329,8 +3329,9 @@ bool DungeonRunAllThrough(std::vector<DungeonRunEntryState> const& members);
 std::string DungeonRunEntryBlockers(std::vector<DungeonRunEntryState> const& members,
                                     float doorstepYards);
 
-// PAST THIS A MEMBER IS NAMED BY ITS DISTANCE, not by "outside the trigger", so
-// a closed run says why that member was never going to arrive (#1316).
+// A MEMBER IS NAMED BY ITS DISTANCE, including one "outside the trigger", so a
+// closed run says which side of STAGED_INSIDE_DOORSTEP_YARDS and
+// STAGED_INSIDE_REACH_YARDS that member was on (#1316).
 constexpr float STAGED_INSIDE_REACH_YARDS = 4000.f;
 constexpr float STAGED_INSIDE_DOORSTEP_YARDS = 1000.f;
 constexpr time_t STAGED_INSIDE_LIVING_MEMBER_SECONDS = 5 * 60;

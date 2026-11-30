@@ -2562,7 +2562,8 @@ std::string DungeonRunEntryBlockers(std::vector<DungeonRunEntryState> const& mem
             why = std::to_string(static_cast<int>(member.distanceFromDoor)) + "y from the door";
         else if (!member.insideDoor.value_or(member.distanceFromDoor <= doorstepYards))
             why = member.insideDoor.has_value()
-                ? "outside the trigger"
+                ? "outside the trigger, " + std::to_string(static_cast<int>(member.distanceFromDoor))
+                    + "y from the door"
                 : std::to_string(static_cast<int>(member.distanceFromDoor)) + "y from the door";
         else
             why = "at the door, not through";
