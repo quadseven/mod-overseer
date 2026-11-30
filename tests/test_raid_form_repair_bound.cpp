@@ -108,6 +108,20 @@ int main()
           Has(gate, "RaidFormRepairStep::Unmovable") && Has(gate, "does not steer it"));
     Check("a timed-out walk is named and marked done",
           Has(gate, "RaidFormRepairStep::TimedOut") && Has(gate, "gave up the pre-FORM"));
+    // Each branch that gives up on a seat latches it as done for the order, so a
+    // later poll skips it rather than naming it again. Each is read from its own
+    // test to its own continue, so the insert in the other branch or in the
+    // repair path below cannot stand in for a missing one.
+    std::string const unmovableBranch = Between(
+        gate, "if (repairStep == OverseerDecisions::RaidFormRepairStep::Unmovable)", "continue;");
+    Check("the unmovable branch is found", !unmovableBranch.empty());
+    Check("the unmovable branch marks the seat done for the order",
+          Has(unmovableBranch, "run.repairAttempted.insert(name);"));
+    std::string const timedOutBranch = Between(
+        gate, "if (repairStep == OverseerDecisions::RaidFormRepairStep::TimedOut)", "continue;");
+    Check("the timed-out branch is found", !timedOutBranch.empty());
+    Check("the timed-out branch marks the seat done for the order",
+          Has(timedOutBranch, "run.repairAttempted.insert(name);"));
     Check("only the gate's own repair aim is released",
           Has(gate, "ReleaseIfCurrent(name, \"repair\""));
     Check("only a walk holds the order",
