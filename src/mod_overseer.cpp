@@ -43925,10 +43925,12 @@ private:
     // THE REMEDY THE MODULE ALREADY SHIPS COMES FIRST. `dc skip` is what a
     // person types at this exact state, and it worked instantly when one did.
     // It goes out through the same door `dc on` does - DoSpecificAction with an
-    // authorized issuer - for all the reasons the arming drive sets out, and it
-    // goes to the LEADER because DcSkipAction returns early for anybody who is
-    // not the dungeon module's elected leader
-    // (DungeonClearChatActions.cpp:382-383).
+    // authorized issuer - for all the reasons the arming drive sets out. It goes
+    // to EVERY LIVING MEMBER INSIDE, the head first (#1749), because
+    // DcSkipAction returns true at once, skipping nothing, for anybody who is
+    // not the dungeon module's elected leader, and that member need not be the
+    // head. Sent to the head alone, a skip read "accepted" while nothing moved.
+    // See DungeonClearSkipRecipients.
     //
     // WHAT IT CANNOT SAY, HONESTLY. Which objective was abandoned. The name
     // ('Iron Clad Door (Defias Cannon)') exists only in the dungeon module's own
@@ -44279,7 +44281,7 @@ private:
             // THE LAST BOSS OF BLACKROCK DEPTHS IS NOT SKIPPED. The rung is
             // spent without a skip so the ladder still reaches its exit.
             ++coord.clearSkips;
-            std::string const brainSays = DungeonBrainStallReason(leader);
+            std::string const brainSays = PartyBrainStallReason(leader, states);
             LOG_WARN("module.overseer",
                      "overseer: dungeon run CLEARING has not moved '{}' {}y on map {} for {} "
                      "minutes, but the one boss left is the last of the dungeon, so 'dc skip' "
@@ -44296,24 +44298,37 @@ private:
         {
             ++coord.clearSkips;
             Player* issuer = AuthorizedDcIssuer(leader);
-            PlayerbotAI* leaderAI = SteerableAI(leader);
             // Event(source, param, owner)  Event.h:21-24; the owner is what
             // IsAuthorized reads (DungeonClearChatActions.cpp:62), the same way
-            // the arming drive issues `dc on`.
-            bool const skipped =
-                issuer && leaderAI &&
-                leaderAI->DoSpecificAction("dc skip", Event("dc", "", issuer), true);
+            // the arming drive issues `dc on`. Sent to every living member
+            // inside, the head first (#1749): only the module's elected leader
+            // acts on it, and that member need not be the head.
+            unsigned skipAsked = 0;
+            unsigned skipRefused = 0;
+            if (issuer)
+                for (std::string const& name :
+                     OverseerDecisions::DungeonClearSkipRecipients(states, leader->GetName()))
+                {
+                    PlayerbotAI* const memberAI =
+                        SteerableAI(ObjectAccessor::FindPlayerByName(name));
+                    if (!memberAI)
+                        continue;
+                    ++skipAsked;
+                    if (!memberAI->DoSpecificAction("dc skip", Event("dc", "", issuer), true))
+                        ++skipRefused;
+                }
+            bool const skipped = OverseerDecisions::DungeonClearSkipTaken(skipAsked, skipRefused);
             LOG_WARN("module.overseer",
                      "overseer: dungeon run CLEARING has not moved '{}' more than {}y on "
                      "map {} for {} minutes, with {}, and no boss credited - so it is "
                      "stuck on an objective it cannot finish. Issuing 'dc skip' ({} of "
-                     "{}) as '{}': {}. Which objective is in the dungeon module's own "
-                     "log, which is the only place it exists",
+                     "{}) as '{}' to {} member(s) inside: {}. Which objective is in the "
+                     "dungeon module's own log, which is the only place it exists",
                      leader->GetName(), static_cast<uint32>(DUNGEON_CLEAR_STALL_YARDS),
                      insideMapId,
                      static_cast<uint32>(DUNGEON_CLEAR_STALL_SECONDS / 60), busyNote,
                      coord.clearSkips, static_cast<uint32>(DUNGEON_CLEAR_SKIPS),
-                     issuer ? issuer->GetName() : "nobody",
+                     issuer ? issuer->GetName() : "nobody", skipAsked,
                      skipped ? "accepted"
                              : "REFUSED or unavailable - the dungeon module's log says "
                                "why under 'DC command refused'");

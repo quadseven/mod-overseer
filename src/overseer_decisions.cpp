@@ -3136,6 +3136,29 @@ bool StallSkipWouldSpendLastBoss(uint32_t mapId, uint32_t expectedMask, uint32_t
     return left != 0 && (left & (left - 1)) == 0;
 }
 
+std::vector<std::string> DungeonClearSkipRecipients(
+    std::vector<DungeonRunEntryState> const& members, std::string const& leaderName)
+{
+    std::vector<std::string> recipients;
+    auto const asked = [](DungeonRunEntryState const& member)
+    { return member.seen && member.alive && member.through && !member.otherCopy; };
+    for (DungeonRunEntryState const& member : members)
+        if (member.name == leaderName && asked(member))
+        {
+            recipients.push_back(member.name);
+            break;
+        }
+    for (DungeonRunEntryState const& member : members)
+        if (member.name != leaderName && asked(member))
+            recipients.push_back(member.name);
+    return recipients;
+}
+
+bool DungeonClearSkipTaken(unsigned asked, unsigned refused)
+{
+    return asked > 0 && refused == 0;
+}
+
 std::string DungeonModuleStopWords(std::string const& raw)
 {
     static std::string const prefix = "Dungeon clear stopped:";
