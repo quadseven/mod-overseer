@@ -78,12 +78,17 @@ void StepLength()
                                                {-7523.5f, -1052.4f, 181.1f}};
     Check("beside a sliver the step is short", WalkwayStepYards(onSeam) == W::STEP_YARDS);
 
-    // Thirty yards of walkway, then the guard ring of the first sliver.
-    std::vector<MailWalkPoint> const approach = {{-7533.7f, -1113.4f, 181.3f},
+    // Straight north along x = -7533.7 at the sliver's own height, from
+    // y = -1113.9 to the first sliver's centre at y = -1071.4: 42.5 yards. The
+    // guard ring is 12 yards round that centre, so the route enters it 42.5 - 12
+    // = 30.5 yards along. The route is read a yard at a time and the step ends
+    // at the last reading outside the ring: at 30 yards the centre is 12.5 yards
+    // off (outside), at 31 it is 11.5 (inside). So the step is 30 yards.
+    std::vector<MailWalkPoint> const approach = {{-7533.7f, -1113.9f, 181.3f},
                                                  {-7533.7f, -1071.4f, 181.3f}};
     float const cut = WalkwayStepYards(approach);
-    Check("the step stops where the route comes near a sliver",
-          cut >= 42.f - W::SEAM_GUARD_YARDS - 1.5f && cut <= 42.f - W::SEAM_GUARD_YARDS);
+    Check("the step stops at the last yard before the sliver's guard ring (30)",
+          std::fabs(cut - 30.f) < 0.01f);
     Check("and that is shorter than a long step", cut < W::LONG_STEP_YARDS);
 
     // Four yards short of the guard ring: never below the short step.

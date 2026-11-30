@@ -81,9 +81,17 @@ int main()
     Check("the eight-yard step is no longer the only length",
           !Has(leg, "points, W::STEP_YARDS, TRAVEL_FIRST_LEG_STRIDE_YARDS"));
 
-    Check("the log names the target and the step length",
-          Has(leg, "walkway toward {}") && Has(leg, "up to {:.0f} \"\n") &&
-              Has(leg, "toward {}: {} ({} polygons searched to)"));
+    // What the log lines report is what the leg did: the name comes from the
+    // same target the search aims at, and the length printed is the variable the
+    // pick was made with (after any fallback to the short step), not a constant.
+    Check("the target named is the one the search aims at",
+          Has(leg, "char const* const toward = target.gate ? W::GATE_NAME[target.gateIndex] "
+                   ": \"Lothos\";"));
+    Check("the walking line reports the target and the length the pick used",
+          Has(leg, "bot->GetName(), toward, corridorSize, cornerCount, pick.point.x,\n"
+                   "                     pick.point.y, footing, stepYards);"));
+    Check("the refusal line reports the same target",
+          Has(leg, "bot->GetPositionZ(), toward, refused, corridorSize);"));
 
     std::string const stock = Between(source, "static bool StockPathWalks(",
                                       "THE WALKWAY TO LOTHOS RIFTWAKER (#1573)");
