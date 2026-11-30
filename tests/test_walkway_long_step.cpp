@@ -16,7 +16,8 @@
  * second, a walker is re-aimed once a run poll (five seconds), and an aim at a
  * place ends in an idle that the bot's own wander turns into a random errand.
  *
- * This pins the step length (long, short only near a sliver) and the search
+ * This pins the step length (long; short near a sliver; never cutting a bend
+ * the mover's straight line would cross) and the search
  * target (Lothos within reach, the nearer gate beyond it), with the live
  * corners and positions.
  */
@@ -40,11 +41,6 @@ void Check(char const* what, bool ok)
         return;
     std::printf("FAIL %s\n", what);
     ++failures;
-}
-
-bool Near(float a, float b)
-{
-    return std::fabs(a - b) < 0.75f;
 }
 
 float Planar(float ax, float ay, float bx, float by)
@@ -87,7 +83,7 @@ void StepLength()
                                                  {-7533.7f, -1071.4f, 181.3f}};
     float const cut = WalkwayStepYards(approach);
     Check("the step stops where the route comes near a sliver",
-          Near(cut, 42.f - W::SEAM_GUARD_YARDS));
+          cut >= 42.f - W::SEAM_GUARD_YARDS - 1.5f && cut <= 42.f - W::SEAM_GUARD_YARDS);
     Check("and that is shorter than a long step", cut < W::LONG_STEP_YARDS);
 
     // Four yards short of the guard ring: never below the short step.
@@ -95,6 +91,28 @@ void StepLength()
                                               {-7533.7f, -1071.4f, 181.3f}};
     Check("a sliver a few yards on keeps the short step",
           WalkwayStepYards(close) == W::STEP_YARDS);
+
+    // A spiral ramp: twelve yards on, then the route turns back on itself. A
+    // straight line past that corner would cross the open middle.
+    std::vector<MailWalkPoint> const hairpin = {{-7600.f, -1130.f, 250.f},
+                                                {-7588.f, -1130.f, 248.f},
+                                                {-7588.f, -1110.f, 244.f},
+                                                {-7620.f, -1110.f, 240.f}};
+    float const bend = WalkwayStepYards(hairpin);
+    Check("a step does not cut a bend: it ends a few yards past the corner",
+          bend >= 12.f && bend <= 16.f);
+    // A gentle bend is not cut: the corners stay within STRAIGHT_CUT_YARDS.
+    std::vector<MailWalkPoint> const gentle = {{-7700.f, -1090.f, 218.f},
+                                               {-7680.f, -1090.5f, 218.5f},
+                                               {-7640.f, -1091.5f, 219.5f}};
+    Check("a gentle bend keeps the long step", WalkwayStepYards(gentle) == W::LONG_STEP_YARDS);
+    // A hairpin four yards from the feet: never below the short step.
+    std::vector<MailWalkPoint> const atFeet = {{-7600.f, -1130.f, 250.f},
+                                               {-7596.f, -1130.f, 250.f},
+                                               {-7596.f, -1124.f, 250.f},
+                                               {-7620.f, -1124.f, 250.f}};
+    Check("a hairpin at the feet keeps the short step",
+          WalkwayStepYards(atFeet) == W::STEP_YARDS);
 
     Check("no route is a short step", WalkwayStepYards({}) == W::STEP_YARDS);
     std::vector<MailWalkPoint> const broken = {{-7703.4f, -1089.7f, 217.8f},

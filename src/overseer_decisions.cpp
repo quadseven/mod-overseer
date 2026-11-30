@@ -29701,6 +29701,16 @@ bool PolyAdmitted(std::uint16_t flags, std::vector<RoutePoint> const& corners)
     return true;
 }
 
+bool WalkwayStepHasPhysicalSupport(bool groundHolds, bool clearPath, float navmeshZ,
+                                  float measuredFootingZ,
+                                  float maxVerticalDifferenceYards)
+{
+    return groundHolds && clearPath && std::isfinite(navmeshZ) &&
+           std::isfinite(measuredFootingZ) &&
+           std::isfinite(maxVerticalDifferenceYards) && maxVerticalDifferenceYards >= 0.f &&
+           std::fabs(navmeshZ - measuredFootingZ) <= maxVerticalDifferenceYards;
+}
+
 char const* WalkwayCorridorRefusal(bool failed, bool outOfNodes, bool bufferTooSmall,
                                    bool endsOnAim)
 {
@@ -29734,8 +29744,35 @@ float WalkwayStepYards(std::vector<MailWalkPoint> const& points)
         return W::STEP_YARDS;
     if (nearASeam(points.front().x, points.front().y, points.front().z))
         return W::STEP_YARDS;
+    // The farthest corner the straight line from the feet to (x, y, z) passes
+    // by, for corners 1 .. upTo. The mover and the footing check both walk that
+    // straight line, so a step past a bend may not cut it by more than
+    // STRAIGHT_CUT_YARDS.
+    MailWalkPoint const& feet = points.front();
+    auto const cutsABend = [&](std::size_t upTo, float x, float y, float z)
+    {
+        float const lx = x - feet.x;
+        float const ly = y - feet.y;
+        float const lz = z - feet.z;
+        float const lengthSq = lx * lx + ly * ly + lz * lz;
+        for (std::size_t k = 1; k <= upTo; ++k)
+        {
+            float const cx = points[k].x - feet.x;
+            float const cy = points[k].y - feet.y;
+            float const cz = points[k].z - feet.z;
+            float t = lengthSq > 0.f ? (cx * lx + cy * ly + cz * lz) / lengthSq : 0.f;
+            t = t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
+            float const ox = cx - t * lx;
+            float const oy = cy - t * ly;
+            float const oz = cz - t * lz;
+            if (ox * ox + oy * oy + oz * oz > W::STRAIGHT_CUT_YARDS * W::STRAIGHT_CUT_YARDS)
+                return true;
+        }
+        return false;
+    };
     // Sampled a yard at a time along the route, as far as a long step reaches.
     float walked = 0.f;
+    float reached = 0.f;
     for (std::size_t i = 1; i < points.size() && walked < W::LONG_STEP_YARDS; ++i)
     {
         MailWalkPoint const& a = points[i - 1];
@@ -29743,7 +29780,7 @@ float WalkwayStepYards(std::vector<MailWalkPoint> const& points)
         float const dx = b.x - a.x;
         float const dy = b.y - a.y;
         float const length = std::sqrt(dx * dx + dy * dy);
-        if (!std::isfinite(length))
+        if (!std::isfinite(length) || !std::isfinite(b.z))
             return W::STEP_YARDS;
         for (float along = 1.f; along <= length + 0.5f; along += 1.f)
         {
@@ -29751,8 +29788,12 @@ float WalkwayStepYards(std::vector<MailWalkPoint> const& points)
             float const at = walked + t * length;
             if (at > W::LONG_STEP_YARDS)
                 return W::LONG_STEP_YARDS;
-            if (nearASeam(a.x + dx * t, a.y + dy * t, a.z + (b.z - a.z) * t))
-                return at > W::STEP_YARDS ? at : W::STEP_YARDS;
+            float const x = a.x + dx * t;
+            float const y = a.y + dy * t;
+            float const z = a.z + (b.z - a.z) * t;
+            if (nearASeam(x, y, z) || cutsABend(i - 1, x, y, z))
+                return reached > W::STEP_YARDS ? reached : W::STEP_YARDS;
+            reached = at;
             if (t >= 1.f)
                 break;
         }

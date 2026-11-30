@@ -3,7 +3,8 @@
  * gate (#1557). See tests/test_walkway_long_step.cpp for the live finding and
  * the replay. This pins the wiring in MoltenCoreWalkwayLeg: the search target
  * comes from WalkwaySearchTargetFor, the step length from WalkwayStepYards, a
- * long step is handed only when the mover's stock path reaches it, and the log
+ * long step is handed only when the mover's stock path reaches it and its
+ * footing and line hold (else the short step is asked the same), and the log
  * names the target and the step length.
  */
 
@@ -53,7 +54,7 @@ int main()
     std::string const source = ReadSource();
     Check("source is readable", !source.empty());
 
-    std::string const leg = Between(source, "static bool MoltenCoreWalkwayLeg(",
+    std::string const leg = Between(source, "static MoltenCoreWalkwayLegResult MoltenCoreWalkwayLeg(",
                                     "THE WAY ROUND AN OBSTACLE (#316)");
     Check("the walkway leg is found", !leg.empty());
 
@@ -68,13 +69,15 @@ int main()
 
     Check("the step length comes from WalkwayStepYards",
           Has(leg, "float stepYards = OverseerDecisions::WalkwayStepYards(points);"));
-    Check("the first pick uses that length",
-          Has(leg, "PickFirstLegWaypoint(\n            points, stepYards,"));
+    Check("the pick uses that length",
+          Has(leg, "PickFirstLegWaypoint(\n                points, stepYards,"));
     Check("a long step is checked against the mover's stock path",
-          Has(leg, "stepYards > W::STEP_YARDS &&") &&
-              Has(leg, "!StockPathWalks(bot, pick.point.x, pick.point.y, pick.point.z)"));
-    Check("and falls back to the short step when that path does not reach it",
-          Has(leg, "stepYards = W::STEP_YARDS;"));
+          Has(leg, "(!longStep || StockPathWalks(bot, pick.point.x, pick.point.y, pick.point.z))"));
+    Check("the footing and wall checks run on whichever step is picked",
+          Has(leg, "moverReaches && GroundHolds(bot, pick.point.x, pick.point.y, footing)"));
+    Check("a long step that fails falls back to the short step, asked the same questions",
+          Has(leg, "if (held || !longStep)\n                break;\n            stepYards = W::STEP_YARDS;") &&
+              Has(leg, "if (!held)\n            return MoltenCoreWalkwayLegResult::Refused;"));
     Check("the eight-yard step is no longer the only length",
           !Has(leg, "points, W::STEP_YARDS, TRAVEL_FIRST_LEG_STRIDE_YARDS"));
 

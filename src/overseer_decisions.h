@@ -32452,9 +32452,19 @@ constexpr float SEAM_Z[SEAM_COUNT] = {181.3f, 181.1f};
 // walk. LONG_STEP_YARDS is past one poll at run speed (35 yards). The step
 // stays STEP_YARDS where the route comes within SEAM_GUARD_YARDS of a sliver,
 // where the mover's own path cannot follow and draws a straight line.
+//
+// AND IT DOES NOT CUT A BEND. The mover's footing check (GroundHolds) and its
+// wall check (NothingInTheWay) both walk the straight line from the feet to
+// the step, and a long step past a bend on a spiral ramp would cut across the
+// open middle. So the step ends where that straight line would pass a corner
+// of the route by more than STRAIGHT_CUT_YARDS, never below STEP_YARDS. A step
+// whose ground or line still does not hold is replaced by the short one. In
+// the replay the mean step down the ramps from the Spire ledge is 23 yards
+// with this bound (18 at a yard and a half, 29 at five).
 constexpr float LONG_STEP_YARDS = 40.f;
 constexpr float SEAM_GUARD_YARDS = 12.f;
 constexpr float SEAM_GUARD_HEIGHT_YARDS = 10.f;
+constexpr float STRAIGHT_CUT_YARDS = 3.f;
 
 // THE SEARCH AIMS AT A GATE FROM FAR AWAY (#1557, round 2). From more than
 // SEARCH_REACH_YARDS (in the plane) from Lothos the search to him runs out of
@@ -32499,6 +32509,13 @@ bool StraightFinishIsLethal(std::uint32_t mapId, float aimX, float aimY, float a
 // STEEP never; SLIME only when it is one of the two slivers on the walkway.
 bool PolyAdmitted(std::uint16_t flags, std::vector<RoutePoint> const& corners);
 
+// A navmesh waypoint is safe to issue only when the whole short leg has
+// measured ground, its body-height path is clear, and its height agrees with
+// the collision surface under the endpoint within the caller's snap bound.
+bool WalkwayStepHasPhysicalSupport(bool groundHolds, bool clearPath, float navmeshZ,
+                                  float measuredFootingZ,
+                                  float maxVerticalDifferenceYards);
+
 // Does a route that ends at (endX, endY, endZ) reach the aim within
 // ARRIVE_YARDS, in the plane and in height?
 bool WalkwayRouteArrives(float endX, float endY, float endZ, float aimX, float aimY, float aimZ);
@@ -32506,7 +32523,9 @@ bool WalkwayRouteArrives(float endX, float endY, float endZ, float aimX, float a
 // How far along the route the next walkway step may reach (#1557). `points`
 // are the route's corners from the character's feet. LONG_STEP_YARDS, cut to
 // where the route first comes within SEAM_GUARD_YARDS in the plane (and
-// SEAM_GUARD_HEIGHT_YARDS in height) of a sliver, but never below STEP_YARDS.
+// SEAM_GUARD_HEIGHT_YARDS in height) of a sliver, or to where the straight line
+// from the feet would pass a corner by more than STRAIGHT_CUT_YARDS, but never
+// below STEP_YARDS.
 float WalkwayStepYards(std::vector<MailWalkPoint> const& points);
 
 // May a long walkway step be handed (#1557)? True when the mover's stock path
