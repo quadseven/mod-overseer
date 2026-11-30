@@ -24308,8 +24308,15 @@ private:
     // path of two points or fewer). A short step keeps that straight line on the
     // walkway. NOT YET SEEN LIVE: the next rehearsal has to show a character
     // cross both slivers.
-    static bool MoltenCoreWalkwayLeg(Player* bot, WorldPosition const& want,
-                                      WorldPosition& step)
+    enum class MoltenCoreWalkwayLegResult
+    {
+        NotApplicable,
+        Ready,
+        Refused
+    };
+
+    static MoltenCoreWalkwayLegResult MoltenCoreWalkwayLeg(
+        Player* bot, WorldPosition const& want, WorldPosition& step)
     {
         namespace W = OverseerDecisions::MoltenCoreWalkway;
         float const ax = want.GetPositionX();
@@ -24317,13 +24324,13 @@ private:
         float const az = want.GetPositionZ();
         if (want.GetMapId() != bot->GetMapId() ||
             !OverseerDecisions::AimOnMoltenCoreWalkway(bot->GetMapId(), ax, ay, az))
-            return false;
+            return MoltenCoreWalkwayLegResult::NotApplicable;
         Map* const map = bot->GetMap();
         if (!map)
-            return false;
+            return MoltenCoreWalkwayLegResult::Refused;
         dtNavMesh const* const mesh = map->GetMapCollisionData().GetMMapData().GetNavMesh();
         if (!mesh)
-            return false;
+            return MoltenCoreWalkwayLegResult::Refused;
 
         // ITS OWN QUERY, NOT THE MAP'S (#1557). The map's query has the core's
         // 1024 nodes, and a search from the ramps inside the mountain runs out of
@@ -24342,7 +24349,7 @@ private:
             if (!ownQuery)
                 ownQuery.reset(dtAllocNavMeshQuery());
             if (!ownQuery || dtStatusFailed(ownQuery->init(mesh, W::QUERY_NODES)))
-                return false;
+                return MoltenCoreWalkwayLegResult::Refused;
             boundTo = mesh;
         }
         dtNavMeshQuery const* const query = ownQuery.get();
@@ -24363,7 +24370,7 @@ private:
             !startRef ||
             dtStatusFailed(query->findNearestPoly(to, extents, &filter, &endRef, endAt)) ||
             !endRef)
-            return false;
+            return MoltenCoreWalkwayLegResult::Refused;
 
         dtPolyRef corridor[W::MAX_CORRIDOR_POLYS];
         int corridorSize = 0;
@@ -24389,7 +24396,7 @@ private:
                          bot->GetName(), bot->GetPositionX(), bot->GetPositionY(),
                          bot->GetPositionZ(), refused, corridorSize);
             }
-            return false;
+            return MoltenCoreWalkwayLegResult::Refused;
         }
 
         for (int i = 0; i < corridorSize; ++i)
@@ -24398,7 +24405,7 @@ private:
             dtPoly const* poly = nullptr;
             if (dtStatusFailed(mesh->getTileAndPolyByRef(corridor[i], &tile, &poly)) || !tile ||
                 !poly)
-                return false;
+                return MoltenCoreWalkwayLegResult::Refused;
             std::vector<OverseerDecisions::RoutePoint> corners;
             for (unsigned v = 0; v < poly->vertCount; ++v)
             {
@@ -24410,11 +24417,11 @@ private:
                 corners.push_back(corner);
             }
             if (!OverseerDecisions::PolyAdmitted(static_cast<uint16>(poly->flags), corners))
-                return false;
+                return MoltenCoreWalkwayLegResult::Refused;
         }
 
         if (!OverseerDecisions::WalkwayRouteArrives(endAt[2], endAt[0], endAt[1], ax, ay, az))
-            return false;
+            return MoltenCoreWalkwayLegResult::Refused;
 
         static constexpr int MAX_CORNERS = 64;
         float cornerAt[MAX_CORNERS * 3];
@@ -24423,15 +24430,27 @@ private:
                                                     cornerAt, nullptr, nullptr, &cornerCount,
                                                     MAX_CORNERS)) ||
             cornerCount < 2)
-            return false;
+            return MoltenCoreWalkwayLegResult::Refused;
         std::vector<OverseerDecisions::MailWalkPoint> points;
         for (int i = 0; i < cornerCount; ++i)
             points.push_back({cornerAt[i * 3 + 2], cornerAt[i * 3], cornerAt[i * 3 + 1]});
         OverseerDecisions::FirstLegPick const pick = OverseerDecisions::PickFirstLegWaypoint(
             points, W::STEP_YARDS, TRAVEL_FIRST_LEG_STRIDE_YARDS, TRAVEL_GROUND_DROP_YARDS);
         if (!pick.found)
-            return false;
-        step = WorldPosition(want.GetMapId(), pick.point.x, pick.point.y, pick.point.z);
+            return MoltenCoreWalkwayLegResult::Refused;
+
+        // Detour's corridor is only one opinion about the world. A navmesh
+        // waypoint can still be outside collision ground or behind solid
+        // geometry, and this special route used to issue it without asking the
+        // same footing and wall checks as every ordinary travel step (#1604).
+        float footing = 0.f;
+        bool const groundHolds = GroundHolds(bot, pick.point.x, pick.point.y, footing);
+        bool const clearPath = groundHolds &&
+                               NothingInTheWay(bot, pick.point.x, pick.point.y, footing);
+        if (!OverseerDecisions::WalkwayStepHasPhysicalSupport(
+                groundHolds, clearPath, pick.point.z, footing, TRAVEL_GROUND_SNAP_YARDS))
+            return MoltenCoreWalkwayLegResult::Refused;
+        step = WorldPosition(want.GetMapId(), pick.point.x, pick.point.y, footing);
 
         thread_local std::map<std::string, std::time_t> said;
         std::time_t const now = std::time(nullptr);
@@ -24443,9 +24462,9 @@ private:
                      "overseer: '{}' is walking the Molten Core walkway: {} navmesh polygons, "
                      "{} corners, next step to ({:.1f}, {:.1f}, {:.1f}) (#1573)",
                      bot->GetName(), corridorSize, cornerCount, pick.point.x, pick.point.y,
-                     pick.point.z);
+                     footing);
         }
-        return true;
+        return MoltenCoreWalkwayLegResult::Ready;
     }
 
     // ------------------------------------ THE WAY ROUND AN OBSTACLE (#316) --
@@ -26763,8 +26782,15 @@ private:
 
         // 0. THE WALKWAY TO LOTHOS RIFTWAKER (#1573), first because the stock
         // filter's answer there is a path that stops 40 yards short.
-        if (MoltenCoreWalkwayLeg(bot, WorldPosition(want.GetMapId(), wx, wy, wz), step))
+        MoltenCoreWalkwayLegResult const walkway =
+            MoltenCoreWalkwayLeg(bot, WorldPosition(want.GetMapId(), wx, wy, wz), step);
+        if (walkway == MoltenCoreWalkwayLegResult::Ready)
             return true;
+        // Do not fall through to the stock filter after the special route has
+        // recognized this walkway aim and refused its physical footing. That
+        // would hand the mover the same unsafe destination by another path.
+        if (walkway == MoltenCoreWalkwayLegResult::Refused)
+            return false;
 
         // 1. THE NAVMESH FIRST, AND USUALLY THE NAVMESH IS ENOUGH.
         if (NavmeshRoutes(bot, wx, wy, wz))
@@ -33337,11 +33363,20 @@ private:
                 entry != 0, DiedOnLegsHeldBy(bot->GetName(), std::time(nullptr)) + zonesRound);
             WorldPosition const leg =
                 entry && !steered ? pos : RouteLeg(bot, pos, state, name, target);
+            // Even an NPC-target walk to Lothos crosses the two navmesh slivers
+            // on the Molten Core walkway. Route it through GroundedStep so the
+            // special short-leg ground and collision proof cannot be bypassed
+            // by handing the creature entry directly to upstream movement.
+            bool const moltenCoreWalkwayAim =
+                entry && pos.GetMapId() == bot->GetMapId() &&
+                OverseerDecisions::AimOnMoltenCoreWalkway(
+                    bot->GetMapId(), pos.GetPositionX(), pos.GetPositionY(),
+                    pos.GetPositionZ());
             // The creature the mover is handed: none while a steered walk is
             // still on its route, so it walks to the route point.
             bool const onRoute = steered && (leg.GetPositionX() != pos.GetPositionX() ||
                                              leg.GetPositionY() != pos.GetPositionY());
-            uint32 const moverEntry = onRoute ? 0 : entry;
+            uint32 const moverEntry = onRoute || moltenCoreWalkwayAim ? 0 : entry;
             WorldPosition aimAt = leg;
             // AND A REFUSED ROUTE POINT GIVES WAY TO A NEARER ONE BEFORE THE
             // CONE IS DECLARED REFUSED (#592). See RetreatAlongRoute: the cone
@@ -35843,6 +35878,13 @@ private:
             // or the spirit healer.
             if (verdict.remedy == OverseerDecisions::TerrainRemedy::LiftToSurface)
             {
+                // The catch cannot lift without violating the natural-only
+                // rule. Do not let the owner immediately issue the same aim
+                // again after the fall and death have ended its current lease.
+                if (!travelTarget.empty())
+                    _travelAims.Refuse(name, travelTarget,
+                                       "the walk carried the character below the world");
+
                 // THE FLOOR AS A NUMBER, beside the surface overhead (#188). The
                 // two readings together are what separate "under a roof" from
                 // "in a void", and this line used to measure the floor and then
@@ -35859,8 +35901,8 @@ private:
                           "overseer: '{}' reads as below the world at map {} position "
                           "({:.1f}, {:.1f}, {:.1f}), surface z {:.1f} ({:.1f} yards up), "
                           "{}, FALLING for {}s with {}{}. NOT LIFTED: nothing here "
-                          "teleports a member (natural only). It keeps quest aim "
-                          "job='{}' quest={} travel='{}' and its party. Somebody needs to "
+                          "teleports a member (natural only). Its travel aim {}: '{}'; "
+                          "job='{}' quest={} and its party remain. Somebody needs to "
                           "look at what drops a character through the world here",
                           name, static_cast<uint32>(fromMap), fromX, fromY, fromZ,
                           surface, surface - fromZ, footing,
@@ -35869,7 +35911,8 @@ private:
                               : 0u,
                           floorBelow,
                           nearThePlane ? ", inside the catch height above the kill plane" : "",
-                          job, questAim, travelTarget);
+                          travelTarget.empty() ? "was empty" : "is refused", travelTarget,
+                          job, questAim);
                 continue;
             }
 

@@ -29701,6 +29701,16 @@ bool PolyAdmitted(std::uint16_t flags, std::vector<RoutePoint> const& corners)
     return true;
 }
 
+bool WalkwayStepHasPhysicalSupport(bool groundHolds, bool clearPath, float navmeshZ,
+                                  float measuredFootingZ,
+                                  float maxVerticalDifferenceYards)
+{
+    return groundHolds && clearPath && std::isfinite(navmeshZ) &&
+           std::isfinite(measuredFootingZ) &&
+           std::isfinite(maxVerticalDifferenceYards) && maxVerticalDifferenceYards >= 0.f &&
+           std::fabs(navmeshZ - measuredFootingZ) <= maxVerticalDifferenceYards;
+}
+
 char const* WalkwayCorridorRefusal(bool failed, bool outOfNodes, bool bufferTooSmall,
                                    bool endsOnAim)
 {

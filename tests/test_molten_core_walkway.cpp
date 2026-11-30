@@ -284,6 +284,22 @@ void PolygonRules()
     Check("slime with no corners is not", PolyAdmitted(W::NAV_SLIME, none), false);
 }
 
+void TheIssuedStepMustMatchMeasuredGround()
+{
+    Check("a clear waypoint on measured ground is safe",
+          WalkwayStepHasPhysicalSupport(true, true, 245.6f, 248.3f, 5.f), true);
+    Check("a waypoint with no measured ground is refused",
+          WalkwayStepHasPhysicalSupport(false, false, 245.6f, 248.3f, 5.f), false);
+    Check("a blocked waypoint is refused",
+          WalkwayStepHasPhysicalSupport(true, false, 245.6f, 245.6f, 5.f), false);
+    Check("a waypoint on a different vertical layer is refused",
+          WalkwayStepHasPhysicalSupport(true, true, 245.6f, 324.8f, 5.f), false);
+    Check("an invalid footing is refused",
+          WalkwayStepHasPhysicalSupport(true, true, 245.6f,
+                                        std::numeric_limits<float>::quiet_NaN(), 5.f),
+          false);
+}
+
 void TheAimIsThePocket()
 {
     Check("Lothos's spawn is on the walkway",
@@ -423,6 +439,7 @@ int main()
     }
     TheLakeStaysClosed(polys);
     PolygonRules();
+    TheIssuedStepMustMatchMeasuredGround();
     TheAimIsThePocket();
     TheArrivalRule();
     TheSurveyLinkThroughTheRoofIsDropped();
