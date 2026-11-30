@@ -21618,15 +21618,24 @@ constexpr unsigned RAID_FREE_SLOT_FLOOR_DEFAULT = 6;
 // Under the floor needs room. A floor of 0 disables the gate.
 bool RaidSeatNeedsRoom(unsigned freeSlots, unsigned floorSlots);
 
-enum class RaidBagStep { Ready, TimedOut, Walk, Stand, Unmovable };
+enum class RaidBagStep { Ready, TimedOut, Walk, Stand, Unmovable, Settled };
 
 // Ready: at or above the floor. TimedOut: still under it when the hold wait
 // ended (the seat could not free room). Stand: under it with a vendor in
 // reach. Walk: under it with none. Unmovable: under it, and this module does
 // not steer the seat (`seatMovable` false), so no errand it claims is carried
 // out; the gate neither walks nor waits for it (#1547).
+//
+// THE TIMEOUT IS ANSWERED ONCE PER SEAT (mod-overseer#1767). A run that waits
+// in IDLE re-enters the gate on every poll and the gate's clock does not
+// restart, so a seat still short would answer TimedOut for ever and the release
+// it asks for would end whatever errand the town trip had since opened.
+// `timedOutAlready` says this seat was already answered TimedOut at this free
+// slot count; the answer is then Settled, which releases and logs nothing. A
+// change in the seat's free slots is the caller's cue to pass false again.
 RaidBagStep RaidSeatBagStep(unsigned freeSlots, unsigned floorSlots, long heldSeconds,
-                            bool vendorInReach, bool seatMovable = true);
+                            bool vendorInReach, bool seatMovable = true,
+                            bool timedOutAlready = false);
 
 // Whether the pull is held: some readable seat is under the floor and the hold
 // wait has not run out.
