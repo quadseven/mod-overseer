@@ -21319,6 +21319,16 @@ constexpr long RAID_QUORUM_EXTRA_WAIT_SECONDS = 15 * 60;
 // boss, so HOLD only has to get it moving, not full.
 constexpr long RAID_HOLD_SETTLE_SECONDS = 45;
 constexpr long RAID_HOLD_WAIT_SECONDS = 5 * 60;
+// A FIGHT INSIDE IS BOUNDED TOO (#1759). A fight at the entrance holds HOLD
+// past the wait above, since a raid is never cleared into a pull, but only up
+// to this ceiling from the start of HOLD. A combat flag that never clears (a
+// character in combat with nothing in reach, or a standoff neither side can
+// win) would otherwise hold the whole raid at the door with the brain off for
+// as long as it stays set. The value matches the dungeon run's own busy
+// ceiling for the same failure (DUNGEON_CLEAR_BUSY_CEILING_SECONDS, #382).
+constexpr long RAID_HOLD_COMBAT_CEILING_SECONDS = 15 * 60;
+static_assert(RAID_HOLD_COMBAT_CEILING_SECONDS > RAID_HOLD_WAIT_SECONDS,
+              "a fight holds HOLD past the ordinary wait, never shorter");
 // Health or mana below this, out of combat, is still resting.
 constexpr unsigned RAID_HOLD_READY_PCT = 80;
 
@@ -21733,7 +21743,9 @@ char const* RaidPullBossName(unsigned bossesDone);
 //     HOLD with the brain told to let go.
 //   - Anything else with the head inside is HOLD, and HOLD becomes CLEAR when
 //     the raid is in, alive, rested and out of combat, or when the wait for
-//     that is over, and never before RAID_HOLD_SETTLE_SECONDS.
+//     that is over, and never before RAID_HOLD_SETTLE_SECONDS. A fight inside
+//     holds HOLD past that wait, but only until
+//     RAID_HOLD_COMBAT_CEILING_SECONDS from the start of HOLD (#1759).
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts);
 
 // Who is knocked, in order: every member standing in the door first, the head

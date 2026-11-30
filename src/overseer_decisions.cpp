@@ -18586,7 +18586,18 @@ RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
     }
     if (facts.insideCombat)
     {
-        step.why = "something inside is fighting the raid at the entrance";
+        // Bounded too (#1759): a combat flag that never clears must not hold
+        // the raid here for ever. From the ceiling on, the raid clears and the
+        // dungeon brain takes whatever fight is still real.
+        if (facts.heldSeconds < RAID_HOLD_COMBAT_CEILING_SECONDS)
+        {
+            step.why = "something inside is fighting the raid at the entrance";
+            return step;
+        }
+        step.phase = RaidRunPhase::Clear;
+        step.armClear = !facts.cleared;
+        step.why = "a fight inside outlasted the combat ceiling at the entrance; the "
+                   "raid clears with whoever is ready";
         return step;
     }
     if (!waited && facts.inside < facts.inWorld)
