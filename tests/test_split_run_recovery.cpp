@@ -217,8 +217,9 @@ void TheReasonNamesWhyTheMemberIsNotComing()
           far.find("9076y from the door") != std::string::npos);
 
     party[0].distanceFromDoor = 126.f;
-    Check("a near member keeps the old word",
-          DungeonRunEntryBlockers(party, 8.f) == "Member (outside the trigger)");
+    Check("a member outside the trigger is named with its distance (#1316)",
+          DungeonRunEntryBlockers(party, 8.f) ==
+              "Member (outside the trigger, 126y from the door)");
 }
 
 }  // namespace
