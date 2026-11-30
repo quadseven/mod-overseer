@@ -58610,6 +58610,7 @@ private:
         // already stepped from the staging point onto the trigger, said once.
         bool seatsToDoor{false};
         std::set<std::string> doorStepSaid;
+        std::set<std::string> doorStepRefusedSaid;
         unsigned durabilityBossesDone{std::numeric_limits<unsigned>::max()};
         unsigned repairHoldBossesDone{std::numeric_limits<unsigned>::max()};
         time_t repairHoldSince{0};
@@ -59854,6 +59855,7 @@ private:
                 run.enterAwaySaid = true;
             run.seatsWalking.clear();
             run.doorStepSaid.clear();
+            run.doorStepRefusedSaid.clear();
             run.seatsToDoor = false;
             ReleaseStayedSeats(run);
             if (!walk)
@@ -59899,8 +59901,9 @@ private:
                 {
                     // THE LAST STEP, OFF THE TRAVEL COLUMN. The staging point is
                     // 7.3 yards from a trigger of radius 4, closer than the
-                    // column's own arrival tolerance, so it is walked as the
-                    // ghosts are: one point move onto the trigger's floor.
+                    // column's own arrival tolerance. Prove a grounded step
+                    // before asking the core to move onto the trigger: the
+                    // direct MovePoint used to bypass the travel safety gate.
                     if (run.seatsWalking.erase(name))
                         _travelAims.Release(name, "the raider reached the staging point");
                     if (!SteerableAI(member) || member->IsInCombat())
@@ -59909,8 +59912,22 @@ private:
                     if (member->isMoving() &&
                         motion->GetMotionSlotType(MOTION_SLOT_ACTIVE) == POINT_MOTION_TYPE)
                         continue;
-                    motion->MovePoint(RAID_RUNBACK_POINT_ID, trigger->x, trigger->y,
-                                      RaidDoorFloor(member->GetMap(), door, trigger),
+                    WorldPosition const want(door->outsideMapId, trigger->x, trigger->y,
+                                             RaidDoorFloor(member->GetMap(), door, trigger));
+                    WorldPosition step;
+                    if (!GroundedStep(member, want, step))
+                    {
+                        if (run.doorStepRefusedSaid.insert(name).second)
+                            LOG_WARN("module.overseer",
+                                     "overseer: raid run for family '{}' refuses to walk '{}' "
+                                     "from the staging point onto areatrigger {}: no grounded "
+                                     "step is proved; it stays here and retries",
+                                     roster.family, name, door->entryTriggerId);
+                        continue;
+                    }
+                    run.doorStepRefusedSaid.erase(name);
+                    motion->MovePoint(RAID_RUNBACK_POINT_ID, step.GetPositionX(),
+                                      step.GetPositionY(), step.GetPositionZ(),
                                       FORCED_MOVEMENT_NONE, 0.f, 0.f,
                                       /*generatePath*/ true, /*forceDestination*/ false);
                     if (run.doorStepSaid.insert(name).second)
