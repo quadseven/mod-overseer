@@ -18361,6 +18361,21 @@ bool RaidSeatNeedsRepair(unsigned lowestDurabilityPct, unsigned floorPct)
     return lowestDurabilityPct < floorPct;
 }
 
+RaidFormRepairStep RaidPreFormRepairStep(unsigned lowestDurabilityPct, unsigned floorPct,
+                                         long heldSeconds, bool repairerInReach,
+                                         bool seatMovable)
+{
+    if (!RaidSeatNeedsRepair(lowestDurabilityPct, floorPct))
+        return RaidFormRepairStep::Ready;
+    if (repairerInReach)
+        return RaidFormRepairStep::Repair;
+    if (!seatMovable)
+        return RaidFormRepairStep::Unmovable;
+    if (heldSeconds >= RAID_HOLD_WAIT_SECONDS)
+        return RaidFormRepairStep::TimedOut;
+    return RaidFormRepairStep::Walk;
+}
+
 bool RaidSeatNeedsRoom(unsigned freeSlots, unsigned floorSlots)
 {
     return freeSlots < floorSlots;

@@ -21579,6 +21579,24 @@ bool DungeonWipeHoldsAdoption(DungeonWipeBook const& book, std::uint32_t mapId,
 // measurement; callers pass the already-computed lowest percentage.
 bool RaidSeatNeedsRepair(unsigned lowestDurabilityPct, unsigned floorPct);
 
+// THE PRE-FORM REPAIR GATE IS BOUNDED (#1757). Before FORM a seat under the
+// repair floor is walked to a repairer, and the order stays in IDLE while any
+// seat is still walking. A seat this module does not steer never walks (the
+// aim it is given is carried out by nothing, as #1547 found for the bag-room
+// gate), and a walk can fail on the way, so the gate is bounded like its
+// neighbours: RAID_HOLD_WAIT_SECONDS from the first poll it held.
+//
+// Ready: at or over the floor. Repair: under it with a repairer in reach, at
+// any time, because the repair verb takes no time (a seat the module cannot
+// steer is repaired too if it already stands at one). Unmovable: under it, out
+// of reach, and not steered by this module, so the gate does not wait for it.
+// TimedOut: under it, out of reach, and the gate has held its whole wait.
+// Walk: otherwise. Only Walk holds the order.
+enum class RaidFormRepairStep { Ready, Repair, Unmovable, TimedOut, Walk };
+RaidFormRepairStep RaidPreFormRepairStep(unsigned lowestDurabilityPct, unsigned floorPct,
+                                         long heldSeconds, bool repairerInReach,
+                                         bool seatMovable);
+
 // BAG ROOM FOR A RAID SEAT (#1461). A Molten Core kill drops three to five
 // pieces per boss; a seat with no free slots passes on every roll. Before FORM
 // and after each boss a seat under the floor is walked to a vendor and stood

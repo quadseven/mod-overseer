@@ -1,0 +1,126 @@
+/*
+ * The pre-FORM repair gate is bounded (mod-overseer#1757). Before FORM a raid
+ * order walks every seat under the repair floor to a repairer and holds the run
+ * in IDLE while any of them is still walking. A seat this module does not steer
+ * never walked, and a walk that failed on the way never arrived, so one seat
+ * could hold the whole order in IDLE with no end.
+ *
+ * Compiled against src/overseer_decisions.cpp and nothing else; the adapter's
+ * wiring is pinned by reading its source.
+ */
+
+#include "overseer_decisions.h"
+
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+using OverseerDecisions::RAID_HOLD_WAIT_SECONDS;
+using OverseerDecisions::RaidFormRepairStep;
+using OverseerDecisions::RaidPreFormRepairStep;
+
+namespace
+{
+int failures = 0;
+
+void Check(char const* what, bool ok)
+{
+    if (ok)
+        return;
+    std::printf("FAIL %s\n", what);
+    ++failures;
+}
+
+bool Has(std::string const& text, char const* needle)
+{
+    return text.find(needle) != std::string::npos;
+}
+
+// The text between two markers, so a pin reads only the gate it is about.
+std::string Between(std::string const& text, char const* from, char const* to)
+{
+    std::size_t const start = text.find(from);
+    if (start == std::string::npos)
+        return std::string();
+    std::size_t const end = text.find(to, start);
+    if (end == std::string::npos)
+        return std::string();
+    return text.substr(start, end - start);
+}
+}  // namespace
+
+int main()
+{
+    unsigned const floor = 70;
+
+    // A seat at or over the floor is ready, whatever else holds.
+    Check("a seat at the floor is ready",
+          RaidPreFormRepairStep(70, floor, 0, false, true) == RaidFormRepairStep::Ready);
+    Check("a seat over the floor is ready after the wait too",
+          RaidPreFormRepairStep(90, floor, RAID_HOLD_WAIT_SECONDS * 4, false, false) ==
+              RaidFormRepairStep::Ready);
+
+    // Under the floor with a repairer in reach: repaired, at any time.
+    Check("a seat at a repairer is repaired",
+          RaidPreFormRepairStep(40, floor, 0, true, true) == RaidFormRepairStep::Repair);
+    Check("a seat that reached a repairer at the bound is still repaired",
+          RaidPreFormRepairStep(40, floor, RAID_HOLD_WAIT_SECONDS, true, true) ==
+              RaidFormRepairStep::Repair);
+    Check("a seat the module does not steer, already at a repairer, is repaired",
+          RaidPreFormRepairStep(40, floor, 0, true, false) == RaidFormRepairStep::Repair);
+
+    // Under the floor with none in reach: walked, until the gate's wait ends.
+    Check("a movable seat out of reach walks",
+          RaidPreFormRepairStep(40, floor, 0, false, true) == RaidFormRepairStep::Walk);
+    Check("it still walks one second before the bound",
+          RaidPreFormRepairStep(40, floor, RAID_HOLD_WAIT_SECONDS - 1, false, true) ==
+              RaidFormRepairStep::Walk);
+
+    // THE DEFECT: the walk that never arrives held the order for ever.
+    Check("a walk that has not arrived by the bound is given up on",
+          RaidPreFormRepairStep(40, floor, RAID_HOLD_WAIT_SECONDS, false, true) ==
+              RaidFormRepairStep::TimedOut);
+    Check("and stays given up on long after",
+          RaidPreFormRepairStep(40, floor, 6L * 3600L, false, true) ==
+              RaidFormRepairStep::TimedOut);
+
+    // THE DEFECT: a seat nothing steers was given an aim nothing carried out.
+    Check("a seat the module does not steer is not waited for",
+          RaidPreFormRepairStep(40, floor, 0, false, false) == RaidFormRepairStep::Unmovable);
+    Check("nor after the bound",
+          RaidPreFormRepairStep(40, floor, RAID_HOLD_WAIT_SECONDS, false, false) ==
+              RaidFormRepairStep::Unmovable);
+
+    // The adapter: the gate asks the decision, holds the order only on a walk,
+    // marks a seat given up on as done, releases only its own repair aim, and
+    // runs its clock from the first poll it held to the first it did not.
+    std::ifstream in("src/mod_overseer.cpp");
+    std::string const source((std::istreambuf_iterator<char>(in)),
+                             std::istreambuf_iterator<char>());
+    std::string const gate =
+        Between(source, "REPAIR BEFORE FORM.", "// BAG ROOM BEFORE FORM (#1461).");
+    Check("the pre-FORM repair gate is found in the adapter", !gate.empty());
+    Check("the gate asks RaidPreFormRepairStep",
+          Has(gate, "RaidPreFormRepairStep(") && Has(gate, "repairGateHeld"));
+    Check("the gate reads whether the module steers the seat", Has(gate, "Steerable(member)"));
+    Check("an unmovable seat is named and marked done",
+          Has(gate, "RaidFormRepairStep::Unmovable") && Has(gate, "does not steer it"));
+    Check("a timed-out walk is named and marked done",
+          Has(gate, "RaidFormRepairStep::TimedOut") && Has(gate, "gave up the pre-FORM"));
+    Check("only the gate's own repair aim is released",
+          Has(gate, "ReleaseIfCurrent(name, \"repair\""));
+    Check("only a walk holds the order",
+          Has(gate, "if (repairStep == OverseerDecisions::RaidFormRepairStep::Walk)"));
+    Check("the clock starts on the first poll the gate holds",
+          Has(gate, "else if (!run.repairGateSince)") &&
+              Has(gate, "run.repairGateSince = std::time(nullptr);"));
+    Check("the clock clears on the first poll the gate does not hold",
+          Has(gate, "if (!repairPending)\n                run.repairGateSince = 0;"));
+    Check("the clock lives on the run", Has(source, "time_t repairGateSince{0};"));
+
+    if (failures)
+        return 1;
+    std::printf("ok\n");
+    return 0;
+}

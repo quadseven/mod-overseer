@@ -58542,6 +58542,9 @@ private:
         // Seats already given their pre-FORM repair attempt for this order.
         std::set<std::string> repairAttempted;
         std::set<std::string> repairWalkSaid;
+        // When the pre-FORM repair gate first held, so its wait is bounded
+        // (#1757, RaidPreFormRepairStep); 0 while the gate is open.
+        time_t repairGateSince{0};
         // Raiders given a walk to the staging point in ASSEMBLE (#765), so the
         // walk is released when the phase ends and said once per seat.
         std::set<std::string> seatsWalking;
@@ -59983,6 +59986,9 @@ private:
             uint32 const repairFloor = std::min<uint32>(
                 100, sConfigMgr->GetOption<uint32>("Overseer.Raid.RepairFloorPct", 70, false));
             bool repairPending = false;
+            // The gate's clock runs from the first poll it held (#1757).
+            long const repairGateHeld =
+                run.repairGateSince ? long(std::time(nullptr) - run.repairGateSince) : 0;
             if (facts.ordered && run.phase == RaidRunPhase::Idle && repairFloor <= 100)
             {
                 for (auto const& [name, subgroup] : seats)
@@ -60004,10 +60010,43 @@ private:
                     if (!OverseerDecisions::RaidSeatNeedsRepair(lowestPct, repairFloor))
                         continue;
 
+                    // THE GATE IS BOUNDED (#1757): a seat this module does not
+                    // steer is not waited for, and a walk that has not reached a
+                    // repairer by the end of the gate's wait is given up on.
+                    // Either is marked done for the order and named once.
                     bool oneIsNearby = false;
                     float nearestYards = -1.f;
-                    if (!CounterInReach(member, OverseerDecisions::CounterRole::Repairer,
-                                        oneIsNearby, nearestYards))
+                    bool const repairerInReach = CounterInReach(
+                        member, OverseerDecisions::CounterRole::Repairer, oneIsNearby,
+                        nearestYards);
+                    auto const repairStep = OverseerDecisions::RaidPreFormRepairStep(
+                        lowestPct, repairFloor, repairGateHeld, repairerInReach,
+                        Steerable(member));
+                    if (repairStep == OverseerDecisions::RaidFormRepairStep::Unmovable)
+                    {
+                        run.repairAttempted.insert(name);
+                        _travelAims.ReleaseIfCurrent(name, "repair",
+                                                     "raid pre-FORM repair: seat not steered");
+                        LOG_INFO("module.overseer",
+                                 "overseer: raid run for family '{}' cannot move '{}' to a "
+                                 "repairer (lowest durability {}%, floor {}%): this module "
+                                 "does not steer it, so FORM does not wait for it",
+                                 roster.family, name, lowestPct, repairFloor);
+                        continue;
+                    }
+                    if (repairStep == OverseerDecisions::RaidFormRepairStep::TimedOut)
+                    {
+                        run.repairAttempted.insert(name);
+                        _travelAims.ReleaseIfCurrent(name, "repair",
+                                                     "raid pre-FORM repair walk timed out");
+                        LOG_WARN("module.overseer",
+                                 "overseer: raid run for family '{}' gave up the pre-FORM "
+                                 "repair walk for '{}' after {} s (lowest durability {}%, "
+                                 "floor {}%); the raid forms without it",
+                                 roster.family, name, repairGateHeld, lowestPct, repairFloor);
+                        continue;
+                    }
+                    if (repairStep == OverseerDecisions::RaidFormRepairStep::Walk)
                     {
                         repairPending = true;
                         _travelAims.Claim(name, "repair", OverseerDecisions::TravelOwner::Run);
@@ -60041,6 +60080,10 @@ private:
                     repairPending = true;
                 }
             }
+            if (!repairPending)
+                run.repairGateSince = 0;
+            else if (!run.repairGateSince)
+                run.repairGateSince = std::time(nullptr);
             if (repairPending)
                 continue;
 
