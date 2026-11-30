@@ -18530,6 +18530,9 @@ RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
     // were walking with is inside. So is a ghost walking back to it.
     step.knockMembers = true;
     step.runBack = facts.ghosts > 0 && facts.headStreaming;
+    // ...and a living raider outside is walked back to the door to be knocked
+    // in, on the same terms as a ghost (#1753). Not into a raid that is done.
+    step.seatsToDoor = facts.livingOutside > 0 && facts.headStreaming && !facts.cleared;
 
     if (current == RaidRunPhase::Clear)
     {
@@ -18638,6 +18641,10 @@ RaidRunStep StepRaidRunRecover(RaidRunPhase current, RaidRunFacts const& facts)
     // walks for a door the operator cannot watch); the bound is per ghost
     // (RaidGhostMayBeWalked).
     step.runBack = facts.headStreaming;
+    // So is every living raider outside: one the spirit healer raised at the
+    // graveyard, or a ghost past its window that the ordinary revival raised.
+    // Neither is a ghost, so the run-back above never walks it (#1753).
+    step.seatsToDoor = facts.headStreaming && facts.livingOutside > 0;
     // Ghosts and the living at the door are knocked through; the head last.
     step.knockMembers = true;
 
@@ -18653,6 +18660,7 @@ RaidRunStep StepRaidRunRecover(RaidRunPhase current, RaidRunFacts const& facts)
         // Nothing walks forty characters to a door the operator cannot watch,
         // the run-back included. The release is not a walk and still happens.
         step.runBack = false;
+        step.seatsToDoor = false;
         step.knockMembers = false;
         step.why = "the head is not in the world with a game client attached, so "
                    "the run-back holds";
@@ -18744,6 +18752,8 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
         {
             step.phase = wasInside ? current : RaidRunPhase::Hold;
             step.knockMembers = true;
+            step.seatsToDoor =
+                facts.livingOutside > 0 && facts.headStreaming && !facts.cleared;
             step.armClear = step.phase == RaidRunPhase::Clear && !facts.cleared;
             step.why = "the head is dead inside with the raid still standing; the "
                        "raid's healers are expected to raise him";
