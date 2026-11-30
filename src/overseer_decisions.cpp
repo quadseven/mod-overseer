@@ -29744,10 +29744,128 @@ char const* WalkwayCorridorRefusal(bool failed, bool outOfNodes, bool bufferTooS
     if (endsOnAim)
         return "";
     if (outOfNodes)
-        return "the search ran out of nodes before it reached Lothos";
+        return "the search ran out of nodes before it reached the target";
     if (bufferTooSmall)
         return "the corridor is longer than the polygons it may hold";
-    return "no corridor on admitted ground reaches Lothos from here";
+    return "no corridor on admitted ground reaches the target from here";
+}
+
+float WalkwayStepYards(std::vector<MailWalkPoint> const& points)
+{
+    namespace W = MoltenCoreWalkway;
+    auto const nearASeam = [](float x, float y, float z)
+    {
+        for (unsigned i = 0; i < W::SEAM_COUNT; ++i)
+        {
+            float const dx = x - W::SEAM_X[i];
+            float const dy = y - W::SEAM_Y[i];
+            if (dx * dx + dy * dy <= W::SEAM_GUARD_YARDS * W::SEAM_GUARD_YARDS &&
+                std::fabs(z - W::SEAM_Z[i]) <= W::SEAM_GUARD_HEIGHT_YARDS)
+                return true;
+        }
+        return false;
+    };
+    if (points.empty())
+        return W::STEP_YARDS;
+    if (nearASeam(points.front().x, points.front().y, points.front().z))
+        return W::STEP_YARDS;
+    // The farthest corner the straight line from the feet to (x, y, z) passes
+    // by, for corners 1 .. upTo. The mover and the footing check both walk that
+    // straight line, so a step past a bend may not cut it by more than
+    // STRAIGHT_CUT_YARDS.
+    MailWalkPoint const& feet = points.front();
+    auto const cutsABend = [&](std::size_t upTo, float x, float y, float z)
+    {
+        float const lx = x - feet.x;
+        float const ly = y - feet.y;
+        float const lz = z - feet.z;
+        float const lengthSq = lx * lx + ly * ly + lz * lz;
+        for (std::size_t k = 1; k <= upTo; ++k)
+        {
+            float const cx = points[k].x - feet.x;
+            float const cy = points[k].y - feet.y;
+            float const cz = points[k].z - feet.z;
+            float t = lengthSq > 0.f ? (cx * lx + cy * ly + cz * lz) / lengthSq : 0.f;
+            t = t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
+            float const ox = cx - t * lx;
+            float const oy = cy - t * ly;
+            float const oz = cz - t * lz;
+            if (ox * ox + oy * oy + oz * oz > W::STRAIGHT_CUT_YARDS * W::STRAIGHT_CUT_YARDS)
+                return true;
+        }
+        return false;
+    };
+    // Sampled a yard at a time along the route, as far as a long step reaches.
+    float walked = 0.f;
+    float reached = 0.f;
+    for (std::size_t i = 1; i < points.size() && walked < W::LONG_STEP_YARDS; ++i)
+    {
+        MailWalkPoint const& a = points[i - 1];
+        MailWalkPoint const& b = points[i];
+        float const dx = b.x - a.x;
+        float const dy = b.y - a.y;
+        float const length = std::sqrt(dx * dx + dy * dy);
+        if (!std::isfinite(length) || !std::isfinite(b.z))
+            return W::STEP_YARDS;
+        for (float along = 1.f; along <= length + 0.5f; along += 1.f)
+        {
+            float const t = along >= length ? 1.f : along / length;
+            float const at = walked + t * length;
+            if (at > W::LONG_STEP_YARDS)
+                return W::LONG_STEP_YARDS;
+            float const x = a.x + dx * t;
+            float const y = a.y + dy * t;
+            float const z = a.z + (b.z - a.z) * t;
+            if (nearASeam(x, y, z) || cutsABend(i - 1, x, y, z))
+                return reached > W::STEP_YARDS ? reached : W::STEP_YARDS;
+            reached = at;
+            if (t >= 1.f)
+                break;
+        }
+        walked += length;
+    }
+    return W::LONG_STEP_YARDS;
+}
+
+bool WalkwayStockPathWalks(bool wholePath, float endX, float endY, float endZ, float askedX,
+                           float askedY, float askedZ)
+{
+    return wholePath && WalkwayRouteArrives(endX, endY, endZ, askedX, askedY, askedZ);
+}
+
+WalkwaySearchTarget WalkwaySearchTargetFor(float fromX, float fromY, float aimX, float aimY,
+                                           float aimZ)
+{
+    namespace W = MoltenCoreWalkway;
+    WalkwaySearchTarget target;
+    target.x = aimX;
+    target.y = aimY;
+    target.z = aimZ;
+    if (!std::isfinite(fromX) || !std::isfinite(fromY))
+        return target;
+    float const lx = fromX - W::LOTHOS_X;
+    float const ly = fromY - W::LOTHOS_Y;
+    if (lx * lx + ly * ly <= W::SEARCH_REACH_YARDS * W::SEARCH_REACH_YARDS)
+        return target;
+    unsigned best = 0;
+    float bestSq = 0.f;
+    for (unsigned i = 0; i < W::GATE_COUNT; ++i)
+    {
+        float const gx = fromX - W::GATE_X[i];
+        float const gy = fromY - W::GATE_Y[i];
+        float const sq = gx * gx + gy * gy;
+        if (i == 0 || sq < bestSq)
+        {
+            best = i;
+            bestSq = sq;
+        }
+    }
+    target.x = W::GATE_X[best];
+    target.y = W::GATE_Y[best];
+    target.z = W::GATE_Z[best];
+    target.gate = true;
+    target.gateIndex = best;
+    return target;
 }
 
 bool WalkwayRouteArrives(float endX, float endY, float endZ, float aimX, float aimY, float aimZ)
