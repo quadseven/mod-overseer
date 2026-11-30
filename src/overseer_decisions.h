@@ -32379,6 +32379,22 @@ constexpr float STEP_YARDS = 8.f;
 // The route has to end this near him to be a route to him.
 constexpr float ARRIVE_YARDS = 5.f;
 
+// THE WALKWAY SEARCH HAS ITS OWN NODE POOL (#1557). The map's shared query is
+// built with 1024 search nodes (MMapMgr::CreateNavMeshQuery). From inside the
+// mountain that is not enough: replayed over the shipped v20 tiles, of the
+// 1296 connected start polygons 150 to 320 yards from Lothos at z 200 to 300
+// (the ring and ramps a walker reaches once the survey hands over, 189 yards
+// out), 1256 ran out of nodes, so the corridor stopped short of his polygon
+// and the leg was refused. That is the stall seen live: walkers came down to
+// about z 233, 190 to 200 yards across, and were then refused every bearing.
+// 4096 nodes route every one of those starts; 8192 route every connected start
+// out to 450 yards. MAX_CORRIDOR_POLYS holds the corridor from that far: 348
+// starts there need more than 256 polygons.
+constexpr int QUERY_NODES = 8192;
+constexpr int MAX_CORRIDOR_POLYS = 512;
+// The map's own pool, named so a test can say the walkway search is wider.
+constexpr int SHARED_QUERY_NODES = 1024;
+
 // The navmesh's own area flags (MoveMapSharedDefines.h NavTerrain).
 constexpr std::uint16_t NAV_GROUND = 0x01;
 constexpr std::uint16_t NAV_MAGMA = 0x02;
@@ -32424,6 +32440,13 @@ bool PolyAdmitted(std::uint16_t flags, std::vector<RoutePoint> const& corners);
 // Does a route that ends at (endX, endY, endZ) reach the aim within
 // ARRIVE_YARDS, in the plane and in height?
 bool WalkwayRouteArrives(float endX, float endY, float endZ, float aimX, float aimY, float aimZ);
+
+// Why a walkway search found no route, for the log line that says so (#1557).
+// The arguments are findPath's failure and its DT_OUT_OF_NODES and
+// DT_BUFFER_TOO_SMALL bits, and whether the corridor ends on the aim's own
+// polygon. "" when the corridor is a route.
+char const* WalkwayCorridorRefusal(bool failed, bool outOfNodes, bool bufferTooSmall,
+                                   bool endsOnAim);
 
 // Drop from `links` the survey links that are not a way to the door, when the
 // aim is on the walkway. Returns how many were dropped. Nothing changes for any

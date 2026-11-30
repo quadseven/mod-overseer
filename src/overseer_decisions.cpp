@@ -29678,6 +29678,20 @@ bool PolyAdmitted(std::uint16_t flags, std::vector<RoutePoint> const& corners)
     return true;
 }
 
+char const* WalkwayCorridorRefusal(bool failed, bool outOfNodes, bool bufferTooSmall,
+                                   bool endsOnAim)
+{
+    if (failed)
+        return "the navmesh search failed";
+    if (endsOnAim)
+        return "";
+    if (outOfNodes)
+        return "the search ran out of nodes before it reached Lothos";
+    if (bufferTooSmall)
+        return "the corridor is longer than the polygons it may hold";
+    return "no corridor on admitted ground reaches Lothos from here";
+}
+
 bool WalkwayRouteArrives(float endX, float endY, float endZ, float aimX, float aimY, float aimZ)
 {
     namespace W = MoltenCoreWalkway;
