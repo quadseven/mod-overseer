@@ -28457,11 +28457,14 @@ private:
     // through the travel column during that phase, so the follow drive's
     // catch-up (a second writer of the same column, aimed at the leader) must
     // not claim. Read off the per-member phase DriveRaidRun marks each poll.
+    // The same holds for a living raider the run walks back to its door from
+    // inside (#1753), named in _raidDoorWalkers by DriveRaidSeatWalks.
     bool RaidAssembleHolds(std::string const& name) const
     {
         auto const phase = _raidRunPhaseByMember.find(name);
-        return phase != _raidRunPhaseByMember.end() &&
-               phase->second == OverseerDecisions::RaidRunPhase::Assemble;
+        return (phase != _raidRunPhaseByMember.end() &&
+                phase->second == OverseerDecisions::RaidRunPhase::Assemble) ||
+               _raidDoorWalkers.count(name) > 0;
     }
 
     void DriveCatchUp(Player* p, Player* leader, std::string const& rosterLeaderName)
@@ -58599,6 +58602,11 @@ private:
         // these are released.
         std::set<std::string> seatsStayed;
         bool enterAwaySaid{false};
+        // The seat walks above are the inside phases' walk back to the door
+        // (#1753), not ASSEMBLE's walk to the staging point; and the raiders
+        // already stepped from the staging point onto the trigger, said once.
+        bool seatsToDoor{false};
+        std::set<std::string> doorStepSaid;
         unsigned durabilityBossesDone{std::numeric_limits<unsigned>::max()};
         unsigned repairHoldBossesDone{std::numeric_limits<unsigned>::max()};
         time_t repairHoldSince{0};
@@ -58774,6 +58782,9 @@ private:
     // Roster characters whose ghost the raid run-back is walking this poll, so
     // the stuck-revival drive does not revive them at the graveyard instead.
     std::set<std::string> _raidRunBackGhosts;
+    // Living raiders the run is walking back to its door this poll (#1753),
+    // so the follow drive's catch-up does not write the same aim column.
+    std::set<std::string> _raidDoorWalkers;
     // Ghosts the stuck-revival drive has said it stands down for, once each.
     std::set<std::string> _raidRunBackStoodDownSaid;
     // Each roster member of a family whose raid run is not idle, and its phase,
@@ -59798,17 +59809,28 @@ private:
             ReleaseStayedSeat(run, name);
     }
 
+    // THE RAID'S SEAT WALKS. In ASSEMBLE (#765) every raider in the world is
+    // walked to the staging point. Inside the door (`toDoor`, #1753), every
+    // living raider off the raid map is walked back the same way, and then
+    // stepped from the staging point onto the trigger, where the knock takes it
+    // in: there is no head on this map for it to follow onto the door. A seat
+    // saved to another copy is left out, because the core refuses it at the
+    // door. `walk` false ends whichever walk was running.
     void DriveRaidSeatWalks(OverseerDecisions::FamilyRoster const& roster, RaidRunState& run,
                             Group* group, Player* head,
-                            OverseerDecisions::RaidDoor const* door, bool walk)
+                            OverseerDecisions::RaidDoor const* door, bool walk, bool toDoor,
+                            std::set<std::string> const& misSaved)
     {
-        if (!walk)
+        if (!walk || run.seatsToDoor != toDoor)
         {
+            bool const wasToDoor = run.seatsToDoor;
             std::string away;
             unsigned stillAway = 0;
             for (std::string const& name : run.seatsWalking)
             {
-                _travelAims.Release(name, "the raid left ASSEMBLE");
+                _travelAims.Release(name, wasToDoor ? "the raid run no longer walks raiders "
+                                                      "back to its door"
+                                                    : "the raid left ASSEMBLE");
                 Player* member = ObjectAccessor::FindPlayerByName(name);
                 if (member && member->IsInWorld() &&
                     !(member->GetMapId() == door->outsideMapId &&
@@ -59820,22 +59842,32 @@ private:
                     away += (away.empty() ? "" : ", ") + name;
                 }
             }
-            if (stillAway && !run.enterAwaySaid)
+            if (!wasToDoor && stillAway && !run.enterAwaySaid)
                 LOG_INFO("module.overseer",
                          "overseer: raid run for family '{}' goes in without {} raider(s) "
                          "still away from the {} door: {}",
                          roster.family, stillAway, door->name, away);
-            run.enterAwaySaid = true;
+            if (!wasToDoor)
+                run.enterAwaySaid = true;
             run.seatsWalking.clear();
+            run.doorStepSaid.clear();
+            run.seatsToDoor = false;
             ReleaseStayedSeats(run);
-            return;
+            if (!walk)
+                return;
         }
-        run.enterAwaySaid = false;
+        run.seatsToDoor = toDoor;
+        if (!toDoor)
+            run.enterAwaySaid = false;
         if (!group || !group->isRaidGroup())
             return;
         std::string const aim = OverseerDecisions::TravelAimAtPosition(
             door->outsideMapId, door->stageX, door->stageY, door->stageZ);
         if (aim.empty())
+            return;
+        AreaTrigger const* const trigger =
+            toDoor ? sObjectMgr->GetAreaTrigger(door->entryTriggerId) : nullptr;
+        if (toDoor && !trigger)
             return;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
@@ -59846,6 +59878,54 @@ private:
             bool const atDoor = member->GetMapId() == door->outsideMapId &&
                                 member->GetDistance(door->stageX, door->stageY, door->stageZ) <=
                                     OverseerDecisions::RAID_ASSEMBLE_YARDS;
+            if (toDoor)
+            {
+                // Inside already, on the trigger (the knock takes it this
+                // poll), or saved to another copy: nothing to walk.
+                if (member->GetMapId() == door->insideMapId ||
+                    (member->GetMapId() == door->outsideMapId &&
+                     member->IsInAreaTriggerRadius(trigger)) ||
+                    misSaved.count(name))
+                {
+                    if (run.seatsWalking.erase(name))
+                        _travelAims.Release(name, "the raider is back at the door");
+                    continue;
+                }
+                _raidDoorWalkers.insert(name);
+                if (atDoor)
+                {
+                    // THE LAST STEP, OFF THE TRAVEL COLUMN. The staging point is
+                    // 7.3 yards from a trigger of radius 4, closer than the
+                    // column's own arrival tolerance, so it is walked as the
+                    // ghosts are: one point move onto the trigger's floor.
+                    if (run.seatsWalking.erase(name))
+                        _travelAims.Release(name, "the raider reached the staging point");
+                    if (!SteerableAI(member) || member->IsInCombat())
+                        continue;
+                    MotionMaster* motion = member->GetMotionMaster();
+                    if (member->isMoving() &&
+                        motion->GetMotionSlotType(MOTION_SLOT_ACTIVE) == POINT_MOTION_TYPE)
+                        continue;
+                    motion->MovePoint(RAID_RUNBACK_POINT_ID, trigger->x, trigger->y,
+                                      RaidDoorFloor(member->GetMap(), door, trigger),
+                                      FORCED_MOVEMENT_NONE, 0.f, 0.f,
+                                      /*generatePath*/ true, /*forceDestination*/ false);
+                    if (run.doorStepSaid.insert(name).second)
+                        LOG_INFO("module.overseer",
+                                 "overseer: raid run for family '{}' steps '{}' from the "
+                                 "staging point onto areatrigger {}, so it is knocked back "
+                                 "into {}",
+                                 roster.family, name, door->entryTriggerId, door->name);
+                    continue;
+                }
+                _travelAims.Claim(name, aim, OverseerDecisions::TravelOwner::Run);
+                if (run.seatsWalking.insert(name).second)
+                    LOG_INFO("module.overseer",
+                             "overseer: raid run for family '{}' is walking '{}' back to the "
+                             "{} door from map {}: it is alive outside while the raid is in",
+                             roster.family, name, door->name, member->GetMapId());
+                continue;
+            }
             if (atDoor || member->GetMapId() == door->insideMapId)
             {
                 if (run.seatsWalking.erase(name))
@@ -59883,6 +59963,7 @@ private:
         _raidRunPhaseByMember.clear();
         _raidRunDoorByMember.clear();
         _raidRunBackGhosts.clear();
+        _raidDoorWalkers.clear();
         std::set<std::string> ghostsWalked;
         for (OverseerDecisions::FamilyRoster const& roster : LoadFamilyRosters())
         {
@@ -60067,6 +60148,12 @@ private:
                         misSavedNow.count(member->GetName()))
                         continue;
                     ++facts.inWorld;
+                    // A LIVING RAIDER OFF THE RAID MAP (#1753): raised at the
+                    // graveyard, or left outside at ENTER. Inside the door the
+                    // run walks it back (DriveRaidSeatWalks, toDoor).
+                    if (member != head && member->IsAlive() &&
+                        member->GetMapId() != door->insideMapId)
+                        ++facts.livingOutside;
                     // A party member still carrying Resurrection Sickness holds
                     // the run-back after a wipe (#1165).
                     if (member->HasAura(15007))
@@ -60723,8 +60810,11 @@ private:
                 _travelAims.Claim(roster.leader, aim, OverseerDecisions::TravelOwner::Run);
             }
 
-            if (!run.seatsWalking.empty() || step.aimSeats)
-                DriveRaidSeatWalks(roster, run, group, head, door, step.aimSeats);
+            if (!run.seatsWalking.empty() || run.seatsToDoor || step.aimSeats ||
+                step.seatsToDoor)
+                DriveRaidSeatWalks(roster, run, group, head, door,
+                                   step.aimSeats || step.seatsToDoor, step.seatsToDoor,
+                                   misSavedNow);
 
             if (step.knockMembers || step.knockHead)
             {
