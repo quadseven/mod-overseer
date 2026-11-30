@@ -9,7 +9,7 @@
  *      HOLD: a raid that is still gathering, eating or running back is never
  *      pulled for.
  *   2. HOLD IS BOUNDED BOTH WAYS. It settles before it clears, and it does not
- *      wait for ever on a straggler, a corpse or a drinker.
+ *      wait for ever on a straggler, a corpse, a drinker or a fight inside.
  *   3. A WIPE IS RECOVERED, NEVER ENDED. The dead are released only when nobody
  *      standing can raise them, the ghosts are walked back for a bounded while,
  *      and the head crosses last. No step of any phase releases the order.
@@ -31,6 +31,7 @@
 using OverseerDecisions::DungeonClearMayArmHere;
 using OverseerDecisions::RAID_CLEAR_REGROUPS;
 using OverseerDecisions::RAID_ENTER_WAIT_SECONDS;
+using OverseerDecisions::RAID_HOLD_COMBAT_CEILING_SECONDS;
 using OverseerDecisions::RAID_HOLD_SETTLE_SECONDS;
 using OverseerDecisions::RAID_HOLD_WAIT_SECONDS;
 using OverseerDecisions::RAID_RUNBACK_WAIT_SECONDS;
@@ -185,6 +186,56 @@ void HoldWaitsForTheRaidButNotForEver()
     CheckPhase("after the wait the raid clears with whoever is ready", waited.phase,
                RaidRunPhase::Clear);
     Check("armed", waited.armClear);
+}
+
+// A combat flag that never clears must not hold the raid at the entrance for
+// ever (#1759). Before the ceiling a fight holds HOLD exactly as it always has;
+// from the ceiling on, HOLD clears and says the fight outlasted it.
+void AFightAtTheEntranceHoldsOnlyUntilTheCeiling()
+{
+    Check("the combat ceiling is past the ordinary wait",
+          RAID_HOLD_COMBAT_CEILING_SECONDS > RAID_HOLD_WAIT_SECONDS);
+
+    RaidRunFacts facts = InsideReady();
+    facts.insideCombat = true;
+    facts.heldSeconds = RAID_HOLD_SETTLE_SECONDS - 1;
+    RaidRunStep const settling = StepRaidRun(RaidRunPhase::Hold, facts);
+    CheckPhase("the settle still comes first", settling.phase, RaidRunPhase::Hold);
+    Check("and says it is settling",
+          std::string(settling.why).find("settles") != std::string::npos);
+
+    facts.heldSeconds = RAID_HOLD_COMBAT_CEILING_SECONDS - 1;
+    RaidRunStep const before = StepRaidRun(RaidRunPhase::Hold, facts);
+    CheckPhase("a fight just under the ceiling still holds", before.phase,
+               RaidRunPhase::Hold);
+    Check("and is not armed", !before.armClear);
+    Check("and says something inside is fighting",
+          std::string(before.why).find("fighting") != std::string::npos);
+
+    facts.heldSeconds = RAID_HOLD_COMBAT_CEILING_SECONDS;
+    RaidRunStep const past = StepRaidRun(RaidRunPhase::Hold, facts);
+    CheckPhase("a fight at the ceiling no longer holds the raid", past.phase,
+               RaidRunPhase::Clear);
+    Check("and the brain is armed", past.armClear);
+    Check("and the order is not ended", !past.release);
+    Check("and the reason names the ceiling",
+          std::string(past.why).find("ceiling") != std::string::npos);
+
+    facts.cleared = true;
+    RaidRunStep const done = StepRaidRun(RaidRunPhase::Hold, facts);
+    CheckPhase("a cleared instance past the ceiling is CLEAR", done.phase,
+               RaidRunPhase::Clear);
+    Check("and is not armed again", !done.armClear);
+
+    facts = InsideReady();
+    facts.inside = 34;
+    facts.insideAlive = 32;
+    facts.insideDead = 2;
+    facts.insideCombat = true;
+    facts.heldSeconds = RAID_HOLD_COMBAT_CEILING_SECONDS;
+    RaidRunStep const shortPast = StepRaidRun(RaidRunPhase::Hold, facts);
+    CheckPhase("stragglers and corpses do not hold past the ceiling either",
+               shortPast.phase, RaidRunPhase::Clear);
 }
 
 void TheStallLadderRegroupsTwiceThenSkipsAndNeverEnds()
@@ -573,6 +624,7 @@ int main()
     TheNamesAreThePhases();
     HoldSettlesThenClearsAndArmsOnlyThere();
     HoldWaitsForTheRaidButNotForEver();
+    AFightAtTheEntranceHoldsOnlyUntilTheCeiling();
     TheStallLadderRegroupsTwiceThenSkipsAndNeverEnds();
     AWipeIsTheBrainsNinetyPercent();
     AWipeIsRecoveredByRunningBack();
