@@ -58623,7 +58623,9 @@ private:
         time_t bagGateSince{0};
         std::set<std::string> bagSlotsSaid;
         std::set<std::string> bagWalkSaid;
-        std::set<std::string> bagTimedOutSaid;
+        // Seats released and named as timed out in this gate, with the free
+        // slots they had then (mod-overseer#1767).
+        std::map<std::string, unsigned> bagTimedOutSaid;
         std::set<std::string> bagUnmovableSaid;
         size_t bagUnmovableCounted{0};
         // Consumable item entries already used for this pull, per seat, and the
@@ -58678,8 +58680,11 @@ private:
             bool const inReach = OverseerDecisions::RaidSeatNeedsRoom(freeSlots, floorSlots) &&
                                  CounterInReach(member, OverseerDecisions::CounterRole::Vendor,
                                                 oneIsNearby, nearestYards);
-            auto const step = OverseerDecisions::RaidSeatBagStep(freeSlots, floorSlots, heldNow,
-                                                                 inReach, movable);
+            auto const timedOut = run.bagTimedOutSaid.find(name);
+            bool const timedOutAlready =
+                timedOut != run.bagTimedOutSaid.end() && timedOut->second == freeSlots;
+            auto const step = OverseerDecisions::RaidSeatBagStep(
+                freeSlots, floorSlots, heldNow, inReach, movable, timedOutAlready);
             switch (step)
             {
                 case OverseerDecisions::RaidBagStep::Unmovable:
@@ -58699,11 +58704,15 @@ private:
                     if (HasCounterHold(name))
                         ReleaseCounterHold(name, "raid bag room hold timed out");
                     _travelAims.Release(name, "raid bag room hold timed out");
-                    if (run.bagTimedOutSaid.insert(name).second)
-                        LOG_WARN("module.overseer",
-                                 "overseer: raid run for family '{}' could not free bag room "
-                                 "for '{}' ({} free, floor {}); the pull goes on",
-                                 family, name, freeSlots, floorSlots);
+                    run.bagTimedOutSaid[name] = freeSlots;
+                    LOG_WARN("module.overseer",
+                             "overseer: raid run for family '{}' could not free bag room "
+                             "for '{}' ({} free, floor {}); the pull goes on",
+                             family, name, freeSlots, floorSlots);
+                    break;
+                case OverseerDecisions::RaidBagStep::Settled:
+                    // Released and named on an earlier poll of this gate; the
+                    // run may sit in IDLE for hours, so nothing is redone here.
                     break;
                 case OverseerDecisions::RaidBagStep::Walk:
                     _travelAims.Claim(name, "vendor", OverseerDecisions::TravelOwner::Run);
