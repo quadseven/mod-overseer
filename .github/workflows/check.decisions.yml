@@ -32,7 +32,11 @@ concurrency:
 jobs:
   decisions:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The compile loop builds one binary per tests/test_*.cpp, one after the
+    # other, and with several hundred of them a run on main takes eight to nine
+    # minutes. A slower runner then crosses a 10-minute bound on the last test
+    # and the job is cancelled with every test passed, so the bound is 20.
+    timeout-minutes: 20
     services:
       mysql:
         image: mysql:8.4

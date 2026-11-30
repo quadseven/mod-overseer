@@ -21415,6 +21415,12 @@ struct RaidRunFacts
     bool stoneSummonPending{false};
     // Raid members on the inside map.
     unsigned inside{0};
+    // Living raid members in the world off the inside map, the head and a seat
+    // saved to another copy left out: a member the spirit healer raised at the
+    // graveyard after a wipe, a ghost past its run-back window raised there by
+    // the ordinary revival, or a seat ENTER went in without. Inside the door
+    // nothing else walks them back (#1753).
+    unsigned livingOutside{0};
     bool headAssembled{false};
     bool headInside{false};
     // How long the current phase has held, in seconds.
@@ -21478,6 +21484,11 @@ struct RaidRunStep
     bool standDown{false};    // leaving CLEAR: tell the brain to let go, once
     bool releaseDead{false};  // RECOVER: release every raid member lying dead inside
     bool runBack{false};      // RECOVER: walk every ghost of the raid to the door
+    // HOLD, CLEAR and RECOVER: every living raider outside walks to the door and
+    // onto its trigger, where the knock takes it in (#1753). ASSEMBLE's seat walk
+    // ends at ENTER and a raider raised outside after a wipe is no ghost, so
+    // without this nothing brings it back and every wipe shrinks the raid.
+    bool seatsToDoor{false};
     // ASSEMBLE, after the walk: summon one straggler at a meeting stone (#922)
     bool summonStragglers{false};
     // ASSEMBLE held short of the quorum: the shortfall by duty, for the log.
@@ -21694,6 +21705,10 @@ char const* RaidPullBossName(unsigned bossesDone);
 //   - RECOVER lasts while any ghost is still being walked back, even with the
 //     head inside; in HOLD and CLEAR a ghost is walked back without a phase
 //     change.
+//   - A LIVING RAIDER OUTSIDE is walked back to the door in HOLD, CLEAR and
+//     RECOVER alike (seatsToDoor, #1753), whenever a ghost would be: the head
+//     streaming, no Resurrection Sickness hold, and not once every encounter is
+//     done. It changes no phase.
 //   - THE HEAD DEAD INSIDE with the raid still standing is left to the raid's
 //     healers: the phase holds and the brain elects the next tank meanwhile.
 //   - CLEAR stays CLEAR until its stall ladder asks for a regroup, which is
