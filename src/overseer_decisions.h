@@ -4118,6 +4118,27 @@ float DungeonClearWatchdogYards(float yardsFromMark, std::string const& stopReas
 // Only map 230 with a known expectation and exactly one uncredited bit.
 bool StallSkipWouldSpendLastBoss(uint32_t mapId, uint32_t expectedMask, uint32_t creditedMask);
 
+// THE SKIP GOES TO WHOEVER THE MODULE ELECTED, NOT ONLY TO THE RUN'S LEADER
+// (#1749). The dungeon module acts on `dc skip` only on its own elected leader
+// (in a party, the living tank bot with the lowest GUID on the map), and any
+// other member answers true without skipping anything. The run's leader is the
+// family's head, which need not be that member, so a skip sent to the head alone
+// read "accepted" while nothing was skipped, and the ladder then walked the
+// party out. The skip goes instead to every living member through into the
+// head's copy, as `dc on` does: the elected one acts and the others answer at
+// once. The member named `leaderName` comes first when it is among them.
+// Members outside, dead, unseen or in another copy are not asked, because a
+// tank standing outside elects itself on its own map and would refuse.
+std::vector<std::string> DungeonClearSkipRecipients(
+    std::vector<DungeonRunEntryState> const& members, std::string const& leaderName);
+
+// THE SKIP WAS TAKEN ONLY WHEN SOMEBODY WAS ASKED AND NOBODY REFUSED (#1749).
+// A follower's answer is true by construction, so a refusal among the answers
+// is the elected leader's (or every member's, when the module elects nobody),
+// and it ends the ladder as a refused skip always has. Nobody asked is not a
+// skip taken.
+bool DungeonClearSkipTaken(unsigned asked, unsigned refused);
+
 // WHY THE MODULE STOPPED, NOT HOW THE EXIT WAS CLEANED UP (#1089). A run that
 // stalls after the dungeon module switched itself off used to record only that
 // a `dc skip` was refused, and then the exit's own wording ("the failed exit
