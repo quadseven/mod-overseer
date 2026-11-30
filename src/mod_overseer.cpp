@@ -24321,11 +24321,31 @@ private:
         Map* const map = bot->GetMap();
         if (!map)
             return false;
-        dtNavMeshQuery const* const query =
-            map->GetMapCollisionData().GetMMapData().GetNavMeshQuery();
         dtNavMesh const* const mesh = map->GetMapCollisionData().GetMMapData().GetNavMesh();
-        if (!query || !mesh)
+        if (!mesh)
             return false;
+
+        // ITS OWN QUERY, NOT THE MAP'S (#1557). The map's query has the core's
+        // 1024 nodes, and a search from the ramps inside the mountain runs out of
+        // them before it reaches Lothos (see W::QUERY_NODES for the replay). One
+        // per thread, because maps update on several threads, and bound again
+        // whenever the map's navmesh is another object.
+        struct QueryFree
+        {
+            void operator()(dtNavMeshQuery* q) const { dtFreeNavMeshQuery(q); }
+        };
+        thread_local std::unique_ptr<dtNavMeshQuery, QueryFree> ownQuery;
+        thread_local dtNavMesh const* boundTo = nullptr;
+        if (!ownQuery || boundTo != mesh)
+        {
+            boundTo = nullptr;
+            if (!ownQuery)
+                ownQuery.reset(dtAllocNavMeshQuery());
+            if (!ownQuery || dtStatusFailed(ownQuery->init(mesh, W::QUERY_NODES)))
+                return false;
+            boundTo = mesh;
+        }
+        dtNavMeshQuery const* const query = ownQuery.get();
 
         dtQueryFilter filter;
         filter.setIncludeFlags(W::INCLUDE_FLAGS);
@@ -24345,13 +24365,32 @@ private:
             !endRef)
             return false;
 
-        static constexpr int MAX_POLYS = 256;
-        dtPolyRef corridor[MAX_POLYS];
+        dtPolyRef corridor[W::MAX_CORRIDOR_POLYS];
         int corridorSize = 0;
-        if (dtStatusFailed(query->findPath(startRef, endRef, startAt, endAt, &filter, corridor,
-                                           &corridorSize, MAX_POLYS)) ||
-            corridorSize <= 0 || corridor[corridorSize - 1] != endRef)
+        dtStatus const searched = query->findPath(startRef, endRef, startAt, endAt, &filter,
+                                                  corridor, &corridorSize,
+                                                  W::MAX_CORRIDOR_POLYS);
+        char const* const refused = OverseerDecisions::WalkwayCorridorRefusal(
+            dtStatusFailed(searched), dtStatusDetail(searched, DT_OUT_OF_NODES),
+            dtStatusDetail(searched, DT_BUFFER_TOO_SMALL),
+            corridorSize > 0 && corridor[corridorSize - 1] == endRef);
+        if (*refused)
+        {
+            // Per thread, like the query: a character is updated on one map thread.
+            thread_local std::map<std::string, std::time_t> saidRefused;
+            std::time_t const now = std::time(nullptr);
+            std::time_t& last = saidRefused[bot->GetName()];
+            if (now - last >= 60)
+            {
+                last = now;
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' has no Molten Core walkway route from ({:.1f}, {:.1f}, "
+                         "{:.1f}): {} ({} polygons searched to) (#1557)",
+                         bot->GetName(), bot->GetPositionX(), bot->GetPositionY(),
+                         bot->GetPositionZ(), refused, corridorSize);
+            }
             return false;
+        }
 
         for (int i = 0; i < corridorSize; ++i)
         {
@@ -24394,7 +24433,7 @@ private:
             return false;
         step = WorldPosition(want.GetMapId(), pick.point.x, pick.point.y, pick.point.z);
 
-        static std::map<std::string, std::time_t> said;
+        thread_local std::map<std::string, std::time_t> said;
         std::time_t const now = std::time(nullptr);
         std::time_t& last = said[bot->GetName()];
         if (now - last >= 60)
