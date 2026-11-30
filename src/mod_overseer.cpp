@@ -24376,7 +24376,8 @@ private:
             corridorSize > 0 && corridor[corridorSize - 1] == endRef);
         if (*refused)
         {
-            static std::map<std::string, std::time_t> saidRefused;
+            // Per thread, like the query: a character is updated on one map thread.
+            thread_local std::map<std::string, std::time_t> saidRefused;
             std::time_t const now = std::time(nullptr);
             std::time_t& last = saidRefused[bot->GetName()];
             if (now - last >= 60)
@@ -24432,7 +24433,7 @@ private:
             return false;
         step = WorldPosition(want.GetMapId(), pick.point.x, pick.point.y, pick.point.z);
 
-        static std::map<std::string, std::time_t> said;
+        thread_local std::map<std::string, std::time_t> said;
         std::time_t const now = std::time(nullptr);
         std::time_t& last = said[bot->GetName()];
         if (now - last >= 60)

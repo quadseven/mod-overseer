@@ -68,6 +68,10 @@ int main()
     Check("a search that found no route is named in the log",
           Has(leg, "WalkwayCorridorRefusal(") && Has(leg, "DT_OUT_OF_NODES") &&
               Has(leg, "DT_BUFFER_TOO_SMALL"));
+    Check("the log throttles are per thread, not shared unlocked across map threads",
+          Has(leg, "thread_local std::map<std::string, std::time_t> saidRefused") &&
+              Has(leg, "thread_local std::map<std::string, std::time_t> said;") &&
+              !Has(leg, "static std::map<std::string, std::time_t>"));
 
     if (failures == 0)
         std::printf("test_walkway_query_pool_source: all checks passed\n");
