@@ -80,6 +80,28 @@ void ModuleAllClearedNeedsTheMaskToAgree()
                                               DungeonCompletion::Complete), false);
 }
 
+void AClearCountedOnAnotherMemberStillProvesIt()
+{
+    // #1483: the module logs its stop on its own elected leader, which need
+    // not be the run's leader. The watchdog reads the party's stop texts with
+    // the leader first, so the leader's empty text must not hide the clear.
+    using OverseerDecisions::DungeonModuleStopProvesComplete;
+    using OverseerDecisions::FirstDungeonStopReason;
+    std::string const cleared = "Dungeon clear stopped: All bosses cleared!";
+    CheckBool("a clear held by a member other than the leader proves it",
+              DungeonModuleStopProvesComplete(FirstDungeonStopReason({"", cleared, ""}),
+                                              DungeonCompletion::Unknowable),
+              true);
+    CheckBool("the leader's empty text alone proves nothing",
+              DungeonModuleStopProvesComplete(FirstDungeonStopReason({""}),
+                                              DungeonCompletion::Unknowable),
+              false);
+    CheckBool("a clear on another member still needs the mask to agree",
+              DungeonModuleStopProvesComplete(FirstDungeonStopReason({"", cleared}),
+                                              DungeonCompletion::NotYet),
+              false);
+}
+
 void AMapThatCreditsNothingIsNeverFinished()
 {
     // THE TRAP THIS ENUM EXISTS FOR. Zero bits are all set, so a bool-returning
@@ -289,6 +311,7 @@ int main()
     CheckBool("Maraudon is not a split-wing map",
           DungeonMapHasIndependentWings(349), false);
     ModuleAllClearedNeedsTheMaskToAgree();
+    AClearCountedOnAnotherMemberStillProvesIt();
     AMapThatCreditsNothingIsNeverFinished();
     EveryCreditedEncounterMeansComplete();
     OneEncounterShortIsNotFinished();
