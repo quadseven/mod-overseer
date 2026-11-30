@@ -117,7 +117,11 @@ bool SurfaceAt(Player *, float, float, float, float &, bool * = nullptr) { retur
 bool GroundHolds(Player *, float, float, float &, float *) { return false; }
 bool NothingInTheWay(Player *, float, float, float) { return false; }
 // The Lothos walkway reads the loaded navmesh, which this replay has none of (#1573).
-bool MoltenCoreWalkwayLeg(Player *, WorldPosition const &, WorldPosition &) { return false; }
+enum class MoltenCoreWalkwayLegResult { NotApplicable, Ready, Refused };
+MoltenCoreWalkwayLegResult MoltenCoreWalkwayLeg(Player *, WorldPosition const &,
+                                                WorldPosition &) {
+  return MoltenCoreWalkwayLegResult::NotApplicable;
+}
 // RUNTIME_BODIES
 // This is the session/transport boundary. It models the core refusing any
 // crossing outside the unchanged trigger; the production knock is injected.

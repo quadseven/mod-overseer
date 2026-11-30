@@ -32458,6 +32458,13 @@ bool StraightFinishIsLethal(std::uint32_t mapId, float aimX, float aimY, float a
 // STEEP never; SLIME only when it is one of the two slivers on the walkway.
 bool PolyAdmitted(std::uint16_t flags, std::vector<RoutePoint> const& corners);
 
+// A navmesh waypoint is safe to issue only when the whole short leg has
+// measured ground, its body-height path is clear, and its height agrees with
+// the collision surface under the endpoint within the caller's snap bound.
+bool WalkwayStepHasPhysicalSupport(bool groundHolds, bool clearPath, float navmeshZ,
+                                  float measuredFootingZ,
+                                  float maxVerticalDifferenceYards);
+
 // Does a route that ends at (endX, endY, endZ) reach the aim within
 // ARRIVE_YARDS, in the plane and in height?
 bool WalkwayRouteArrives(float endX, float endY, float endZ, float aimX, float aimY, float aimZ);
