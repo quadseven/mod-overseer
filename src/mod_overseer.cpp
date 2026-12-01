@@ -63116,6 +63116,14 @@ private:
                                               "out, so the run is over")
                                 : episode->second.run.stalledReason,
                             episode->second.run.provedComplete};
+                    else if (OverseerDecisions::FailedExitKeepsRunOver(
+                                 episode->second.run.provedComplete,
+                                 episode->second.run.stalledReason))
+                        // Nobody hearthed out and the episode ran its course: the
+                        // run is adopted again, and must keep its end (#1778).
+                        _runOver[family] = RunOverMark{
+                            episode->second.mapId, episode->second.run.stalledReason,
+                            episode->second.run.provedComplete};
                     _exitHearths.erase(episode);
                 }
             }
@@ -65529,6 +65537,15 @@ private:
                                                          std::to_string(portal->insideMapId) +
                                                          " can hearth out; back to IDLE");
                                 _exitHearths.erase(family);
+                                // THE RUN'S END SURVIVES THE RESET (#1778). A run
+                                // that stalled, or proved itself complete, is
+                                // adopted again at EXIT with that end, instead of
+                                // being staged and recorded as 'left'.
+                                if (OverseerDecisions::FailedExitKeepsRunOver(
+                                        coord.provedComplete, coord.stalledReason))
+                                    _runOver[family] = RunOverMark{
+                                        portal->insideMapId, coord.stalledReason,
+                                        coord.provedComplete};
                             }
                         }
                         coord = DungeonRunCoordinatorState();

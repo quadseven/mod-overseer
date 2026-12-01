@@ -4185,6 +4185,11 @@ bool AdoptedExitProvesComplete(DungeonCompletion completion, bool provedBeforeTh
     return provedBeforeTheExit || completion == DungeonCompletion::Complete;
 }
 
+bool FailedExitKeepsRunOver(bool provedComplete, std::string const& stalledReason)
+{
+    return provedComplete || !stalledReason.empty();
+}
+
 bool DungeonQuestGoalReady(std::vector<DungeonQuestObjective> const& objectives)
 {
     bool hasGoal = false;

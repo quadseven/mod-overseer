@@ -5027,6 +5027,12 @@ DungeonRunAdoptPhase DungeonRunAdoptAt(bool allThrough, DungeonCompletion comple
 // nothing and must never spend a campaign slot.
 bool AdoptedExitProvesComplete(DungeonCompletion completion, bool provedBeforeTheExit = false);
 
+// Whether a failed EXIT keeps the run's end for the next adoption (#1778). A run
+// that stalled, or had proved itself complete, must not lose that when the
+// coordinator resets to IDLE: adopted again without it, the run is staged and ends
+// 'left'. A run that did neither has nothing to carry and is adopted as before.
+bool FailedExitKeepsRunOver(bool provedComplete, std::string const& stalledReason);
+
 // Whether the dungeon module's "All bosses cleared!" stop may end a run
 // 'complete' (#1514). The module counts its own boss list, which can be shorter
 // than the map's encounter list (Blackrock Depths: eight bosses and no Emperor),
