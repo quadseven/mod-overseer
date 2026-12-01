@@ -2726,6 +2726,7 @@ struct NavmeshExitPathReading
     unsigned points{0};
     float endGapYards{0.f};        // actual end position to the aim, 3D
     float longestLegYards{0.f};    // longest gap between consecutive points
+    bool legCrossesLethal{false};  // a sampled stride of some leg stands in lethal liquid
 };
 
 struct NavmeshExitPathLimits
@@ -15158,6 +15159,48 @@ struct RoutePoint
     float y{0.f};
     float z{0.f};
 };
+
+// DOES A LEG OF THE EXIT ROUTE CROSS LETHAL LIQUID? (wow-overseer#3283)
+//
+// The navmesh route is judged on polygons, not on liquid: two dry corners can
+// be joined by a straight leg drawn over magma, and twice a leader walked an
+// EXIT leg into it. Each leg is sampled in strides of `sampleYards` with the
+// adapter's SurfaceAt (`surface(x, y, from, out, lethal)`, the same one
+// WalkFooting asks), and the route is refused when any stride is lethal. A
+// character whose feet already stand in lethal liquid at a leg's start is
+// exempt on that leg (StrideLiquidRefused, #1569), so it can still wade out.
+// A stride with no surface to read refuses nothing, as WalkFooting does.
+// Cost: one query per stride plus one per leg start, asked once when a route
+// is planned.
+template <class SurfaceFn>
+bool RouteCrossesLethalLiquid(std::vector<RoutePoint> const& points, float sampleYards,
+                              float dropYards, SurfaceFn&& surface)
+{
+    for (std::size_t i = 1; i < points.size(); ++i)
+    {
+        RoutePoint const& a = points[i - 1];
+        RoutePoint const& b = points[i];
+        float feet = 0.f;
+        bool feetLethal = false;
+        surface(a.x, a.y, a.z + dropYards, feet, feetLethal);
+        float const dx = b.x - a.x;
+        float const dy = b.y - a.y;
+        float const span = std::sqrt(dx * dx + dy * dy);
+        unsigned const samples =
+            sampleYards > 0.f ? static_cast<unsigned>(span / sampleYards) + 1 : 1;
+        for (unsigned k = 1; k <= samples; ++k)
+        {
+            float const t = static_cast<float>(k) / static_cast<float>(samples);
+            float const z = a.z + (b.z - a.z) * t;
+            float out = 0.f;
+            bool lethal = false;
+            if (surface(a.x + dx * t, a.y + dy * t, z + dropYards, out, lethal) &&
+                StrideLiquidRefused(feetLethal, lethal))
+                return true;
+        }
+    }
+    return false;
+}
 
 // Why a route was not planned. Kept apart rather than collapsed into a bool,
 // because they call for completely different things: NoGraph is a realm whose

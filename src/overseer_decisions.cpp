@@ -1813,6 +1813,8 @@ ExitRouteChoice ExitRouteWithoutSurvey(bool surveyHasRoute, NavmeshExitPathReadi
         return ExitRouteChoice::NoRoute;
     if (path.points < 2 || !path.everyPointOnMesh)
         return ExitRouteChoice::NoRoute;
+    if (path.legCrossesLethal)
+        return ExitRouteChoice::NoRoute;
     if (!(path.endGapYards <= limits.endGapYards) || !(path.longestLegYards <= limits.legYards))
         return ExitRouteChoice::NoRoute;
     return ExitRouteChoice::Navmesh;
