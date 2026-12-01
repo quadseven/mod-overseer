@@ -962,6 +962,12 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
     return {true, report, seconds};
 }
 
+bool TerrainMismatchReportIsWarranted(TerrainReading const& probed,
+                                      float footingReach)
+{
+    return !ReadingStandsOnTheGround(probed, footingReach);
+}
+
 std::string TerrainMismatchReadings(TerrainReading const& reading,
                                     bool gatedProbesRan)
 {
