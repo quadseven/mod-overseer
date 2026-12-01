@@ -35718,13 +35718,21 @@ private:
                         reported.z + TERRAIN_RECOVERY_FOOTING_REACH_YARDS,
                         reported.floorBelowZ);
                 }
-                LOG_ERROR("module.overseer",
-                          "overseer: '{}' remained below raw terrain for {} seconds at map {} "
-                          "position ({:.1f}, {:.1f}, {:.1f}); terrain z {:.1f}, gap {:.1f}. "
-                          "last movement step: {}. recovery reason: {} (#1482). readings: {} (#1604)",
-                          name, mismatch.seconds, reading.mapId, reading.x, reading.y,
-                          reading.z, reading.terrainZ, terrainGap, lastMovementStep, reason,
-                          OverseerDecisions::TerrainMismatchReadings(reported, gapCouldMatter));
+                // A FLOOR OR A POLYGON FOUND HERE MEANS THE RAW TERRAIN IS WHAT
+                // IS WRONG (#1604): a ridge, a cliff or a cave roof over a
+                // character standing on its own ground. Nothing is said, and
+                // nothing is moved: this block never moved anyone. The
+                // observation still counts as reported for the episode, so
+                // the probes above are paid once per episode, not per poll.
+                if (OverseerDecisions::TerrainMismatchReportIsWarranted(
+                        reported, TERRAIN_RECOVERY_LIMITS.footingReach))
+                    LOG_ERROR("module.overseer",
+                              "overseer: '{}' remained below raw terrain for {} seconds at map {} "
+                              "position ({:.1f}, {:.1f}, {:.1f}); terrain z {:.1f}, gap {:.1f}. "
+                              "last movement step: {}. recovery reason: {} (#1482). readings: {} (#1604)",
+                              name, mismatch.seconds, reading.mapId, reading.x, reading.y,
+                              reading.z, reading.terrainZ, terrainGap, lastMovementStep, reason,
+                              OverseerDecisions::TerrainMismatchReadings(reported, gapCouldMatter));
             }
             bool const groundOnRecord = memory.plane.ground.valid &&
                                         memory.plane.ground.mapId == bot->GetMapId();

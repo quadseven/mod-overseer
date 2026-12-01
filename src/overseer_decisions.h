@@ -1253,6 +1253,27 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
 std::string TerrainMismatchReadings(TerrainReading const& reading,
                                     bool gatedProbesRan);
 
+// IS A SUSTAINED-MISMATCH REPORT WORTH SAYING, ONCE THE PROBES HAVE RUN (#1604)?
+// `probed` is the reading with Detour and the look down filled in for the
+// report, which the recovery gate only asks for where the overhead surface is
+// at least its gap above the character. Everywhere else those two fields hold
+// their defaults, so a character standing on a measured floor under a high raw
+// terrain reading (a ridge, a cliff or a cave roof, which is most of the map
+// 0 places the ticket names) was reported as below the world on the strength
+// of two probes that were never taken. Measured on the dev realm on
+// 2026-11-30: of the 58 reports in three hours, every place that repeated had
+// a local navmesh polygon and a floor 0.0 to 0.4 yards from the character,
+// and the character was not falling.
+//
+// FALSE means an instrument found the ground the character stands on, so the
+// raw terrain is the wrong thing to believe. It is the same answer the
+// recovery step already uses (ReadingStandsOnTheGround), named for the report
+// so the two cannot drift. TRUE leaves every other reading, including a
+// character with no polygon and no floor in reach that is not falling, exactly
+// as reported before: that case is not proven to be ground.
+bool TerrainMismatchReportIsWarranted(TerrainReading const& probed,
+                                      float footingReach);
+
 // IS THIS CHARACTER STANDING ON THE GROUND, or only near some ground?
 //
 // `hasLocalNavmesh` is what Detour answers when it is asked for a path a
