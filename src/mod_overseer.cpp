@@ -65537,6 +65537,15 @@ private:
                                                          std::to_string(portal->insideMapId) +
                                                          " can hearth out; back to IDLE");
                                 _exitHearths.erase(family);
+                                // THE RUN'S END SURVIVES THE RESET (#1778). A run
+                                // that stalled, or proved itself complete, is
+                                // adopted again at EXIT with that end, instead of
+                                // being staged and recorded as 'left'.
+                                if (OverseerDecisions::FailedExitKeepsRunOver(
+                                        coord.provedComplete, coord.stalledReason))
+                                    _runOver[family] = RunOverMark{
+                                        portal->insideMapId, coord.stalledReason,
+                                        coord.provedComplete};
                             }
                         }
                         coord = DungeonRunCoordinatorState();
