@@ -113,6 +113,20 @@ int main()
         Check(compat.find(asks) != std::string::npos,
               std::string("overseer_core_compat.h must detect the API, not assume it: ") + asks);
 
+    // The disenchant pool differs too (core #27773 renamed the queued factory
+    // CreateConnection(queue, info) to CreateAsyncConnection): the store defines
+    // both and marks neither override, so either tree binds the one it has.
+    std::string const store = Code(Read("src/overseer_disenchant_store.h"));
+    Check(store.find("CreateConnection(ProducerConsumerQueue<SQLOperation*>* queue,") !=
+              std::string::npos,
+          "the disenchant store defines CreateConnection(queue, info) for the pinned core");
+    Check(store.find("CreateAsyncConnection(ProducerConsumerQueue<SQLOperation*>* queue,") !=
+              std::string::npos,
+          "the disenchant store defines CreateAsyncConnection(queue, info) for the core's head");
+    Check(store.find("CreateConnection(MySQLConnectionInfo& info) override") == std::string::npos &&
+              store.find("MySQLConnectionInfo& info) override") == std::string::npos,
+          "the disenchant store marks no pool factory override");
+
     // Both hook users go through the selecting adapters.
     Check(adapter.find("public OverseerCompat::PacketSentScript<OverseerFinderPackets>") !=
               std::string::npos,

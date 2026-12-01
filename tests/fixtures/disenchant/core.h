@@ -100,6 +100,7 @@ class ModuleDatabasePool
 {
     sqlite3* db = nullptr;
     std::unique_ptr<MySQLConnection> connection;
+    std::unique_ptr<MySQLConnection> queued;
     std::vector<std::function<void()>> work;
 public:
     bool failCompletionOnce = false;
@@ -135,6 +136,11 @@ public:
     {
         MySQLConnectionInfo info;
         connection.reset(CreateConnection(info));
+        // The core opens its queued connections through its own factory, which
+        // is the one that differs between the two trees (see the end of this
+        // class). A module that leaves it unimplemented gets none.
+        queued.reset(CreateQueuedConnection(info));
+        if (!queued) throw std::runtime_error("module did not provide the queued connection factory");
         connection->DoPrepareStatements();
         for (auto const& entry : connection->sql) {
             sqlite3_stmt* s = nullptr;
@@ -197,7 +203,19 @@ public:
     }
 protected:
     virtual MySQLConnection* CreateConnection(MySQLConnectionInfo&) = 0;
+#ifdef OVERSEER_FIXTURE_CORE_HEAD
+    // The core's head (core #27773): a defaulted CreateAsyncConnection, and no
+    // CreateConnection(queue, info) at all.
+    virtual MySQLConnection* CreateAsyncConnection(ProducerConsumerQueue<SQLOperation*>*,MySQLConnectionInfo&)
+    { return nullptr; }
+    MySQLConnection* CreateQueuedConnection(MySQLConnectionInfo& info)
+    { return CreateAsyncConnection(nullptr, info); }
+#else
+    // The pinned core: the queued factory is a second pure virtual overload.
     virtual MySQLConnection* CreateConnection(ProducerConsumerQueue<SQLOperation*>*,MySQLConnectionInfo&) = 0;
+    MySQLConnection* CreateQueuedConnection(MySQLConnectionInfo& info)
+    { return CreateConnection(nullptr, info); }
+#endif
 private:
     PreparedQueryResult Run(PreparedStatementBase const& p)
     {
