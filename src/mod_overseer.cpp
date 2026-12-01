@@ -26268,6 +26268,22 @@ private:
                 !polygon)
                 reading.everyPointOnMesh = false;
         }
+        // THE ROUTE IS JUDGED ON POLYGONS, NOT ON LIQUID (wow-overseer#3283): two dry
+        // corners can be joined by a leg drawn over magma. Each leg is sampled with
+        // SurfaceAt, the probe GroundHolds walks, once now that the route is
+        // planned and never per poll. A refused route falls to the fan, then the
+        // exit hearth.
+        if (reading.everyPointOnMesh && points.size() >= 2)
+        {
+            std::vector<OverseerDecisions::RoutePoint> corners;
+            corners.reserve(points.size());
+            for (G3D::Vector3 const& point : points)
+                corners.push_back({point.x, point.y, point.z});
+            reading.legCrossesLethal = OverseerDecisions::RouteCrossesLethalLiquid(
+                corners, TRAVEL_GROUND_SAMPLE_YARDS, TRAVEL_GROUND_DROP_YARDS,
+                [bot](float x, float y, float from, float& out, bool& lethal)
+                { return SurfaceAt(bot, x, y, from, out, &lethal); });
+        }
         OverseerDecisions::NavmeshExitPathLimits limits;
         limits.endGapYards = TRAVEL_ROUTE_ENDPOINT_YARDS;
         limits.legYards = TRAVEL_ROUTE_LOOKAHEAD_YARDS;
@@ -26277,9 +26293,11 @@ private:
             LOG_INFO("module.overseer",
                      "overseer: '{}' is sent to '{}' inside an instance, the survey has no "
                      "route and the navmesh path is not one to walk (path type {}, {} points, "
-                     "{:.1f} yards short of the aim, on the mesh: {}); no route is planned",
+                     "{:.1f} yards short of the aim, on the mesh: {}, a leg crosses lethal "
+                     "liquid: {}); no route is planned",
                      name, target, static_cast<uint32>(type), reading.points,
-                     reading.endGapYards, reading.everyPointOnMesh ? "yes" : "no");
+                     reading.endGapYards, reading.everyPointOnMesh ? "yes" : "no",
+                     reading.legCrossesLethal ? "yes" : "no");
             return false;
         }
         route.clear();
