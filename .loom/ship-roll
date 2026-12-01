@@ -1,0 +1,6 @@
+# This module deploys only when a wow-dev worldserver roll builds it in, so
+# Loom ships merged tickets by roll (Loom docs/BRAIN.md, "Shipping through a
+# downstream roll"). One record per line: <OWNER/NAME> <path> <key>.
+# The deploy repo moves this record only after a roll's manifest sync
+# finishes the worldserver rollout, never on a stage.
+quadseven/infra production/realm-roller/wow-dev/deployed-pins.env AC_OVERSEER_SHA
