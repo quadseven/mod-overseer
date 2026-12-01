@@ -63116,14 +63116,6 @@ private:
                                               "out, so the run is over")
                                 : episode->second.run.stalledReason,
                             episode->second.run.provedComplete};
-                    else if (OverseerDecisions::FailedExitKeepsRunOver(
-                                 episode->second.run.provedComplete,
-                                 episode->second.run.stalledReason))
-                        // Nobody hearthed out and the episode ran its course: the
-                        // run is adopted again, and must keep its end (#1778).
-                        _runOver[family] = RunOverMark{
-                            episode->second.mapId, episode->second.run.stalledReason,
-                            episode->second.run.provedComplete};
                     _exitHearths.erase(episode);
                 }
             }
