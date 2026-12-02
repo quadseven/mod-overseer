@@ -1,8 +1,8 @@
 # Kalimdor dungeon access, per faction
 
-Which pre-Molten-Core dungeons on Kalimdor the dungeon runner can reach, for each faction, and what stands in the way. Every number comes from a table: the portal rows in `DungeonPortals()` (`src/mod_overseer.cpp`), the world database's `areatrigger`, `areatrigger_teleport`, `dungeon_access_template`, `gameobject` and `creature` rows, `Lock.dbc` and `DungeonEncounter.dbc`, the shipped navmesh tiles, and the travel survey (`playerbots_travelnode*`). The live record is the dev realm's `overseer_dungeon_run` table on 2026-09-24.
+Which pre-Molten-Core dungeons on Kalimdor the dungeon runner can reach, for each faction, and what stands in the way. Every number comes from a table: the portal rows in `DungeonPortals()` (`src/mod_overseer.cpp`), the world database's `areatrigger`, `areatrigger_teleport`, `dungeon_access_template`, `gameobject` and `creature` rows, `Lock.dbc` and `DungeonEncounter.dbc`, the shipped navmesh tiles, and the travel survey (`playerbots_travelnode*`). The live record in the main table is the dev realm's `overseer_dungeon_run` table on 2026-09-24. The rows #579 tracks, on both continents, have a later record in [Live outcomes for the #579 rows](#live-outcomes-for-the-579-rows), read on 2026-12-02, which supersedes the main table's live column for them.
 
-Eastern Kingdoms doors are not covered here.
+Eastern Kingdoms doors are covered only in that section.
 
 ## How to read the table
 
@@ -28,9 +28,9 @@ Eastern Kingdoms doors are not covered here.
 | Dire Maul West (map 429) | `dire-maul-west-north`, `dire-maul-west-south` | 45 | gameobjects 177189 and 177188, lock 1562: item 18249, the Crescent Key, which drops in the East wing | none | both linked, from Dire Maul The Maul (3639) | unknowable (#670) | refused until a member carries the Crescent Key | under the door level | never run |
 | Dire Maul North (map 429) | `dire-maul-north` | 45 | gameobject 177192, lock 1562: the Crescent Key | none | linked, from Dire Maul The Maul (3639) | unknowable (#670) | refused until a member carries the Crescent Key | under the door level | never run |
 
-## What each faction can run today
+## What each faction could run on 2026-09-24
 
-With the families as they stand on 2026-09-24 (Alliance level 60, Horde levels 26 to 29):
+With the families as they stood on 2026-09-24 (Alliance level 60, Horde levels 26 to 29). This is a snapshot: the Horde family has since passed the Zul'Farrak door level and staged there from 2026-11-02, so for the #579 rows [Live outcomes for the #579 rows](#live-outcomes-for-the-579-rows) holds now.
 
 - **Alliance**: Wailing Caverns, Blackfathom Deeps, Razorfen Kraul, Razorfen Downs, Zul'Farrak, both Maraudon doors and all three Dire Maul East doors pass every check the module makes. Dire Maul West and North wait for the Crescent Key, so a Dire Maul East run comes first. Ragefire Chasm is not a door the Alliance is sent to.
 - **Horde**: Ragefire Chasm, Wailing Caverns, Blackfathom Deeps, Razorfen Kraul and Razorfen Downs pass every check. Zul'Farrak (35), Maraudon (30) and Dire Maul (45) are under the door level and are refused at IDLE.
@@ -43,3 +43,40 @@ With the families as they stand on 2026-09-24 (Alliance level 60, Horde levels 2
 - **The Great Lift** (gameobject 19844) is a transport the walker cannot ride, so an Alliance party reaches the Razorfen doors only by the long way past Camp Taurajo.
 - **A Dire Maul run is never recorded `complete`.** The per-wing encounter mapping is in no table the module reads (#431).
 - **Inner Maraudon has no row of its own and needs none.** The Portal to Inner Maraudon (gameobject 178404, which asks for the Scepter of Celebras) is a shortcut. A run from either outer door clears the same connected interior (#580).
+
+## Live outcomes for the #579 rows
+
+Read on 2026-12-02 with a SELECT on the dev realm's `overseer_dungeon_run`, grouped by map and by the faction of the leader's race. Every attempt below was an automatic run on the default route: none of these rows carries a corridor. Runs before the `portal_keyword` column was filled are attributed by map; a map with two rows says so.
+
+How to read an outcome:
+
+- **Staged** means a run opened at the door and its party entered the map. A `complete` run proves it; so does a run that ended inside with every boss cleared or walked back out through the door's exit trigger.
+- **Refused** means the module will not open a run at the row, and names why.
+- **Died** counts only what the table can show: `wipe` (every member who went in died inside) and a member named `(dead)` in a staging failure. The table does not record where on the approach a death happened, or the path the party took to the door.
+
+| Row | Map | Alliance | Horde | Approach failures on record |
+|---|---|---|---|---|
+| `gnomeregan` | 0 to 90 | staged: 29 runs, 9 `complete`, first 2026-10-04 | staged: 61 runs, 43 `complete`, first 2026-10-22 | none |
+| `gnomeregan-depot` | 0 to 90 | refused: IDLE opens no run until a member carries item 6893, the Workshop Key, for gameobject 90566 (#578) | refused, same reason | no run names this row |
+| `razorfen-kraul` | 1 to 47 | staged: 43 runs, 4 `complete`, first 2026-09-30 | staged: 13 runs, 2 `complete`, 2026-10-27 | Alliance, 16 `staging_failed` on 2026-10-15 and 16: the leader still on map 0 or on a ship deck mid-crossing, the staging errand taken back 6 to 13 times, and a BARRIER with members up to 773 yards out and 133 yards below |
+| `razorfen-downs` | 1 to 129 | staged: 34 runs, 19 `complete`, first 2026-10-24 | staged: 47 runs, 21 `complete`, first 2026-10-25; 3 `wipe` inside | none |
+| `blackfathom` | 1 to 48 | entered once: one run, `client_lost` with members inside, 2026-10-15; never `complete` | staged: 71 runs, 12 `complete`, first 2026-10-16; 4 `wipe` inside | none |
+| `uldaman` | 0 to 70 | staged: 132 runs, 25 `complete`, first 2026-11-03; 2 `wipe` inside | staged: 95 runs, 30 `complete`, first 2026-10-29 | Alliance, 11 `staging_failed` from 2026-10-20 to 2026-11-08, mostly BARRIER with members thousands of yards out and up to 338 yards above or below; Ugga `(dead)` on 2026-10-20 and 2026-10-23. Horde, 1 `staging_failed` on 2026-11-01. Map 70 also has the `uldaman-back` row; no run names it |
+| `sunken-temple` | 0 to 109 | entered: 15 runs, none `complete`, two ended inside with every boss cleared (2026-11-15) | staged: 42 runs, 3 `complete`, first 2026-11-04 | Alliance, 1 `staging_failed` on 2026-11-12: the leader walked away from a leg 4,240 yards out |
+| `blackrock-depths` | 0 to 230 | staged: 46 runs, 14 `complete`, first 2026-11-10 | staged: 50 runs, 13 `complete`, first 2026-11-08 | Alliance, 1 `staging_failed` on 2026-11-13: the leader walked away from a leg 1,560 yards out |
+| `lower-blackrock-spire` | 0 to 229 | entered: 5 runs, none `complete`; one ended inside with every boss cleared (2026-11-17), one walked out through trigger 1470 | entered: 8 runs, none `complete`; three ended inside with every boss cleared, two walked out through trigger 1470 | Alliance, 1 `staging_failed` on 2026-11-17 with the leader 10,508 yards out |
+| `stratholme-live` | 0 to 329 | refused: the row is withheld because its exit, trigger 2221, lands in a yard closed but for a locked gate (#582) | refused, same reason | map 329 has no run at all |
+| `zulfarrak` | 1 to 209 | staged: 86 runs, 13 `complete`, first 2026-09-25 | staged: 54 runs, 22 `complete`, first 2026-11-02 | Alliance, 28 `staging_failed`, all but one from 2026-09-23 to 2026-09-25 (#652): GATHERING with the leader 959 to 1,974 yards out and BARRIER with members strung out up to 12,099 yards. Horde, 1 on 2026-10-27 with the leader 4,803 yards out |
+| `deadmines` (Horde) | 0 to 36 | not part of #579 | staged: 40 runs, 4 `complete`, first 2026-10-02 | none |
+
+### What this settles for #579
+
+- Every row with a door a run may open has been staged or entered live on the default route, for both factions where the row is open to both. The approach failures on record were followed by later runs that staged at the same row.
+- No row has a current approach failure, so none needs a surveyed corridor yet. A row that starts failing again gets one from `tools/corridor-survey/survey.py`.
+- The two lifts did not block staging: the Gnomeregan front door and both Razorfen doors staged for the Alliance. The table cannot show whether a party rode gameobject 80023 or 19844, took the long way, or reached the door some other way, so neither lift is proven ridden.
+
+### Still unproven
+
+- `stratholme-live` and `gnomeregan-depot` have never been tried. Their refusals are in the code, not observed live.
+- `blackfathom` for the Alliance, and `lower-blackrock-spire` and the Alliance side of `sunken-temple`, have no `complete` run.
+- Deaths on the approach are not recorded unless a staging failure names a member `(dead)`.
