@@ -42944,11 +42944,25 @@ private:
         {
             reading.leader.inWorld = leaderBot->IsInWorld();
             reading.leader.landingKnown = true;
-            reading.leader.mapId = leaderBot->GetMapId();
-            reading.leader.instanceId = leaderBot->GetInstanceId();
-            reading.leader.x = leaderBot->GetPositionX();
-            reading.leader.y = leaderBot->GetPositionY();
-            reading.leader.z = leaderBot->GetPositionZ();
+            // The old code used the leader's home bind when the leader's step was Cast.
+            reading.leader.casting = episode.lastStep.count(leaderName) > 0
+                && episode.lastStep[leaderName] == "cast";
+            if (reading.leader.casting)
+            {
+                reading.leader.mapId = static_cast<uint32_t>(leaderBot->m_homebindMapId);
+                reading.leader.instanceId = 0;
+                reading.leader.x = leaderBot->m_homebindX;
+                reading.leader.y = leaderBot->m_homebindY;
+                reading.leader.z = leaderBot->m_homebindZ;
+            }
+            else
+            {
+                reading.leader.mapId = leaderBot->GetMapId();
+                reading.leader.instanceId = leaderBot->GetInstanceId();
+                reading.leader.x = leaderBot->GetPositionX();
+                reading.leader.y = leaderBot->GetPositionY();
+                reading.leader.z = leaderBot->GetPositionZ();
+            }
         }
 
         // The adapter preflights each member's landing against the leader before
@@ -42985,11 +42999,23 @@ private:
                 r.standinGuest = IsStandinGuest(name);
                 OverseerDecisions::ExitHearthLanding memberLanding;
                 memberLanding.known = bot && bot->IsInWorld();
-                memberLanding.mapId = bot->GetMapId();
-                memberLanding.instanceId = bot->GetInstanceId();
-                memberLanding.x = bot->GetPositionX();
-                memberLanding.y = bot->GetPositionY();
-                memberLanding.z = bot->GetPositionZ();
+                // The old code measured the home bind for a member who casts.
+                if (r.lastStep == "cast")
+                {
+                    memberLanding.mapId = static_cast<uint32_t>(bot->m_homebindMapId);
+                    memberLanding.instanceId = 0;
+                    memberLanding.x = bot->m_homebindX;
+                    memberLanding.y = bot->m_homebindY;
+                    memberLanding.z = bot->m_homebindZ;
+                }
+                else
+                {
+                    memberLanding.mapId = bot->GetMapId();
+                    memberLanding.instanceId = bot->GetInstanceId();
+                    memberLanding.x = bot->GetPositionX();
+                    memberLanding.y = bot->GetPositionY();
+                    memberLanding.z = bot->GetPositionZ();
+                }
                 r.landingWithinLeaderWalkRange = ExitHearthLandingWithinWalkRange(
                     memberLanding, leaderLanding, CATCH_UP_FOOT_LIMIT_YARDS);
             }
@@ -43001,14 +43027,14 @@ private:
         }
 
         // THE PURE DECISION. Nothing here touches the world or the database.
-        OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
+        OverseerDecisions::ExitEffects effects = OverseerDecisions::ExitStep(reading);
 
         std::vector<ExitHearthStep> steps;
         steps.reserve(effects.members.size());
 
         std::time_t const now = std::time(nullptr);
         std::size_t index = 0;
-        for (ExitMemberEffect const& effect : effects.members)
+        for (ExitMemberEffect& effect : effects.members)
         {
             std::string const& name = reading.members[index].name;
             Player* const bot = ObjectAccessor::FindPlayerByName(name);
@@ -43094,6 +43120,7 @@ private:
                         if (!splineInFlight)
                             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_MASK_MOVING);
                         episode.stopFirstSince[name] = now;
+                        effect.stopFirstSince = now;
                     }
                     if (changed)
                         LOG_INFO("module.overseer",
