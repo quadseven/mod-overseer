@@ -55,7 +55,10 @@ int main()
     std::string const helper =
         Between(text, "static bool EpisodeHearthedSomebodyOut", "bool DriveExitHearths");
     Require(helper, "episode.hearthedOut.find(name)", "the helper reads the accepted casts");
-    Require(text, "facts.familyHearthedOut = familyHearthedOut;", "the hearth step is told");
+    std::ifstream decisions("src/overseer_decisions.cpp");
+    std::string const decText((std::istreambuf_iterator<char>(decisions)),
+                              std::istreambuf_iterator<char>());
+    Require(decText, "facts.familyHearthedOut = familyHearthedOut;", "the hearth step is told");
 
     // An abandoned run is not proved complete, and its reason is carried.
     std::string const adopt = Between(text, "uint32 adoptedInside = 0;", "adopting it at {}");
