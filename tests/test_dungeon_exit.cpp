@@ -600,7 +600,10 @@ int main()
     APositionAimFitsTheRosterColumnAtDungeonCoordinates();
     DungeonAndRaidDoorWalksUseTheBoundedFormatter();
     AnUnformattableDoorAimIsRefusedByEveryAdapter();
-    // EXIT STEP MODULE INTERFACE: the pure per-poll decision and its effects.
+// EXIT STEP MODULE INTERFACE: the pure per-poll decision and its effects.
+// The adapter preflights each member's landing against the leader using the
+// home bind when the member is casting (see mod_overseer.cpp DriveExitHearths
+// homebind landing restore, #1313 criterion 2).
     ACastMemberIsCastFor();
     ANotInsideMemberIsNotTouched();
     AMovingMemberIsHeldStillFirst();
