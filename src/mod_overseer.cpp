@@ -4735,6 +4735,20 @@ bool CouncilSteerRoll(Player* bot, Roll const* roll, RollVote& vote)
     {
         std::lock_guard<std::mutex> guard(g_councilMutex);
         facts.onRoster = g_councilRoster.count(bot->GetGUID().GetRawValue()) != 0;
+        if (group)
+        {
+            Group::MemberSlotList const& slots = group->GetMemberSlots();
+            bool allOnRoster = !slots.empty();
+            for (Group::MemberSlot const& slot : slots)
+            {
+                if (g_councilRoster.count(slot.guid.GetRawValue()) == 0)
+                {
+                    allOnRoster = false;
+                    break;
+                }
+            }
+            facts.allMembersOnRoster = allOnRoster;
+        }
     }
     OverseerDecisions::LootSteerGate const gate = OverseerDecisions::LootSteerGateFor(facts);
     if (gate != OverseerDecisions::LootSteerGate::Steered)

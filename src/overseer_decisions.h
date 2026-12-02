@@ -7961,6 +7961,7 @@ struct LootSteerFacts
     bool battlefield{false};
     bool finder{false};
     bool onRoster{false};
+    bool allMembersOnRoster{false};
 };
 
 // The first gate that turns a roll away, in the steer's own order, or
