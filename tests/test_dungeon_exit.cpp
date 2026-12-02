@@ -37,6 +37,10 @@ using OverseerDecisions::DungeonRunEntryBlockers;
 using OverseerDecisions::DungeonRunEntryState;
 using OverseerDecisions::TravelAimAtPosition;
 using OverseerDecisions::DungeonRunWrongSide;
+using OverseerDecisions::ComputeDungeonExitEffects;
+using OverseerDecisions::DungeonCompletion;
+using OverseerDecisions::DungeonExitEffects;
+using OverseerDecisions::DungeonExitPoll;
 
 namespace
 {
@@ -434,6 +438,33 @@ void AnUnformattableDoorAimIsRefusedByEveryAdapter()
               true);
 }
 
+// THE EXTRACTED EXITING PHASE DECISION. Called with a cleared instance it
+// returns walk + hearth effects; called with anything else it returns neither.
+// Kept pure: no Player, PlayerbotAI, or SQL types anywhere.
+void ExitingPhaseOnClearedInstanceWalksAndHearthedOut()
+{
+    DungeonExitPoll const poll{DungeonCompletion::Complete, false};
+    DungeonExitEffects const effects = ComputeDungeonExitEffects(poll);
+    CheckBool("cleared instance walks members out", effects.walk, true);
+    CheckBool("cleared instance initiates hearthstone return", effects.hearth, true);
+}
+
+void ExitingPhaseOnRunGivenUpWalksAndHearthedOut()
+{
+    DungeonExitPoll const poll{DungeonCompletion::NotYet, true};
+    DungeonExitEffects const effects = ComputeDungeonExitEffects(poll);
+    CheckBool("run given up walks members out", effects.walk, true);
+    CheckBool("run given up initiates hearthstone return", effects.hearth, true);
+}
+
+void ExitingPhaseOnActiveRunDoesNothing()
+{
+    DungeonExitPoll const poll{DungeonCompletion::NotYet, false};
+    DungeonExitEffects const effects = ComputeDungeonExitEffects(poll);
+    CheckBool("active run does not walk members out", effects.walk, false);
+    CheckBool("active run does not initiate hearthstone return", effects.hearth, false);
+}
+
 } // namespace
 
 int main()
@@ -453,6 +484,9 @@ int main()
     APositionAimFitsTheRosterColumnAtDungeonCoordinates();
     DungeonAndRaidDoorWalksUseTheBoundedFormatter();
     AnUnformattableDoorAimIsRefusedByEveryAdapter();
+    ExitingPhaseOnClearedInstanceWalksAndHearthedOut();
+    ExitingPhaseOnRunGivenUpWalksAndHearthedOut();
+    ExitingPhaseOnActiveRunDoesNothing();
     if (!failures)
         std::printf("a member left inside is walked out, and an aim only opens a door it "
                     "stops inside\n");
