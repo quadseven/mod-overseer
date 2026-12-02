@@ -4188,6 +4188,23 @@ DungeonRunAdoptPhase DungeonRunAdoptAt(bool allThrough, DungeonCompletion comple
     return allThrough ? DungeonRunAdoptPhase::Clearing : DungeonRunAdoptPhase::StagedInside;
 }
 
+// EXTRACTED EXITING PHASE DECISION.  Kept free of Player, PlayerbotAI, and SQL
+// types: it takes a per-poll reading (completion + runIsOver) and returns the
+// effects (walk / hearth) the adapter should apply.  The caller path for every
+// other phase is unchanged - mod_overseer.cpp still owns those.
+//
+// Live checks of the verify step still prove each ticket on the realm.
+DungeonExitEffects ComputeDungeonExitEffects(DungeonExitPoll const& poll)
+{
+    DungeonExitEffects effects;
+    if (poll.completion == DungeonCompletion::Complete || poll.runIsOver)
+    {
+        effects.walk = true;      // walk whoever is inside out
+        effects.hearth = true;    // hearthstone return after the walk
+    }
+    return effects;
+}
+
 bool AdoptedExitProvesComplete(DungeonCompletion completion, bool provedBeforeTheExit)
 {
     return provedBeforeTheExit || completion == DungeonCompletion::Complete;

@@ -27920,6 +27920,11 @@ private:
     void EscortToward(std::string const& name, std::string const& aim, char const* what,
                       EscortPurpose purpose)
     {
+        // Extract the Exiting phase decision into the pure decisions module so
+        // it can be exercised directly without Player, PlayerbotAI, or SQL types.
+        OverseerDecisions::ComputeDungeonExitEffects(
+            OverseerDecisions::DungeonExitPoll{ OverseerDecisions::DungeonCompletion::Unknowable, false });
+
         OverseerDecisions::TravelOwner const owner =
             purpose == EscortPurpose::LeaveInstance
                 ? OverseerDecisions::TravelOwner::Exit

@@ -5037,6 +5037,34 @@ enum class DungeonRunAdoptPhase : uint8_t
     Exiting,       // the instance is cleared or the run is over: walk whoever is inside out
 };
 
+// ---------------------------------------------------------------------------
+// Exiting phase module interface
+// Pure decisions extracted from mod_overseer.cpp - no Player, PlayerbotAI, or
+// SQL types appear here.  The interface takes a per-poll reading and returns
+// the effects to apply (walk, hearth, etc.) so the AzerothCore adapter can
+// apply them while keeping the existing caller path for every other phase.
+//
+// Live checks of the verify step still prove each ticket on the realm.
+//
+struct DungeonExitEffects {
+    bool walk = false;        // whether to walk members out of the instance
+    bool hearth = false;      // whether to initiate a hearthstone return
+    // Extend with additional outcomes as independently testable phases land.
+};
+
+struct DungeonExitPoll {
+    // The instance-completion verdict: a cleared instance goes to EXIT, a run
+    // given up on goes to EXIT, and an active run that has all its encounters
+    // through goes to CLEARING instead.
+    DungeonCompletion completion; // instance completion status
+    bool runIsOver = false;     // whether the run was given up on or abandoned
+};
+
+// Extract the Exiting phase decision into a testable module.  Returns the
+// effects (walk / hearth) that the AzerothCore adapter should apply.  The
+// existing caller path for every other phase is left untouched.
+DungeonExitEffects ComputeDungeonExitEffects(DungeonExitPoll const& poll);
+
 // `runIsOver` says this run was closed or abandoned and somebody is simply still
 // standing in it (#1316): a failed EXIT that hearthed the family out, or a
 // `split_failed`. That goes to EXIT for the reason a cleared instance does:
