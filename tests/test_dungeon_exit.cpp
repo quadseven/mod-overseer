@@ -611,4 +611,3 @@ int main()
                     "stops inside\n");
     return failures ? 1 : 0;
 }
-
