@@ -27,10 +27,10 @@ int main()
     std::string const text((std::istreambuf_iterator<char>(source)),
                            std::istreambuf_iterator<char>());
 
-    std::size_t const start = text.find("case ExitHearthStep::StopFirst:");
-    std::size_t const end = text.find("case ExitHearthStep::Waiting:", start);
+    std::size_t const start = text.find("case ExitMemberEffect::Action::HoldStill:");
+    std::size_t const end = text.find("case ExitMemberEffect::Action::Wait:", start);
     if (start == std::string::npos || end == std::string::npos)
-        return Fail("cannot find the StopFirst case of the exit hearth pass");
+        return Fail("cannot find the HoldStill case of the exit hearth pass");
     std::string const stop = text.substr(start, end - start);
 
     if (text.find("std::map<std::string, std::time_t> stopFirstSince;") == std::string::npos)
