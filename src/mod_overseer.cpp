@@ -42925,8 +42925,19 @@ private:
     {
         using OverseerDecisions::ExitHearthStep;
         using OverseerDecisions::ExitMemberEffect;
+        using OverseerDecisions::ExitHearthLandingWithinWalkRange;
 
         bool const familyHearthedOut = EpisodeHearthedSomebodyOut(episode, members);
+
+        // The adapter preflights each member's landing against the leader before
+        // asking the hearth executor to move it out of the run.
+        OverseerDecisions::ExitHearthLanding leaderLanding;
+        leaderLanding.known = reading.leader.landingKnown;
+        leaderLanding.mapId = reading.leader.mapId;
+        leaderLanding.instanceId = reading.leader.instanceId;
+        leaderLanding.x = reading.leader.x;
+        leaderLanding.y = reading.leader.y;
+        leaderLanding.z = reading.leader.z;
 
         // BUILD THE PER-POLL READING from the world, then let the pure module
         // decide what each member's step is and what effects to apply.
@@ -42972,6 +42983,15 @@ private:
                     : 0;
                 r.familyHearthedOut = familyHearthedOut;
                 r.standinGuest = IsStandinGuest(name);
+                OverseerDecisions::ExitHearthLanding memberLanding;
+                memberLanding.known = bot && bot->IsInWorld();
+                memberLanding.mapId = bot->GetMapId();
+                memberLanding.instanceId = bot->GetInstanceId();
+                memberLanding.x = bot->GetPositionX();
+                memberLanding.y = bot->GetPositionY();
+                memberLanding.z = bot->GetPositionZ();
+                r.landingWithinLeaderWalkRange = ExitHearthLandingWithinWalkRange(
+                    memberLanding, leaderLanding, CATCH_UP_FOOT_LIMIT_YARDS);
             }
             r.attempts = episode.attempts[name];
             r.lastStep = episode.lastStep[name];

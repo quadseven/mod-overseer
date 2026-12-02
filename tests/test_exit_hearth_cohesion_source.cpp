@@ -34,8 +34,8 @@ int main()
         return Fail("the leader-range landing check must happen before every hearth cast");
     if (driver.find("CATCH_UP_FOOT_LIMIT_YARDS") == std::string::npos)
         return Fail("the exit hearth must use the family's existing catch-up walk limit");
-    if (driver.find("facts.landingWithinLeaderWalkRange") == std::string::npos)
-        return Fail("the adapter must pass its cohort landing check into the decision");
+    if (driver.find("landingWithinLeaderWalkRange") == std::string::npos)
+        return Fail("the adapter preflights each member's landing against the leader");
 
     std::cout << "exit hearth cohesion source contract: ok\n";
     return EXIT_SUCCESS;
