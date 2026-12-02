@@ -434,6 +434,154 @@ void AnUnformattableDoorAimIsRefusedByEveryAdapter()
               true);
 }
 
+    AnUnformattableDoorAimIsRefusedByEveryAdapter();
+
+// EXIT STEP MODULE INTERFACE: the pure per-poll decision and its effects.
+
+void ACastMemberIsCastFor()
+{
+    OverseerDecisions::ExitReading reading;
+    reading.episode.since = 1000;
+    reading.episode.now = 2000;
+    reading.episode.mapId = 43;
+    OverseerDecisions::ExitMemberReading m;
+    m.name = "Straggler";
+    m.inWorld = true;
+    m.onInsideMap = true;
+    m.alive = true;
+    m.carriesStone = true;
+    m.onCooldown = false;
+    m.inCombat = false;
+    m.moving = false;
+    m.pending = false;
+    m.attempts = 0;
+    reading.members.push_back(m);
+
+    OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("a castable member is cast for",
+              effects.members[0].action == OverseerDecisions::ExitMemberEffect::Action::Cast,
+              true);
+    CheckBool("the step is cast",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::Cast, true);
+    CheckBool("the attempt is counted", effects.members[0].attempts == 1, true);
+}
+
+void ANotInsideMemberIsNotTouched()
+{
+    OverseerDecisions::ExitReading reading;
+    reading.episode.since = 1000;
+    reading.episode.now = 2000;
+    reading.episode.mapId = 43;
+    OverseerDecisions::ExitMemberReading m;
+    m.name = "Elsewhere";
+    m.inWorld = true;
+    m.onInsideMap = false;
+    reading.members.push_back(m);
+
+    OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("a not-inside member is not touched",
+              effects.members[0].action == OverseerDecisions::ExitMemberEffect::Action::None, true);
+    CheckBool("the step is not inside",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::NotInside, true);
+}
+
+void AMovingMemberIsHeldStillFirst()
+{
+    OverseerDecisions::ExitReading reading;
+    reading.episode.since = 1000;
+    reading.episode.now = 2000;
+    reading.episode.mapId = 43;
+    OverseerDecisions::ExitMemberReading m;
+    m.name = "Mover";
+    m.inWorld = true;
+    m.onInsideMap = true;
+    m.alive = true;
+    m.carriesStone = true;
+    m.onCooldown = false;
+    m.inCombat = false;
+    m.moving = true;
+    m.pending = false;
+    m.attempts = 0;
+    reading.members.push_back(m);
+
+    OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("a moving member is held still first",
+              effects.members[0].action == OverseerDecisions::ExitMemberEffect::Action::HoldStill,
+              true);
+    CheckBool("the step is stop first",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::StopFirst, true);
+}
+
+void AnImpossibleMemberIsReportedImpossible()
+{
+    OverseerDecisions::ExitReading reading;
+    reading.episode.since = 1000;
+    reading.episode.now = 2000;
+    reading.episode.mapId = 43;
+    OverseerDecisions::ExitMemberReading m;
+    m.name = "Corpse";
+    m.inWorld = true;
+    m.onInsideMap = true;
+    m.alive = false;
+    m.carriesStone = true;
+    m.onCooldown = false;
+    m.inCombat = false;
+    m.moving = false;
+    m.pending = false;
+    m.attempts = 0;
+    reading.members.push_back(m);
+
+    OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("a dead member is impossible",
+              effects.members[0].action == OverseerDecisions::ExitMemberEffect::Action::Impossible,
+              true);
+    CheckBool("the step is impossible",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::Impossible, true);
+    CheckBool("a timeline reason is given",
+              !effects.members[0].timelineDetail.empty(), true);
+}
+
+void AnEpisodeHoldsAdoptionWhileAHearthIsInPlay()
+{
+    OverseerDecisions::ExitReading reading;
+    reading.episode.since = 1000;
+    reading.episode.now = 1100;
+    reading.episode.mapId = 43;
+    OverseerDecisions::ExitMemberReading m;
+    m.name = "Caster";
+    m.inWorld = true;
+    m.onInsideMap = true;
+    m.alive = true;
+    m.carriesStone = true;
+    m.onCooldown = false;
+    m.inCombat = false;
+    m.moving = false;
+    m.pending = false;
+    m.attempts = 0;
+    reading.members.push_back(m);
+
+    OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("the episode holds adoption while a hearth is in play",
+              effects.episode.holdsAdoption, true);
+}
+
+void AnEpisodeDoesNotHoldAdoptionWhenNoHearthIsInPlay()
+{
+    OverseerDecisions::ExitReading reading;
+    reading.episode.since = 1000;
+    reading.episode.now = 1100;
+    reading.episode.mapId = 43;
+    OverseerDecisions::ExitMemberReading m;
+    m.name = "Elsewhere";
+    m.inWorld = true;
+    m.onInsideMap = false;
+    reading.members.push_back(m);
+
+    OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("the episode does not hold adoption when no hearth is in play",
+              effects.episode.holdsAdoption, false);
+}
+
 } // namespace
 
 int main()
@@ -453,6 +601,13 @@ int main()
     APositionAimFitsTheRosterColumnAtDungeonCoordinates();
     DungeonAndRaidDoorWalksUseTheBoundedFormatter();
     AnUnformattableDoorAimIsRefusedByEveryAdapter();
+    // EXIT STEP MODULE INTERFACE: the pure per-poll decision and its effects.
+    ACastMemberIsCastFor();
+    ANotInsideMemberIsNotTouched();
+    AMovingMemberIsHeldStillFirst();
+    AnImpossibleMemberIsReportedImpossible();
+    AnEpisodeHoldsAdoptionWhileAHearthIsInPlay();
+    AnEpisodeDoesNotHoldAdoptionWhenNoHearthIsInPlay();
     if (!failures)
         std::printf("a member left inside is walked out, and an aim only opens a door it "
                     "stops inside\n");

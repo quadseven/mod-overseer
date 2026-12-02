@@ -22944,6 +22944,108 @@ bool ExitHearthHoldsAdoption(std::vector<ExitHearthStep> const& steps, uint32_t 
     return episodeSeconds < ceilingSeconds && ExitFailureHearthInPlay(steps);
 }
 
+ExitEffects ExitStep(ExitReading const& reading)
+{
+    ExitEffects effects;
+    effects.members.reserve(reading.members.size());
+
+    // Whether this episode has already hearthed a family member out: that
+    // member is no longer on the instance map, so the withhold no longer
+    // protects the rest of the family.
+    bool familyHearthedOut = false;
+    for (ExitMemberReading const& r : reading.members)
+        if (r.hearthedOut && r.inWorld && !r.onInsideMap)
+        {
+            familyHearthedOut = true;
+            break;
+        }
+
+    std::vector<ExitHearthStep> steps;
+    steps.reserve(reading.members.size());
+
+    std::int64_t const episodeSeconds = reading.episode.now - reading.episode.since;
+
+    for (ExitMemberReading const& r : reading.members)
+    {
+        OverseerDecisions::ExitHearthFacts facts;
+        facts.inWorld = r.inWorld;
+        facts.onInsideMap = r.onInsideMap;
+        facts.alive = r.alive;
+        facts.carriesStone = r.carriesStone;
+        facts.onCooldown = r.onCooldown;
+        facts.inCombat = r.inCombat;
+        facts.moving = r.moving;
+        facts.pending = r.pending;
+        facts.attempts = r.attempts;
+        facts.doorMapKnown = r.doorMapKnown;
+        facts.doorMapId = r.doorMapId;
+        facts.bindMapId = r.bindMapId;
+        facts.failedWalkSeconds = r.failedWalkSeconds;
+        facts.familyHearthedOut = familyHearthedOut;
+        facts.standinGuest = r.standinGuest;
+        facts.landingWithinLeaderWalkRange = r.landingWithinLeaderWalkRange;
+
+        ExitHearthStep const step = OverseerDecisions::ExitFailureHearthStep(facts);
+        steps.push_back(step);
+
+        ExitMemberEffect effect;
+        effect.step = step;
+        effect.attempts = r.attempts;
+        effect.lastStep = OverseerDecisions::ExitHearthStepWord(step);
+        effect.stopFirstSince = r.stopFirstSince;
+
+        std::string const word = effect.lastStep;
+        bool const changed = r.lastStep != word;
+
+        switch (step)
+        {
+            case ExitHearthStep::NotInside:
+                effect.action = ExitMemberEffect::Action::None;
+                effect.stopFirstSince = 0;
+                break;
+
+            case ExitHearthStep::Cast:
+                effect.action = ExitMemberEffect::Action::Cast;
+                effect.attempts = r.attempts + 1;
+                effect.timelineKind = "exit_hearth";
+                effect.timelineDetail =
+                    "hearth cast for " + r.name + " on map " +
+                    std::to_string(reading.episode.mapId) + " after " + reading.episode.reason + " (attempt " +
+                    std::to_string(effect.attempts) + ")";
+                effect.offContinentSealedIn = OverseerDecisions::OffContinentHearthLetThrough(facts);
+                effect.stopFirstSince = 0;
+                break;
+
+            case ExitHearthStep::StopFirst:
+                effect.action = ExitMemberEffect::Action::HoldStill;
+                if (changed)
+                    effect.stopFirstSince = reading.episode.now;
+                break;
+
+            case ExitHearthStep::Waiting:
+                effect.action = ExitMemberEffect::Action::Wait;
+                effect.stopFirstSince = 0;
+                break;
+
+            case ExitHearthStep::Impossible:
+                effect.action = ExitMemberEffect::Action::Impossible;
+                effect.stopFirstSince = 0;
+                if (changed)
+                {
+                    effect.timelineKind = "exit_no_hearth";
+                    effect.timelineDetail = OverseerDecisions::ExitHearthImpossibleReason(facts);
+                }
+                break;
+        }
+
+        effects.members.push_back(std::move(effect));
+    }
+
+    effects.episode.holdsAdoption =
+        OverseerDecisions::ExitHearthHoldsAdoption(steps, static_cast<uint32_t>(episodeSeconds));
+    return effects;
+}
+
 HearthRegroupPlan PlanHearthRegroup(std::vector<HearthRegroupMember> const& family,
                                     uint32_t doorMapId, float innYards)
 {
