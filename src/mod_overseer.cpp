@@ -42924,6 +42924,7 @@ private:
                           char const* phase, char const* reason)
     {
         using OverseerDecisions::ExitHearthStep;
+        using OverseerDecisions::ExitMemberEffect;
 
         bool const familyHearthedOut = EpisodeHearthedSomebodyOut(episode, members);
 
