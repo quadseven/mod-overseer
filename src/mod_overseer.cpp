@@ -42929,16 +42929,6 @@ private:
 
         bool const familyHearthedOut = EpisodeHearthedSomebodyOut(episode, members);
 
-        // The adapter preflights each member's landing against the leader before
-        // asking the hearth executor to move it out of the run.
-        OverseerDecisions::ExitHearthLanding leaderLanding;
-        leaderLanding.known = reading.leader.landingKnown;
-        leaderLanding.mapId = reading.leader.mapId;
-        leaderLanding.instanceId = reading.leader.instanceId;
-        leaderLanding.x = reading.leader.x;
-        leaderLanding.y = reading.leader.y;
-        leaderLanding.z = reading.leader.z;
-
         // BUILD THE PER-POLL READING from the world, then let the pure module
         // decide what each member's step is and what effects to apply.
         OverseerDecisions::ExitReading reading;
@@ -42960,6 +42950,16 @@ private:
             reading.leader.y = leaderBot->GetPositionY();
             reading.leader.z = leaderBot->GetPositionZ();
         }
+
+        // The adapter preflights each member's landing against the leader before
+        // asking the hearth executor to move it out of the run.
+        OverseerDecisions::ExitHearthLanding leaderLanding;
+        leaderLanding.known = reading.leader.landingKnown;
+        leaderLanding.mapId = reading.leader.mapId;
+        leaderLanding.instanceId = reading.leader.instanceId;
+        leaderLanding.x = reading.leader.x;
+        leaderLanding.y = reading.leader.y;
+        leaderLanding.z = reading.leader.z;
 
         for (std::string const& name : members)
         {
