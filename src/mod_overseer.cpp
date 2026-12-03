@@ -9725,6 +9725,7 @@ public:
             _terrainRecoveryTimer = 0;
             DriveBelowTerrainRecovery();
             DriveWadeOutOfLava();
+            DriveHeldOutOfWater();
         }
     }
 
@@ -12112,6 +12113,93 @@ private:
             _wadeIssuedAt[name] = now;
             _wadeLast[name] = {now, repeats};
             bot->GetMotionMaster()->MovePoint(WADE_POINT_ID, pick.x, pick.y, pick.z,
+                                              FORCED_MOVEMENT_NONE, 0.f, 0.f,
+                                              /*generatePath*/ false, /*forceDestination*/ true);
+        }
+    }
+
+    // IS THE CHARACTER STANDING IN WATER DEEP ENOUGH TO SWIM IN (#1790)? Read
+    // the way FeetInLethalLiquid reads lava: from just above the feet, so a
+    // bridge or a jetty over the water is the ground it stands on.
+    static bool FeetInSwimDeepWater(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInFlight() ||
+            bot->GetTransport())
+            return false;
+        float depthYards = 0.f;
+        float groundZ = 0.f;
+        if (!WaterDepthAt(bot, bot->GetPositionX(), bot->GetPositionY(),
+                          bot->GetPositionZ() + TRAVEL_GROUND_DROP_YARDS, depthYards, groundZ))
+            return false;
+        return OverseerDecisions::WaterIsSwimDeep(depthYards);
+    }
+
+    // A MEMBER HELD FAR FROM ITS FAMILY WALKS OUT OF THE WATER FIRST (#1790).
+    // The catch-up death guard (#697) and the far hold pin a member where it
+    // stands, and a member revived in a lake was pinned swimming until it
+    // drowned again. Once a second, on the terrain poll, beside the lava
+    // wade-out: a living member under FAR_HOLD_VERB whose feet are in swim-deep
+    // water walks straight to the nearest shore the ring search measured. The
+    // walk is said to the register (LetHeldCharacterWalk) so the sweep does not
+    // pin it mid-stroke, and once it lapses the sweep re-anchors the hold where
+    // the member then stands, on the shore. Nothing is teleported.
+    void DriveHeldOutOfWater()
+    {
+        static constexpr float SHORE_MAX_YARDS = 60.0f;
+        static constexpr float SHORE_STRIDE_YARDS = 4.0f;
+        static constexpr unsigned SHORE_BEARINGS = 16;
+        static constexpr uint32 SHORE_WALK_SECONDS = 20;
+        static constexpr uint32 SHORE_POINT_ID = 0;
+        auto& holds = HoldsInForce();
+        if (holds.empty())
+        {
+            _heldWadeLogged.clear();
+            return;
+        }
+        time_t const now = time(nullptr);
+        for (auto& entry : holds)
+        {
+            std::string const& name = entry.first;
+            HoldRecord const& record = entry.second;
+            Player* const bot = ObjectAccessor::FindPlayerByName(name, false);
+            OverseerDecisions::HeldInWaterFacts facts;
+            facts.farHold = record.verb == FAR_HOLD_VERB;
+            facts.alive = bot && bot->IsInWorld() && bot->IsAlive() && !bot->IsBeingTeleported();
+            facts.inFlightOrOnTransport = facts.alive && (bot->IsInFlight() || bot->GetTransport());
+            facts.walkingOnPurpose = now < record.walkingUntil;
+            facts.feetInSwimDeepWater = facts.farHold && facts.alive && FeetInSwimDeepWater(bot);
+            if (!OverseerDecisions::HeldMemberWadesOutOfWater(facts))
+            {
+                if (!facts.walkingOnPurpose)
+                    _heldWadeLogged.erase(name);
+                continue;
+            }
+            OverseerDecisions::WadeOutPick const pick = OverseerDecisions::PickShoreOutOfWater(
+                bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), SHORE_MAX_YARDS,
+                SHORE_STRIDE_YARDS, SHORE_BEARINGS,
+                [bot](float x, float y, float from, float& depthYards, float& groundZ)
+                { return WaterDepthAt(bot, x, y, from, depthYards, groundZ); });
+            bool const firstWord = _heldWadeLogged.insert(name).second;
+            if (!pick.found)
+            {
+                if (firstWord)
+                    LOG_WARN("module.overseer",
+                             "overseer: '{}' is held ({}) in swim-deep water at ({:.1f}, "
+                             "{:.1f}, {:.1f}) and no shore was measured within {:.0f} yards, "
+                             "so it stays held where it is (#1790)",
+                             name, FAR_HOLD_VERB, bot->GetPositionX(), bot->GetPositionY(),
+                             bot->GetPositionZ(), SHORE_MAX_YARDS);
+                continue;
+            }
+            if (firstWord)
+                LOG_WARN("module.overseer",
+                         "overseer: '{}' is held ({}) in swim-deep water at ({:.1f}, {:.1f}, "
+                         "{:.1f}) and walks {:.0f} yards to the shore at ({:.1f}, {:.1f}, "
+                         "{:.1f}) before the hold pins it (#1790)",
+                         name, FAR_HOLD_VERB, bot->GetPositionX(), bot->GetPositionY(),
+                         bot->GetPositionZ(), pick.yards, pick.x, pick.y, pick.z);
+            LetHeldCharacterWalk(name, SHORE_WALK_SECONDS);
+            bot->GetMotionMaster()->MovePoint(SHORE_POINT_ID, pick.x, pick.y, pick.z,
                                               FORCED_MOVEMENT_NONE, 0.f, 0.f,
                                               /*generatePath*/ false, /*forceDestination*/ true);
         }
@@ -93190,6 +93278,9 @@ private:
     std::map<std::string, std::pair<int64, bool>> _revivalHoldUntil;
     // When each character in lava was last sent toward dry ground.
     std::map<std::string, time_t> _wadeIssuedAt;
+    // Held members already told they walk out of the water (#1790): one line
+    // per wade, not one per poll. Cleared once the member is out or unheld.
+    std::set<std::string> _heldWadeLogged;
     // When each character was last sent out of lava and how many repeats that
     // wade carried (#1638). Outlives the wade itself, which _wadeIssuedAt does
     // not; dropped once the repeat window has passed. Lost on restart, which

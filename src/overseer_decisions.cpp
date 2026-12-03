@@ -1689,6 +1689,17 @@ unsigned WadeRepeats(bool hadEarlier, long long secondsSinceEarlier, long long w
     return earlierRepeats < cap ? earlierRepeats + 1 : cap;
 }
 
+bool WaterIsSwimDeep(float depthYards)
+{
+    return depthYards > HELD_WATER_SWIM_DEPTH_YARDS;
+}
+
+bool HeldMemberWadesOutOfWater(HeldInWaterFacts const& facts)
+{
+    return facts.farHold && facts.alive && !facts.inFlightOrOnTransport &&
+           !facts.walkingOnPurpose && facts.feetInSwimDeepWater;
+}
+
 bool StrideLiquidRefused(bool feetInLethalLiquid, bool strideLethal)
 {
     // A character already in the pool must be able to wade out: every bearing's

@@ -2051,6 +2051,57 @@ WadeOutPick PickWadeOutRepeat(float fromX, float fromY, float fromZ, float maxYa
 unsigned WadeRepeats(bool hadEarlier, long long secondsSinceEarlier, long long windowSeconds,
                      unsigned earlierRepeats, unsigned cap);
 
+// A MEMBER HELD FAR FROM ITS FAMILY IS NOT HELD IN THE WATER IT DROWNS IN (#1790).
+//
+// The catch-up death guard (#697) holds a member where it stands after three
+// deaths on its walk to the family. In a rehearsal Molten Core run one member
+// drowned four times at one spot in 18 minutes: each death was `liquid water`,
+// fell 0 yards, movement idle, and the fourth came after the guard had said it
+// would hold the character. The hold pinned a swimming character in the water,
+// so it ran out of breath again after each revival.
+//
+// Water is swim-deep when more than HELD_WATER_SWIM_DEPTH_YARDS of it stands
+// over the ground. Shallower water is a shore a character stands in with its
+// head above the surface, and is dry enough to hold on.
+constexpr float HELD_WATER_SWIM_DEPTH_YARDS = 1.5f;
+bool WaterIsSwimDeep(float depthYards);
+
+// Whether a held member is walked out of the water before the hold pins it.
+// Only a living member under the far hold, standing in swim-deep water, and not
+// already on that walk, is walked: a corpse cannot move, and a member on a taxi
+// or a boat is not standing in the water it is over.
+struct HeldInWaterFacts
+{
+    bool farHold = false;
+    bool alive = false;
+    bool inFlightOrOnTransport = false;
+    bool walkingOnPurpose = false;
+    bool feetInSwimDeepWater = false;
+};
+bool HeldMemberWadesOutOfWater(HeldInWaterFacts const& facts);
+
+// The shore a held member in swim-deep water walks to (#1790): the lava
+// wade-out's ring search (PickWadeOut), with water deeper than
+// HELD_WATER_SWIM_DEPTH_YARDS read as the liquid to leave. `depth` is the
+// adapter's WaterDepthAt: (x, y, from, depthYards, groundZ) -> measured.
+template <class DepthFn>
+WadeOutPick PickShoreOutOfWater(float fromX, float fromY, float fromZ, float maxYards,
+                                float strideYards, unsigned bearings, DepthFn&& depth)
+{
+    return PickWadeOut(fromX, fromY, fromZ, maxYards, strideYards, bearings,
+                       [&depth](float x, float y, float from, float& out, bool& wet)
+                       {
+                           float depthYards = 0.f;
+                           float groundZ = 0.f;
+                           wet = false;
+                           if (!depth(x, y, from, depthYards, groundZ))
+                               return false;
+                           out = groundZ;
+                           wet = WaterIsSwimDeep(depthYards);
+                           return true;
+                       });
+}
+
 // IS THIS STRIDE REFUSED FOR LANDING IN LETHAL LIQUID, GIVEN WHERE THE
 // CHARACTER ALREADY STANDS (#1569)? A character whose own feet are in lethal
 // liquid is exempt, so it can wade out instead of being held in the pool and
