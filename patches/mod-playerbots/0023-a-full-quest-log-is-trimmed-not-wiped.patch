@@ -1,0 +1,355 @@
+Subject: [PATCH] playerbots: a full quest log is trimmed to three free slots, not wiped
+
+WHY THIS PATCH EXISTS
+
+NewRpgBaseAction::OrganizeQuestLog (src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+at the pin) runs at the start of every SearchQuestGiverAndAcceptOrReward once
+fewer than 2 quest log slots are free. It has three passes:
+
+  1. drop quests that are not worth doing or that the bot cannot do;
+  2. drop every quest whose ZoneOrSort is negative or is another zone,
+     including a QUEST_STATUS_COMPLETE quest waiting for its turn-in;
+  3. if 1 and 2 dropped fewer than 8, "clear quests log": abandon EVERY
+     remaining quest, finished and half-done ones included.
+
+HasQuestToAcceptOrReward then accepts every worth/capable quest at the next
+giver, so the log refills to 25 and is wiped again. Random bots repeatedly
+lose objective progress and completed quests awaiting turn-in.
+
+With this patch:
+
+  - no pass drops a QUEST_STATUS_COMPLETE quest. It stays for the turn-in
+    path, which already walks the bot to the giver;
+  - pass 2 drops an off-zone quest only when none of its objectives is met;
+  - pass 3 drops only enough quests to leave 3 slots free: the ones with the
+    least objective progress first (average fill of every objective), and
+    among equals the one whose nearest POI on the bot's map is farthest. A
+    quest with no POI on that map counts as farthest.
+
+NewRpgStatistic gains dropUnworthy, dropOffZone and dropWipe, one per pass,
+and RandomPlayerbotMgr's stats print them under "Bots total quests", so a soak
+shows which pass fires. Every drop still counts in questDropped as before;
+today the drop log lines are all LOG_DEBUG and the passes cannot be told
+apart.
+
+WHAT WOULD LET THIS PATCH BE DELETED
+
+An upstream OrganizeQuestLog that never abandons a finished quest and never
+clears the whole log.
+
+APPLIES TO
+
+Pinned playerbots revision 40884e9c135c1daf27ffd894a6047502a5701130, on top of
+this module's patches 0001-0023 (ported from the image's patch 0033 in the
+infrastructure repo, so the legacy-quest guard in 0024 tests the tree that ships).
+Touches OrganizeQuestLog (plus two static helpers
+above it), NewRpgStatistic, and the quest lines of RandomPlayerbotMgr's stats.
+
+diff --git a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+index 4808847..b5c33ae 100644
+--- a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
++++ b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+@@ -38,6 +38,9 @@
+ #include "TravelMgr.h"
+ #include "G3D/Vector2.h"
+ 
++#include <algorithm>
++#include <limits>
++
+ bool NewRpgBaseAction::MoveFarTo(WorldPosition dest)
+ {
+     if (dest == WorldPosition())
+@@ -644,6 +647,80 @@ bool NewRpgBaseAction::IsQuestCapableDoing(Quest const* quest)
+     return true;
+ }
+ 
++// Measure objective progress for a quest in the log.
++//
++// OrganizeQuestLog used to drop quests without considering progress.
++// The trim uses two helpers to rank quests. `done` counts objectives that
++// have reached their required count. `permille` averages progress across
++// all objectives, from 0 for no progress to 1000 for completion.
++// This puts quests with different amounts of work on the same scale,
++// such as a 1-item quest and a 10-kill quest.
++struct QuestLogProgress
++{
++    uint32 done{0};
++    uint32 permille{0};
++};
++
++static QuestLogProgress GetQuestLogProgress(Player* bot, Quest const* quest)
++{
++    QuestLogProgress result;
++    auto const& statusMap = bot->getQuestStatusMap();
++    auto it = statusMap.find(quest->GetQuestId());
++    if (it == statusMap.end())
++        return result;
++
++    QuestStatusData const& q_status = it->second;
++    uint32 objectives = 0;
++    uint32 fill = 0;
++    for (int i = 0; i < QUEST_OBJECTIVES_COUNT; i++)
++    {
++        uint32 need = quest->RequiredNpcOrGoCount[i];
++        if (!quest->RequiredNpcOrGo[i] || !need)
++            continue;
++
++        uint32 have = std::min<uint32>(q_status.CreatureOrGOCount[i], need);
++        objectives++;
++        fill += have * 1000 / need;
++        if (have >= need)
++            result.done++;
++    }
++    for (int i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; i++)
++    {
++        uint32 need = quest->RequiredItemCount[i];
++        if (!quest->RequiredItemId[i] || !need)
++            continue;
++
++        uint32 have = std::min<uint32>(q_status.ItemCount[i], need);
++        objectives++;
++        fill += have * 1000 / need;
++        if (have >= need)
++            result.done++;
++    }
++    if (objectives)
++        result.permille = fill / objectives;
++    return result;
++}
++
++// Distance from the bot to the nearest point of any POI the
++// quest has on the bot's map. A quest with no POI here counts as farthest.
++static float GetNearestQuestPOIDistance(Player* bot, uint32 questId)
++{
++    float nearest = std::numeric_limits<float>::max();
++    QuestPOIVector const* poiVector = sObjectMgr->GetQuestPOIVector(questId);
++    if (!poiVector)
++        return nearest;
++
++    for (QuestPOI const& qPoi : *poiVector)
++    {
++        if (qPoi.MapId != bot->GetMapId())
++            continue;
++
++        for (QuestPOIPoint const& point : qPoi.points)
++            nearest = std::min(nearest, bot->GetExactDist2d(point.x, point.y));
++    }
++    return nearest;
++}
++
+ bool NewRpgBaseAction::OrganizeQuestLog()
+ {
+     int32 freeSlotNum = 0;
+@@ -659,6 +736,23 @@ bool NewRpgBaseAction::OrganizeQuestLog()
+     if (freeSlotNum >= 2)
+         return false;
+ 
++    auto dropSlot = [this](uint16 slot, Quest const* quest, uint32& passCounter)
++    {
++        LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), quest->GetQuestId());
++        WorldPacket packet(CMSG_QUESTLOG_REMOVE_QUEST);
++        packet << (uint8)slot;
++        WorldPackets::Quest::QuestLogRemoveQuest removeQuest(std::move(packet));
++        removeQuest.Read();
++        bot->GetSession()->HandleQuestLogRemoveQuest(removeQuest);
++        if (botAI->GetMaster())
++            botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
++                "new_rpg_quest_dropped",
++                "Quest dropped %quest",
++                {{"%quest", ChatHelper::FormatQuest(quest)}}));
++        botAI->rpgStatistic.questDropped++;
++        passCounter++;
++    };
++
+     int32 dropped = 0;
+     // remove quests that not worth doing or not capable of doing
+     for (uint16 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
+@@ -667,22 +761,17 @@ bool NewRpgBaseAction::OrganizeQuestLog()
+         if (!questId)
+             continue;
+ 
++        // A finished quest is only waiting for its turn-in, and
++        // the turn-in path (HasQuestToAcceptOrReward) will hand it in. No
++        // pass drops one: that would throw away the whole reward.
++        if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
++            continue;
++
+         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+         if (!IsQuestWorthDoing(quest) || !IsQuestCapableDoing(quest) ||
+             bot->GetQuestStatus(questId) == QUEST_STATUS_FAILED)
+         {
+-            LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), questId);
+-            WorldPacket packet(CMSG_QUESTLOG_REMOVE_QUEST);
+-            packet << (uint8)i;
+-            WorldPackets::Quest::QuestLogRemoveQuest removeQuest(std::move(packet));
+-            removeQuest.Read();
+-            bot->GetSession()->HandleQuestLogRemoveQuest(removeQuest);
+-            if (botAI->GetMaster())
+-                botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+-                    "new_rpg_quest_dropped",
+-                    "Quest dropped %quest",
+-                    {{"%quest", ChatHelper::FormatQuest(quest)}}));
+-            botAI->rpgStatistic.questDropped++;
++            dropSlot(i, quest, botAI->rpgStatistic.dropUnworthy);
+             dropped++;
+         }
+     }
+@@ -698,23 +787,21 @@ bool NewRpgBaseAction::OrganizeQuestLog()
+         if (!questId)
+             continue;
+ 
++        if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
++            continue;
++
+         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+         const int64_t botZoneId = this->bot->GetZoneId();
+ 
+         if (quest->GetZoneOrSort() < 0 || (quest->GetZoneOrSort() > 0 && quest->GetZoneOrSort() != botZoneId))
+         {
+-            LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), questId);
+-            WorldPacket packet(CMSG_QUESTLOG_REMOVE_QUEST);
+-            packet << (uint8)i;
+-            WorldPackets::Quest::QuestLogRemoveQuest removeQuest(std::move(packet));
+-            removeQuest.Read();
+-            bot->GetSession()->HandleQuestLogRemoveQuest(removeQuest);
+-            if (botAI->GetMaster())
+-                botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+-                    "new_rpg_quest_dropped",
+-                    "Quest dropped %quest",
+-                    {{"%quest", ChatHelper::FormatQuest(quest)}}));
+-            botAI->rpgStatistic.questDropped++;
++            // An off-zone quest the bot has already finished
++            // part of is kept. It walks back for it, or the trim below
++            // weighs it against the rest of the log.
++            if (GetQuestLogProgress(bot, quest).done > 0)
++                continue;
++
++            dropSlot(i, quest, botAI->rpgStatistic.dropOffZone);
+             dropped++;
+         }
+     }
+@@ -722,26 +809,59 @@ bool NewRpgBaseAction::OrganizeQuestLog()
+     if (dropped >= 8)
+         return true;
+ 
+-    // clear quests log
++    // Free room for new quests without wiping the log.
++    //
++    // The old pass abandoned every remaining quest, including finished
++    // and half-done quests, when earlier passes dropped fewer than eight.
++    // A full log refilled at the next quest giver and was wiped again.
++    // This pass drops only enough quests to leave three free slots.
++    // It drops the quests with the least objective progress first.
++    // Among equals, it drops the quest whose nearest POI is farthest.
++    // Finished quests stay in the log for the turn-in path.
++    // They never enter the candidate list.
++    int32 freeNow = 0;
++    struct TrimCandidate
++    {
++        uint16 slot;
++        Quest const* quest;
++        uint32 permille;
++        float distance;
++    };
++    std::vector<TrimCandidate> candidates;
+     for (uint16 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
+     {
+         uint32 questId = bot->GetQuestSlotQuestId(i);
+         if (!questId)
++        {
++            freeNow++;
++            continue;
++        }
++
++        if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
+             continue;
+ 
+         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+-        LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), questId);
+-        WorldPacket packet(CMSG_QUESTLOG_REMOVE_QUEST);
+-        packet << (uint8)i;
+-        WorldPackets::Quest::QuestLogRemoveQuest removeQuest(std::move(packet));
+-        removeQuest.Read();
+-        bot->GetSession()->HandleQuestLogRemoveQuest(removeQuest);
+-        if (botAI->GetMaster())
+-            botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+-                "new_rpg_quest_dropped",
+-                "Quest dropped %quest",
+-                {{"%quest", ChatHelper::FormatQuest(quest)}}));
+-        botAI->rpgStatistic.questDropped++;
++        if (!quest)
++            continue;
++
++        candidates.push_back({i, quest, GetQuestLogProgress(bot, quest).permille,
++                              GetNearestQuestPOIDistance(bot, questId)});
++    }
++
++    std::sort(candidates.begin(), candidates.end(), [](TrimCandidate const& a, TrimCandidate const& b)
++    {
++        if (a.permille != b.permille)
++            return a.permille < b.permille;
++        return a.distance > b.distance;
++    });
++
++    for (TrimCandidate const& candidate : candidates)
++    {
++        if (freeNow >= 3)
++            break;
++
++        dropSlot(candidate.slot, candidate.quest, botAI->rpgStatistic.dropWipe);
++        freeNow++;
+     }
+ 
+     return true;
+diff --git a/src/Ai/World/Rpg/NewRpgInfo.h b/src/Ai/World/Rpg/NewRpgInfo.h
+index 302b05b..f74c03f 100644
+--- a/src/Ai/World/Rpg/NewRpgInfo.h
++++ b/src/Ai/World/Rpg/NewRpgInfo.h
+@@ -152,6 +152,11 @@ struct NewRpgStatistic
+     uint32 questAbandoned{0};
+     uint32 questRewarded{0};
+     uint32 questDropped{0};
++    // Which OrganizeQuestLog pass dropped the quest. Each drop
++    // there also counts in questDropped, so these split it, never add to it.
++    uint32 dropUnworthy{0};
++    uint32 dropOffZone{0};
++    uint32 dropWipe{0};
+     NewRpgStatistic operator+(NewRpgStatistic const& other) const
+     {
+         NewRpgStatistic result;
+@@ -160,6 +165,9 @@ struct NewRpgStatistic
+         result.questAbandoned = this->questAbandoned + other.questAbandoned;
+         result.questRewarded = this->questRewarded + other.questRewarded;
+         result.questDropped = this->questDropped + other.questDropped;
++        result.dropUnworthy = this->dropUnworthy + other.dropUnworthy;
++        result.dropOffZone = this->dropOffZone + other.dropOffZone;
++        result.dropWipe = this->dropWipe + other.dropWipe;
+         return result;
+     }
+     NewRpgStatistic& operator+=(NewRpgStatistic const& other)
+@@ -169,6 +177,9 @@ struct NewRpgStatistic
+         this->questAbandoned += other.questAbandoned;
+         this->questRewarded += other.questRewarded;
+         this->questDropped += other.questDropped;
++        this->dropUnworthy += other.dropUnworthy;
++        this->dropOffZone += other.dropOffZone;
++        this->dropWipe += other.dropWipe;
+         return *this;
+     }
+ };
+diff --git a/src/Bot/RandomPlayerbotMgr.cpp b/src/Bot/RandomPlayerbotMgr.cpp
+index a4b8c97..e541b12 100644
+--- a/src/Bot/RandomPlayerbotMgr.cpp
++++ b/src/Bot/RandomPlayerbotMgr.cpp
+@@ -3227,6 +3227,11 @@ void RandomPlayerbotMgr::PrintStats()
+         LOG_INFO("playerbots", "Bots total quests:");
+         LOG_INFO("playerbots", "    Accepted: {}, Rewarded: {}, Dropped: {}", rpgStasticTotal.questAccepted,
+                  rpgStasticTotal.questRewarded, rpgStasticTotal.questDropped);
++        // The OrganizeQuestLog pass behind each drop. Dropped also
++        // counts drops from other paths (a master's drop command), so these
++        // need not sum to it.
++        LOG_INFO("playerbots", "    Dropped by pass: unworthy {}, off-zone {}, trim {}",
++                 rpgStasticTotal.dropUnworthy, rpgStasticTotal.dropOffZone, rpgStasticTotal.dropWipe);
+     }
+ 
+     LOG_INFO("playerbots", "Bots engine:", dead);

@@ -1,0 +1,220 @@
+Subject: [PATCH] playerbots: an off-zone quest is trimmed with the rest of the log, not dropped on sight
+
+WHY THIS PATCH EXISTS
+
+0023-a-full-quest-log-is-trimmed-not-wiped stopped OrganizeQuestLog wiping the whole log, but the
+second pass still dropped every untouched quest whose ZoneOrSort is negative
+(class and festival quests) or names another zone, whenever fewer than 2 log
+slots were free. That frees far more than the 3 slots the trim after it aims
+for, so the trim never ran and the bot refilled the log at the next giver.
+
+With this patch the off-zone pass is gone. An off-zone quest is one more
+candidate in the trim: the log is cut to 3 free slots, dropping the quests with
+the least objective progress first and, among equals, the one whose nearest POI
+on the bot's map is farthest. A finished quest is still never dropped. The
+dropOffZone counter now counts the off-zone quests the trim dropped and
+dropWipe the in-zone ones, so a soak still shows which kind fires.
+
+WHAT WOULD LET THIS PATCH BE DELETED
+
+An upstream OrganizeQuestLog that frees only the room it needs.
+
+APPLIES TO
+
+Pinned playerbots revision 40884e9c135c1daf27ffd894a6047502a5701130, on top of
+this module's patches 0001-0023 and the full-log trim (ported from
+the image's patch 0034 in the infrastructure repo). Touches OrganizeQuestLog only.
+
+diff --git a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+index b5c33ae..00e870b 100644
+--- a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
++++ b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+@@ -735,174 +735,157 @@ bool NewRpgBaseAction::OrganizeQuestLog()
+     // it's ok if we have two more free slots
+     if (freeSlotNum >= 2)
+         return false;
+ 
+     auto dropSlot = [this](uint16 slot, Quest const* quest, uint32& passCounter)
+     {
+         LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), quest->GetQuestId());
+         WorldPacket packet(CMSG_QUESTLOG_REMOVE_QUEST);
+         packet << (uint8)slot;
+         WorldPackets::Quest::QuestLogRemoveQuest removeQuest(std::move(packet));
+         removeQuest.Read();
+         bot->GetSession()->HandleQuestLogRemoveQuest(removeQuest);
+         if (botAI->GetMaster())
+             botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+                 "new_rpg_quest_dropped",
+                 "Quest dropped %quest",
+                 {{"%quest", ChatHelper::FormatQuest(quest)}}));
+         botAI->rpgStatistic.questDropped++;
+         passCounter++;
+     };
+ 
+     int32 dropped = 0;
+     // remove quests that not worth doing or not capable of doing
+     for (uint16 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
+     {
+         uint32 questId = bot->GetQuestSlotQuestId(i);
+         if (!questId)
+             continue;
+ 
+         // A finished quest is only waiting for its turn-in, and
+         // the turn-in path (HasQuestToAcceptOrReward) will hand it in. No
+         // pass drops one: that would throw away the whole reward.
+         if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
+             continue;
+ 
+         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+         if (!IsQuestWorthDoing(quest) || !IsQuestCapableDoing(quest) ||
+             bot->GetQuestStatus(questId) == QUEST_STATUS_FAILED)
+         {
+             dropSlot(i, quest, botAI->rpgStatistic.dropUnworthy);
+             dropped++;
+         }
+     }
+ 
+     // drop more than 8 quests at once to avoid repeated accept and drop
+-    if (dropped >= 8)
+-        return true;
+-
+-    // remove festival/class quests and quests in different zone
+-    for (uint16 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
+-    {
+-        uint32 questId = bot->GetQuestSlotQuestId(i);
+-        if (!questId)
+-            continue;
+-
+-        if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
+-            continue;
+-
+-        Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+-        const int64_t botZoneId = this->bot->GetZoneId();
+-
+-        if (quest->GetZoneOrSort() < 0 || (quest->GetZoneOrSort() > 0 && quest->GetZoneOrSort() != botZoneId))
+-        {
+-            // An off-zone quest the bot has already finished
+-            // part of is kept. It walks back for it, or the trim below
+-            // weighs it against the rest of the log.
+-            if (GetQuestLogProgress(bot, quest).done > 0)
+-                continue;
+-
+-            dropSlot(i, quest, botAI->rpgStatistic.dropOffZone);
+-            dropped++;
+-        }
+-    }
+-
+     if (dropped >= 8)
+         return true;
+ 
+     // Free room for new quests without wiping the log.
+     //
+     // The old pass abandoned every remaining quest, including finished
+     // and half-done quests, when earlier passes dropped fewer than eight.
+     // A full log refilled at the next quest giver and was wiped again.
+     // This pass drops only enough quests to leave three free slots.
+     // It drops the quests with the least objective progress first.
+     // Among equals, it drops the quest whose nearest POI is farthest.
+     // Finished quests stay in the log for the turn-in path.
+     // They never enter the candidate list.
++    //
++    // Off-zone quests also compete for space here. A separate pass
++    // used to drop every untouched quest with a negative ZoneOrSort
++    // or another zone. It freed more than three slots, bypassed this
++    // trim, and let the log refill at the next quest giver.
++    //
++    // The shared ordering weighs off-zone and in-zone quests together.
++    // The counters distinguish which kind of quest was dropped.
+     int32 freeNow = 0;
+     struct TrimCandidate
+     {
+         uint16 slot;
+         Quest const* quest;
+         uint32 permille;
+         float distance;
++        bool offZone;
+     };
+     std::vector<TrimCandidate> candidates;
+     for (uint16 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
+     {
+         uint32 questId = bot->GetQuestSlotQuestId(i);
+         if (!questId)
+         {
+             freeNow++;
+             continue;
+         }
+ 
+         if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
+             continue;
+ 
+         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+         if (!quest)
+             continue;
+ 
++        int32 zoneOrSort = quest->GetZoneOrSort();
++        bool offZone = zoneOrSort < 0 || (zoneOrSort > 0 && zoneOrSort != (int32)bot->GetZoneId());
+         candidates.push_back({i, quest, GetQuestLogProgress(bot, quest).permille,
+-                              GetNearestQuestPOIDistance(bot, questId)});
++                              GetNearestQuestPOIDistance(bot, questId), offZone});
+     }
+ 
+     std::sort(candidates.begin(), candidates.end(), [](TrimCandidate const& a, TrimCandidate const& b)
+     {
+         if (a.permille != b.permille)
+             return a.permille < b.permille;
+         return a.distance > b.distance;
+     });
+ 
+     for (TrimCandidate const& candidate : candidates)
+     {
+         if (freeNow >= 3)
+             break;
+ 
+-        dropSlot(candidate.slot, candidate.quest, botAI->rpgStatistic.dropWipe);
++        dropSlot(candidate.slot, candidate.quest,
++                 candidate.offZone ? botAI->rpgStatistic.dropOffZone : botAI->rpgStatistic.dropWipe);
+         freeNow++;
+     }
+ 
+     return true;
+ }
+ 
+ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
+ {
+     OrganizeQuestLog();
+     if (ObjectGuid npcOrGo = ChooseNpcOrGameObjectToInteract(true, 80.0f))
+     {
+         WorldObject* object = ObjectAccessor::GetWorldObject(*bot, npcOrGo);
+         if (!object)
+             return false;
+ 
+         if (bot->CanInteractWithQuestGiver(object))
+         {
+             InteractWithNpcOrGameObjectForQuest(npcOrGo);
+             ForceToWait(5000);
+             return true;
+         }
+         return MoveWorldObjectTo(npcOrGo);
+     }
+     return false;
+ }
+ 
+ ObjectGuid NewRpgBaseAction::ChooseNpcOrGameObjectToInteract(bool questgiverOnly, float distanceLimit)
+ {
+     GuidVector possibleTargets = AI_VALUE(GuidVector, "possible new rpg targets");
+     GuidVector possibleGameObjects = AI_VALUE(GuidVector, "possible new rpg game objects");
+ 
+     if (possibleTargets.empty() && possibleGameObjects.empty())
+         return ObjectGuid();
+ 
+     WorldObject* nearestObject = nullptr;
+     for (ObjectGuid& guid : possibleTargets)
+     {
+         WorldObject* object = ObjectAccessor::GetWorldObject(*bot, guid);
+ 
+         if (!object || !object->IsInWorld())
+             continue;
+ 
+         if (distanceLimit && bot->GetDistance(object) > distanceLimit)
+             continue;
+ 
