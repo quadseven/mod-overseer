@@ -22385,6 +22385,55 @@ private:
         return true;
     }
 
+    // A TRINKET WORN TWICE COMES OFF ONCE (wow-overseer#2358). The sweep below
+    // refuses to put a second copy on, but a member who already wore the same
+    // trinket in both slots before that rule kept it: nothing scores a copy as
+    // worth less than itself, so no carried trinket ever displaced it. Measured
+    // on the dev realm 2026-12-03: one family member still wore two Heart of
+    // Noxxion. Two copies share one cooldown, so the second slot adds nothing;
+    // it goes back to the bags, and the next sweep fills the slot with the best
+    // distinct trinket carried (a copy is still refused there). No room in the
+    // bags leaves it on, said once.
+    bool ShedSecondTrinketCopy(Player* bot, OverseerDecisions::GearWearer const& who)
+    {
+        unsigned const first = GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET1);
+        unsigned const second = GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET2);
+        if (!OverseerDecisions::GearIsSecondCopyOfTrinket(true, second, first))
+            return false;
+
+        Item* const copy = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET2);
+        if (!copy)
+            return false;
+        std::string const name = copy->GetTemplate() ? copy->GetTemplate()->Name1 : "a trinket";
+
+        ItemPosCountVec dest;
+        if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, copy, false) != EQUIP_ERR_OK || dest.empty())
+        {
+            if (SayGearOnce(who.name, second))
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' wears {} in both trinket slots and has no room in "
+                         "the bags to take the second copy off, so it stays on",
+                         who.name, name);
+            return false;
+        }
+
+        bot->SwapItem(copy->GetPos(), dest.front().pos);
+        if (GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET2) == second)
+        {
+            if (SayGearOnce(who.name, second))
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' wears {} in both trinket slots and the server "
+                         "refused to take the second copy off",
+                         who.name, name);
+            return false;
+        }
+        LOG_INFO("module.overseer",
+                 "overseer: '{}' wore {} in both trinket slots and takes the second copy off "
+                 "into the bags, so the slot can take a different trinket",
+                 who.name, name);
+        return true;
+    }
+
     void SweepGear(Player* bot, OverseerDecisions::GearWearer const& who)
     {
         // A character rummaging through its bags mid-fight is not a character
@@ -22395,6 +22444,9 @@ private:
             return;
 
         if (TradeTwoHanderForShield(bot, who))
+            return;
+
+        if (ShedSecondTrinketCopy(bot, who))
             return;
 
         for (Item* item : GearCarried(bot))
