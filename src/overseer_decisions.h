@@ -2128,6 +2128,39 @@ HeldShoreWalk DecideHeldShoreWalk(HeldInWaterFacts const& facts, float fromX, fl
     return step;
 }
 
+// A QUEST'S EXPLORATION TRIGGER IS KNOCKED ON FOR A CHARACTER WITH NO CLIENT
+// (wow-overseer#3205).
+//
+// An exploration objective (areatrigger_involvedrelation) is credited only by
+// WorldSession::HandleAreaTriggerOpcode, which runs when a game client sends
+// CMSG_AREATRIGGER on stepping into the trigger. A roster character has no
+// client, so it never sends one: on the dev realm 248 characters held The Dead
+// Fields (437), 15 of them carrying its item, and none was ever credited; the
+// realm's other exploration quests read the same. The adapter sends the packet
+// for the character, through the same handler, which keeps its own radius,
+// life and quest-status checks. This decides only whether to knock: a living
+// character, the quest incomplete and not yet explored, on the trigger's map,
+// not a teleport (a doorway is the dungeon walk's to cross), and within the
+// trigger's reach plus EXPLORATION_KNOCK_SLACK_YARDS.
+constexpr float EXPLORATION_KNOCK_SLACK_YARDS = 2.0f;
+
+struct ExplorationKnockFacts
+{
+    bool alive = false;
+    bool incomplete = false;
+    bool explored = false;
+    bool sameMap = false;
+    bool teleport = false;
+    float yardsFromTrigger = 0.f;  // 3D, from the trigger's centre
+    float reachYards = 0.f;        // TriggerReachYards
+};
+
+// How far from its centre a trigger can be stepped into: the radius of a
+// sphere, or half the 3D diagonal of a box. Zero for a trigger with no size.
+float TriggerReachYards(float radius, float length, float width, float height);
+
+bool ExplorationKnockDue(ExplorationKnockFacts const& facts);
+
 // IS THIS STRIDE REFUSED FOR LANDING IN LETHAL LIQUID, GIVEN WHERE THE
 // CHARACTER ALREADY STANDS (#1569)? A character whose own feet are in lethal
 // liquid is exempt, so it can wade out instead of being held in the pool and

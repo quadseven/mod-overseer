@@ -9726,6 +9726,7 @@ public:
             DriveBelowTerrainRecovery();
             DriveWadeOutOfLava();
             DriveHeldOutOfWater();
+            DriveQuestExploration();
         }
     }
 
@@ -12203,6 +12204,92 @@ private:
             bot->GetMotionMaster()->MovePoint(SHORE_POINT_ID, pick.x, pick.y, pick.z,
                                               FORCED_MOVEMENT_NONE, 0.f, 0.f,
                                               /*generatePath*/ false, /*forceDestination*/ true);
+        }
+    }
+
+    // A QUEST'S EXPLORATION TRIGGER IS KNOCKED ON FOR A ROSTER CHARACTER
+    // (wow-overseer#3205). Exploration credit comes only from
+    // WorldSession::HandleAreaTriggerOpcode, which a game client's
+    // CMSG_AREATRIGGER reaches on stepping into the trigger; a roster character
+    // has no client and is never credited. Once a second, on the terrain poll:
+    // for each quest in a roster character's log that names an exploration
+    // trigger (areatrigger_involvedrelation, read once), when the character
+    // stands within the trigger's reach, this sends the packet the client would
+    // have, through the same handler StepThroughAreaTrigger uses for a door.
+    // The handler keeps its own checks (IsInAreaTriggerRadius, alive, quest
+    // incomplete) and calls AreaExploredOrEventHappens itself. Nothing is
+    // granted that a client walking in would not get, and a teleport trigger
+    // is never knocked on here.
+    void DriveQuestExploration()
+    {
+        if (!_explorationTriggersRead)
+        {
+            _explorationTriggersRead = true;
+            if (QueryResult rows =
+                    WorldDatabase.Query("SELECT id, quest FROM areatrigger_involvedrelation"))
+                do
+                {
+                    Field* f = rows->Fetch();
+                    _explorationTriggers[f[1].Get<uint32>()].push_back(f[0].Get<uint32>());
+                } while (rows->NextRow());
+            LOG_INFO("module.overseer",
+                     "overseer: {} quest(s) have an exploration trigger; roster characters "
+                     "are knocked through it when they stand inside (wow-overseer#3205)",
+                     static_cast<uint32>(_explorationTriggers.size()));
+        }
+        if (_explorationTriggers.empty())
+            return;
+        std::vector<std::string> names;
+        if (QueryResult result = CharacterDatabase.Query(
+                "SELECT name FROM overseer_roster WHERE enabled = 1"))
+        {
+            do
+                names.push_back(result->Fetch()[0].Get<std::string>());
+            while (result->NextRow());
+        }
+        for (std::string const& name : names)
+        {
+            Player* bot = ObjectAccessor::FindPlayerByName(name);
+            if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !bot->GetSession())
+                continue;
+            for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            {
+                uint32 const questId = bot->GetQuestSlotQuestId(slot);
+                if (!questId)
+                    continue;
+                auto const triggers = _explorationTriggers.find(questId);
+                if (triggers == _explorationTriggers.end())
+                    continue;
+                for (uint32 const id : triggers->second)
+                {
+                    AreaTrigger const* at = sObjectMgr->GetAreaTrigger(id);
+                    if (!at)
+                        continue;
+                    auto const status = bot->getQuestStatusMap().find(questId);
+                    OverseerDecisions::ExplorationKnockFacts facts;
+                    facts.alive = bot->IsAlive();
+                    facts.incomplete = bot->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE;
+                    facts.explored =
+                        status != bot->getQuestStatusMap().end() && status->second.Explored;
+                    facts.sameMap = bot->GetMapId() == at->map;
+                    facts.teleport = sObjectMgr->GetAreaTriggerTeleport(id) != nullptr;
+                    facts.yardsFromTrigger = bot->GetExactDist(at->x, at->y, at->z);
+                    facts.reachYards = OverseerDecisions::TriggerReachYards(
+                        at->radius, at->length, at->width, at->height);
+                    if (!OverseerDecisions::ExplorationKnockDue(facts))
+                        continue;
+                    WorldPacket packet(CMSG_AREATRIGGER);
+                    packet << id;
+                    packet.rpos(0);
+                    bot->GetSession()->HandleAreaTriggerOpcode(packet);
+                    auto const after = bot->getQuestStatusMap().find(questId);
+                    if (after != bot->getQuestStatusMap().end() && after->second.Explored)
+                        LOG_INFO("module.overseer",
+                                 "overseer: '{}' stood in area trigger {} and is credited with "
+                                 "exploring for quest {} (wow-overseer#3205)",
+                                 name, id, questId);
+                }
+            }
         }
     }
 
@@ -93331,6 +93418,10 @@ private:
     std::map<std::string, std::pair<int64, bool>> _revivalHoldUntil;
     // When each character in lava was last sent toward dry ground.
     std::map<std::string, time_t> _wadeIssuedAt;
+    // quest -> its exploration trigger ids, from areatrigger_involvedrelation, read
+    // once by DriveQuestExploration (wow-overseer#3205).
+    std::map<uint32, std::vector<uint32>> _explorationTriggers;
+    bool _explorationTriggersRead = false;
     // Held members already told they walk out of the water (#1790): one line
     // per wade, not one per poll. Cleared once the member is out or unheld.
     std::set<std::string> _heldWadeLogged;
