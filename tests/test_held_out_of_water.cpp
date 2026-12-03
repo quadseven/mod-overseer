@@ -28,7 +28,9 @@
 #include <iterator>
 #include <string>
 
+using OverseerDecisions::DecideHeldShoreWalk;
 using OverseerDecisions::HeldInWaterFacts;
+using OverseerDecisions::HeldShoreWalk;
 using OverseerDecisions::HeldMemberWadesOutOfWater;
 using OverseerDecisions::PickShoreOutOfWater;
 using OverseerDecisions::WadeOutPick;
@@ -178,6 +180,50 @@ int main()
         Check("unmeasured ground is not a shore", pick.found, false);
     }
 
+    // THE MEASURED CASE, END TO END THROUGH THE STEP THE DRIVE TAKES. A member
+    // held after its catch-up deaths, all of them drownings at one spot, is
+    // revived there, 12 yards inside a 40-yard lake with a shelving shore. It
+    // walks to dry ground before the hold pins it; held where it stood, it
+    // would be pinned in six yards of water.
+    {
+        Lake lake{0.f, 0.f, 40.f};
+        lake.shelf = 6.f;
+        float const drownX = 28.f;
+        float const drownY = 0.f;
+        float depthHere = 0.f;
+        float bedHere = 0.f;
+        lake(drownX, drownY, 0.f, depthHere, bedHere);
+        HeldInWaterFacts facts = HeldSwimming();
+        facts.feetInSwimDeepWater = WaterIsSwimDeep(depthHere);
+        Check("the drowning spot reads swim-deep", facts.feetInSwimDeepWater, true);
+        HeldShoreWalk const step =
+            DecideHeldShoreWalk(facts, drownX, drownY, bedHere, 60.f, 4.f, 16, lake);
+        Check("the held member walks", step.walk, true);
+        Check("and is not reported shoreless", step.noShore, false);
+        float landDepth = 99.f;
+        float landZ = 0.f;
+        lake(step.pick.x, step.pick.y, 0.f, landDepth, landZ);
+        Check("it walks to ground that is not swim-deep", WaterIsSwimDeep(landDepth), false);
+        Check("the shore it walks to is past the drowning water",
+              std::hypot(step.pick.x, step.pick.y) > 40.f, true);
+        Check("it walks toward the near shore, not across the lake", step.pick.x > drownX, true);
+
+        // Once it stands there the same step holds it where it stands.
+        HeldInWaterFacts ashore = facts;
+        ashore.feetInSwimDeepWater = WaterIsSwimDeep(landDepth);
+        HeldShoreWalk const after = DecideHeldShoreWalk(ashore, step.pick.x, step.pick.y,
+                                                        landZ, 60.f, 4.f, 16, lake);
+        Check("on the shore it is held, not walked again", after.walk || after.noShore, false);
+    }
+    // Swim-deep water with no shore in reach: the step says so and walks nowhere.
+    {
+        Lake const lake{0.f, 0.f, 500.f};
+        HeldShoreWalk const step =
+            DecideHeldShoreWalk(HeldSwimming(), 0.f, 0.f, 134.f, 60.f, 4.f, 16, lake);
+        Check("no shore: no walk", step.walk, false);
+        Check("no shore: reported", step.noShore, true);
+    }
+
     // THE ADAPTER, READ AS TEXT.
     std::ifstream source("src/mod_overseer.cpp");
     if (!source)
@@ -200,8 +246,9 @@ int main()
           Has(body, "OverseerDecisions::HeldMemberWadesOutOfWater(facts)"), true);
     Check("the drive takes the far hold, the catch-up death guard's",
           Has(body, "record.verb == FAR_HOLD_VERB"), true);
-    Check("the drive picks the shore through the shared search",
-          Has(body, "OverseerDecisions::PickShoreOutOfWater("), true);
+    Check("the drive takes the step this test runs",
+          Has(body, "OverseerDecisions::DecideHeldShoreWalk("), true);
+    Check("and walks only when that step says so", Has(body, "if (!step.walk)"), true);
     Check("the walk is said to the register before it starts",
           body.find("LetHeldCharacterWalk(name, SHORE_WALK_SECONDS);") <
               body.find("->MovePoint(SHORE_POINT_ID"),

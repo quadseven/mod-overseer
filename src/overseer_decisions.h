@@ -2102,6 +2102,32 @@ WadeOutPick PickShoreOutOfWater(float fromX, float fromY, float fromZ, float max
                        });
 }
 
+// THE WHOLE STEP THE DRIVE TAKES FOR ONE HELD MEMBER (#1790): walk or not, and
+// where. `walk` is set only with a measured shore in `pick`; `noShore` says the
+// member should walk but nothing dry was measured within `maxYards`, so it
+// stays held where it is. The adapter's DriveHeldOutOfWater issues exactly
+// this and adds only the world calls (the register's walk and the MovePoint).
+struct HeldShoreWalk
+{
+    bool walk = false;
+    bool noShore = false;
+    WadeOutPick pick;
+};
+template <class DepthFn>
+HeldShoreWalk DecideHeldShoreWalk(HeldInWaterFacts const& facts, float fromX, float fromY,
+                                  float fromZ, float maxYards, float strideYards,
+                                  unsigned bearings, DepthFn&& depth)
+{
+    HeldShoreWalk step;
+    if (!HeldMemberWadesOutOfWater(facts))
+        return step;
+    step.pick =
+        PickShoreOutOfWater(fromX, fromY, fromZ, maxYards, strideYards, bearings, depth);
+    step.walk = step.pick.found;
+    step.noShore = !step.pick.found;
+    return step;
+}
+
 // IS THIS STRIDE REFUSED FOR LANDING IN LETHAL LIQUID, GIVEN WHERE THE
 // CHARACTER ALREADY STANDS (#1569)? A character whose own feet are in lethal
 // liquid is exempt, so it can wade out instead of being held in the pool and

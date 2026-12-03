@@ -12174,13 +12174,14 @@ private:
                     _heldWadeLogged.erase(name);
                 continue;
             }
-            OverseerDecisions::WadeOutPick const pick = OverseerDecisions::PickShoreOutOfWater(
-                bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), SHORE_MAX_YARDS,
-                SHORE_STRIDE_YARDS, SHORE_BEARINGS,
+            OverseerDecisions::HeldShoreWalk const step = OverseerDecisions::DecideHeldShoreWalk(
+                facts, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                SHORE_MAX_YARDS, SHORE_STRIDE_YARDS, SHORE_BEARINGS,
                 [bot](float x, float y, float from, float& depthYards, float& groundZ)
                 { return WaterDepthAt(bot, x, y, from, depthYards, groundZ); });
+            OverseerDecisions::WadeOutPick const& pick = step.pick;
             bool const firstWord = _heldWadeLogged.insert(name).second;
-            if (!pick.found)
+            if (!step.walk)
             {
                 if (firstWord)
                     LOG_WARN("module.overseer",
