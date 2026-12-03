@@ -6256,6 +6256,13 @@ enum class DoorWalkVsErrand : std::uint8_t
 DoorWalkVsErrand DoorWalkVersusTownTrip(DoorWalkFacts const& facts,
                                         DoorWalkLimits const& limits = DOOR_WALK_LIMITS);
 
+// MAY A TOWN TRIP GIVE THIS MEMBER'S AIM BACK? (#1789) Only an aim the trip
+// itself claimed, or one nobody holds a claim for. A trip that ends or settles
+// while a raid run (or any other owner) has since taken the column must leave
+// that owner's walk alone: on 2026-12-02 a vendor trip's end released the raid
+// head's door walk ("the town trip ending") and failed the raid's dungeon intent.
+bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner);
+
 // The deferral clock. It runs only while the column is a same-map point aim at
 // least `longYards` away, the one case that can defer a trip. For any other
 // column (a keyword, a guard, an empty column, another map, a near point) it is
@@ -21564,6 +21571,12 @@ enum class RaidRunPhase : std::uint8_t
 };
 
 char const* RaidRunPhaseName(RaidRunPhase phase);
+
+// DOES THE RAID RUN OWN ITS PARTY? (#1789) From ASSEMBLE on, the run walks the
+// head to the door and then plays the instance; a town trip for bag room must
+// neither open nor go on then, as a dungeon run already ends one. In FORM the
+// run's own pre-form bag gate deals with bag room, and IDLE is no run.
+bool RaidRunOwnsTheParty(RaidRunPhase phase);
 
 // What one poll saw. Counts are of characters, never of seats: a seat whose
 // character is offline is not a member anybody can walk.
