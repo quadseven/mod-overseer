@@ -39852,9 +39852,10 @@ private:
             // areatrigger_teleport, and is quoted in the same shape as the rows
             // above so a future reader can check it without a running world.
             //
-            // NONE OF THEM CARRIES A CORRIDOR, AND ONLY `blackrock-depths`
-            // CARRIES A HOME, which is an innkeeper's spawn read from the world
-            // database and quoted beside it (#510). That is the rule the
+            // ONLY `blackrock-depths` CARRIES A CORRIDOR OR A HOME. The home is
+            // an innkeeper's spawn read from the world database and quoted
+            // beside it (#510); the corridor is the surveyed walk from the
+            // mountain graveyard to its door (#1474). That is the rule the
             // `wailing` row is written on rather than an omission: a corridor
             // or an inn that has not been measured must not be invented, and
             // three zeros are this table's way of saying "walk straight at the
@@ -40034,7 +40035,109 @@ private:
             // Nobody is walked at a guessed point and the refusal is not
             // silent. If that is how runs here end, the cure is a measured
             // corridor like `ragefire`'s, not a guessed one.
-            {"blackrock-depths", 0, 1466, 230, 1472, 0.f, 0.f, 0.f, {},
+            //
+            // THE CORRIDOR IS THE WALK FROM THE MOUNTAIN GRAVEYARD TO THE DOOR
+            // (#1474). A caster released at the Blackrock Mountain graveyard
+            // stalled about 350 yards short of this door on its walk back
+            // (#1472). The walk back aims at the trigger's own x and y, which
+            // is this corridor's last point, so PlanStagingCorridor joins it
+            // there and the graveyard is its first point. The staging walk is
+            // not changed: the derived staging point stands 20 yards past the
+            // trigger, and a corridor is used only for an aim within 5 yards
+            // of one of its points. The hearthstone fallback from #1472 stays
+            // behind it for a walk that still fails.
+            //
+            // HOW IT WAS MEASURED. tools/corridor-survey/survey.py over the
+            // dev realm worldserver's map 0 tiles (data-version v20.0, grids
+            // 43/32 to 47/36, 0004332.mmtile to 0004736.mmtile), copied to a
+            // temporary directory and not committed:
+            //
+            //   survey.py --maps <tiles> --map-id 0 --start -7296.9 -1091.6 275.3
+            //       --door -7176.63 -937.667 170.206 --spacing-yards 192 --json
+            //
+            // 73 points and 1093 yards of walking for 250 of straight line,
+            // widest leg 51 yards. It descends in switchbacks from z 290 to
+            // the floor at z 180 beside the Molten Core window (areatrigger
+            // 3528, 13 yards off the corridor) and follows that floor to the
+            // door. The graveyard's own polygon reads 289.78 under the quoted
+            // 275.3, and the door's 165.39 under the trigger's 170.206; both
+            // are the navmesh ground.
+            {"blackrock-depths", 0, 1466, 230, 1472, 0.f, 0.f, 0.f,
+             {
+                 {-7296.90f, -1091.60f, 289.78f},
+                 {-7317.33f, -1093.87f, 278.01f},
+                 {-7363.20f, -1099.73f, 278.01f},
+                 {-7406.40f, -1094.93f, 278.28f},
+                 {-7424.00f, -1070.93f, 275.34f},
+                 {-7427.73f, -1067.20f, 274.28f},
+                 {-7431.73f, -1065.07f, 273.48f},
+                 {-7436.80f, -1064.53f, 272.14f},
+                 {-7466.67f, -1066.66f, 266.01f},
+                 {-7484.00f, -1078.93f, 265.82f},
+                 {-7484.27f, -1080.53f, 265.82f},
+                 {-7488.00f, -1109.33f, 266.35f},
+                 {-7497.60f, -1141.87f, 266.09f},
+                 {-7502.93f, -1152.00f, 269.55f},
+                 {-7505.33f, -1152.00f, 268.75f},
+                 {-7552.00f, -1133.33f, 259.15f},
+                 {-7563.47f, -1128.80f, 259.95f},
+                 {-7603.47f, -1122.67f, 259.15f},
+                 {-7610.93f, -1117.33f, 259.69f},
+                 {-7614.13f, -1116.80f, 259.95f},
+                 {-7622.40f, -1118.40f, 254.89f},
+                 {-7622.67f, -1121.07f, 254.89f},
+                 {-7621.60f, -1121.87f, 254.89f},
+                 {-7611.73f, -1120.53f, 250.35f},
+                 {-7606.93f, -1118.13f, 250.35f},
+                 {-7598.13f, -1111.73f, 250.09f},
+                 {-7581.60f, -1109.87f, 250.35f},
+                 {-7579.47f, -1110.13f, 250.35f},
+                 {-7572.80f, -1126.40f, 245.82f},
+                 {-7567.73f, -1128.27f, 245.82f},
+                 {-7568.00f, -1130.67f, 245.29f},
+                 {-7570.93f, -1134.13f, 243.95f},
+                 {-7577.87f, -1137.33f, 240.75f},
+                 {-7582.93f, -1137.33f, 238.62f},
+                 {-7590.40f, -1136.53f, 235.42f},
+                 {-7600.80f, -1132.53f, 230.89f},
+                 {-7607.20f, -1117.60f, 225.29f},
+                 {-7607.73f, -1109.33f, 223.95f},
+                 {-7606.93f, -1105.07f, 223.42f},
+                 {-7604.27f, -1101.60f, 222.35f},
+                 {-7598.40f, -1100.00f, 219.95f},
+                 {-7577.60f, -1100.80f, 213.02f},
+                 {-7570.40f, -1101.07f, 210.09f},
+                 {-7537.07f, -1076.00f, 184.22f},
+                 {-7535.20f, -1074.13f, 182.89f},
+                 {-7532.27f, -1062.40f, 181.08f},
+                 {-7530.67f, -1060.80f, 181.08f},
+                 {-7526.93f, -1057.60f, 181.08f},
+                 {-7515.73f, -1048.27f, 182.42f},
+                 {-7513.60f, -1048.53f, 182.42f},
+                 {-7509.33f, -1050.67f, 182.68f},
+                 {-7507.47f, -1050.67f, 182.68f},
+                 {-7488.00f, -1045.33f, 179.75f},
+                 {-7476.53f, -1030.93f, 175.48f},
+                 {-7466.67f, -1024.01f, 174.01f},
+                 {-7445.33f,  -981.33f, 171.88f},
+                 {-7424.00f,  -971.73f, 170.81f},
+                 {-7402.67f,  -960.00f, 170.54f},
+                 {-7386.93f,  -944.27f, 169.48f},
+                 {-7381.33f,  -938.67f, 168.94f},
+                 {-7331.73f,  -925.33f, 167.08f},
+                 {-7330.67f,  -925.33f, 167.08f},
+                 {-7320.00f,  -931.20f, 167.08f},
+                 {-7283.47f,  -931.20f, 167.08f},
+                 {-7274.67f,  -930.40f, 168.94f},
+                 {-7253.33f,  -928.00f, 168.41f},
+                 {-7235.73f,  -925.87f, 166.81f},
+                 {-7213.87f,  -922.93f, 165.74f},
+                 {-7193.07f,  -918.67f, 166.28f},
+                 {-7189.33f,  -919.73f, 165.74f},
+                 {-7186.13f,  -921.07f, 165.74f},
+                 {-7182.67f,  -926.40f, 167.34f},
+                 {-7176.63f,  -937.67f, 165.39f},
+             },
              -6650.0f, -2149.1f, 245.43f},
             // LOWER BLACKROCK SPIRE, on map 0 on the top ledge of the mountain,
             // with level 53 to 59 Blackrock orcs 32 yards from the door. Door

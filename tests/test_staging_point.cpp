@@ -564,7 +564,9 @@ void EveryRefusalSaysSomething()
 // Two rows with one keyword let whichever the lookup finds first win silently,
 // so the count is pinned. The home is Innkeeper Shul'kar's spawn as the row
 // quotes it, and the approach is the table's own "walk straight at the door"
-// zeros, which the row's comment says why it keeps.
+// zeros, which the row's comment says why it keeps. The floats between them
+// are the graveyard corridor (#1474), three per point; test_dungeon_approach_leg
+// checks those.
 void TheBlackrockDepthsRowNamesItsInn()
 {
     std::string const all = ReadSource();
@@ -572,25 +574,27 @@ void TheBlackrockDepthsRowNamesItsInn()
 
     std::vector<float> const values =
         RowFloats(all, "{\"blackrock-depths\", 0, 1466, 230, 1472,");
-    if (values.size() != 6)
+    if (values.size() < 6 || values.size() % 3 != 0)
     {
-        std::printf("FAIL blackrock-depths row: %zu floats, wanted an approach and a home\n",
+        std::printf("FAIL blackrock-depths row: %zu floats, wanted an approach, "
+                    "corridor points and a home\n",
                     values.size());
         ++failures;
         return;
     }
     CheckBool("blackrock-depths walks straight at its door",
               values[0] == 0.f && values[1] == 0.f && values[2] == 0.f, true);
+    std::size_t const home = values.size() - 3;
 
     // creature 9356, guid 6889, from the world database.
     float const innX = -6650.01f;
     float const innY = -2149.09f;
     float const innZ = 245.434f;
     CheckBool("blackrock-depths names a home",
-              StagingPointUsable(values[3], values[4], values[5]), true);
+              StagingPointUsable(values[home], values[home + 1], values[home + 2]), true);
     CheckBool("blackrock-depths binds at Innkeeper Shul'kar",
-              std::hypot(values[3] - innX, values[4] - innY) < 1.f &&
-                  std::fabs(values[5] - innZ) < 1.f,
+              std::hypot(values[home] - innX, values[home + 1] - innY) < 1.f &&
+                  std::fabs(values[home + 2] - innZ) < 1.f,
               true);
 }
 

@@ -21,7 +21,7 @@ DETOUR_VERSION = 7
 MMAP_HEADER_SIZE = 56
 MESH_HEADER_SIZE = 100
 POLY_SIZE = 32
-LINK_SIZE = 12
+LINK_SIZE = 16  # AzerothCore builds Detour with 64-bit dtPolyRef (DT_POLYREF64).
 DETAIL_SIZE = 12
 DETAIL_VERTEX_SIZE = 12
 DETAIL_TRIANGLE_SIZE = 4
@@ -74,6 +74,8 @@ class Tile:
         self.map_id = map_id
         self.x = tile_x
         self.y = tile_y
+        self.mesh_x = 0
+        self.mesh_y = 0
         self.walkable_climb = 0.0
         self.vertices: list[Vertex] = []
         self.polygons: list[Polygon] = []
@@ -129,11 +131,11 @@ class Tile:
         self.walkable_climb = fields[17]
         if detour_magic != DETOUR_MAGIC or version != DETOUR_VERSION:
             raise SurveyError(f"{self.path.name}: invalid Detour mesh magic or version")
-        if (tile_x, tile_y) != (self.x, self.y):
-            raise SurveyError(
-                f"{self.path.name}: filename tile {self.x}/{self.y} differs from "
-                f"mesh tile {tile_x}/{tile_y}"
-            )
+        # AzerothCore names a tile by its grid cell but stores Detour tile
+        # coordinates relative to the map's navmesh origin, so the two differ
+        # on real maps. Neighbor sides follow the Detour coordinates.
+        self.mesh_x = tile_x
+        self.mesh_y = tile_y
         counts = (
             poly_count,
             vertex_count,
@@ -546,6 +548,14 @@ def _load_tiles(directory: Path, map_id: int) -> tuple[list[Tile], list[Polygon]
         raise SurveyError(f"no mmap tiles found for map {map_id:03d} in {directory}")
 
     tiles = [Tile(path, map_id, x, y) for path, x, y in candidates]
+    by_mesh: dict[tuple[int, int], Tile] = {}
+    for tile in tiles:
+        other = by_mesh.setdefault((tile.mesh_x, tile.mesh_y), tile)
+        if other is not tile:
+            raise SurveyError(
+                f"{tile.path.name}: mesh tile {tile.mesh_x}/{tile.mesh_y} "
+                f"duplicates {other.path.name}"
+            )
     polygons = []
     for tile in tiles:
         for poly in tile.polygons:
@@ -627,7 +637,7 @@ def _connect_external_edges(
     ] = {}
     for edge in external_edges:
         poly, side, _first, _second = edge
-        by_tile_side.setdefault((poly.tile.x, poly.tile.y, side), []).append(edge)
+        by_tile_side.setdefault((poly.tile.mesh_x, poly.tile.mesh_y, side), []).append(edge)
 
     connected_pairs: set[tuple[int, int]] = set()
     for one, side, first, second in external_edges:
@@ -636,7 +646,7 @@ def _connect_external_edges(
         if delta is None or opposite is None:
             continue
         neighbor_edges = by_tile_side.get(
-            (one.tile.x + delta[0], one.tile.y + delta[1], opposite), ()
+            (one.tile.mesh_x + delta[0], one.tile.mesh_y + delta[1], opposite), ()
         )
         for two, _other_side, other_first, other_second in neighbor_edges:
             pair = (min(one.node, two.node), max(one.node, two.node))
@@ -716,9 +726,23 @@ def _point_on_poly(poly: Polygon, x: float, y: float) -> Vertex:
 
 
 def _oriented_portal(one: Polygon, two: Polygon, portal: Portal) -> Portal:
+    """Name the portal's sides the way Detour's string-pull names them.
+
+    Game x/y is Detour's z/x, a reflection, so Detour's left is the side on the
+    game-frame RIGHT of travel. `_funnel` copies Detour's sign tests, so it
+    needs `left` to be that endpoint. The portal lies on the boundary of the
+    convex polygon `one`, so the ray from its centroid through the portal's
+    midpoint crosses the portal and splits its endpoints; the centroid of
+    `two` is no such reference.
+    """
+    del two
     start = _centroid(one)
-    end = _centroid(two)
-    if _area(start, end, portal.left) >= _area(start, end, portal.right):
+    end = Vertex(
+        (portal.left.x + portal.right.x) / 2,
+        (portal.left.y + portal.right.y) / 2,
+        (portal.left.z + portal.right.z) / 2,
+    )
+    if _area(start, end, portal.left) <= _area(start, end, portal.right):
         return portal
     return Portal(portal.right, portal.left)
 
@@ -825,6 +849,13 @@ def _survey(
             y = first.y + (second.y - first.y) * fraction
             hint = first.z + (second.z - first.z) * fraction
             point, owner = _point_on_path(path_polygons, x, y, hint)
+            if result and (result[-1]["x"], result[-1]["y"], result[-1]["z"]) == (
+                point.x,
+                point.y,
+                point.z,
+            ):
+                # A funnel corner repeated by the string-pull is one point.
+                continue
             result.append(
                 {"x": point.x, "y": point.y, "z": point.z, "polygon": owner.identifier}
             )
