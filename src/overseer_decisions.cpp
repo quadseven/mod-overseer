@@ -1700,6 +1700,23 @@ bool HeldMemberWadesOutOfWater(HeldInWaterFacts const& facts)
            !facts.walkingOnPurpose && facts.feetInSwimDeepWater;
 }
 
+float TriggerReachYards(float radius, float length, float width, float height)
+{
+    if (radius > 0.f)
+        return radius;
+    float const half = 0.5f * std::sqrt(length * length + width * width + height * height);
+    return half > 0.f ? half : 0.f;
+}
+
+bool ExplorationKnockDue(ExplorationKnockFacts const& facts)
+{
+    if (!facts.alive || !facts.incomplete || facts.explored || !facts.sameMap || facts.teleport)
+        return false;
+    if (facts.reachYards <= 0.f)
+        return false;
+    return facts.yardsFromTrigger <= facts.reachYards + EXPLORATION_KNOCK_SLACK_YARDS;
+}
+
 bool StrideLiquidRefused(bool feetInLethalLiquid, bool strideLethal)
 {
     // A character already in the pool must be able to wade out: every bearing's
