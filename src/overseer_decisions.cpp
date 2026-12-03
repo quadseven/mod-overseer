@@ -7002,7 +7002,7 @@ LootSteerGate LootSteerGateFor(LootSteerFacts const& facts)
         return LootSteerGate::NoGroup;
     if (facts.raid)
         return LootSteerGate::Raid;
-    if (facts.battleground || facts.battlefield || facts.finder)
+    if (facts.battleground || facts.battlefield || (facts.finder && !facts.allMembersOnRoster))
         return LootSteerGate::CoreGroup;
     if (!facts.onRoster)
         return LootSteerGate::NotOnRoster;
