@@ -7119,6 +7119,17 @@ public:
         ReleaseImpl(name, why, MovementOwner().Release(name, std::time(nullptr)));
     }
 
+    // A TOWN TRIP GIVES BACK ONLY ITS OWN AIM (#1789). When another owner (a
+    // raid run's door walk, a dungeon run) has taken the column since, the trip
+    // leaves it alone; see OverseerDecisions::TownTripMayRelease.
+    void ReleaseTownTripAim(std::string const& name, std::string const& why)
+    {
+        OverseerDecisions::TravelOwner owner{};
+        bool const held = MovementOwner().HeldBy(name, owner);
+        if (OverseerDecisions::TownTripMayRelease(held, owner))
+            Release(name, why);
+    }
+
     bool ReleaseInertFollowerAim(std::string const& name, std::string const& aim)
     {
         auto const released = MovementOwner().ReleaseInertFollowerAim(name, aim, std::time(nullptr));
@@ -57570,7 +57581,7 @@ private:
         trip.settled.insert(name);
         if (HasCounterHold(name))
             ReleaseCounterHold(name, "the town trip is finished with it");
-        _travelAims.Release(name, "the town trip settling a member");
+        _travelAims.ReleaseTownTripAim(name, "the town trip settling a member");
     }
 
     // Everything the trip claimed, handed back in one place so that every way out
@@ -57593,7 +57604,7 @@ private:
                 ProveAndRecordTownTrip(trip, name, ObjectAccessor::FindPlayerByName(name));
             if (HasCounterHold(name))
                 ReleaseCounterHold(name, why);
-            _travelAims.Release(name, "the town trip ending");
+            _travelAims.ReleaseTownTripAim(name, "the town trip ending");
         }
         LOG_INFO("module.overseer",
                  "overseer: the town trip to a '{}' is over after {}s - {}",
@@ -58037,6 +58048,21 @@ private:
         {
             EndTownTrip(trip, members, "a dungeon run owns the party now");
             return;
+        }
+
+        // A RAID RUN PAST FORM OWNS ITS PARTY TOO (#1789). In ASSEMBLE the head
+        // walks to the door; a bags trip opened then held him for 20 minutes
+        // after the run's own pre-form bag gate had given up on 2026-12-02.
+        // In FORM the run's bag gate deals with bag room itself.
+        for (std::string const& name : members)
+        {
+            auto const phase = _raidRunPhaseByMember.find(name);
+            if (phase != _raidRunPhaseByMember.end() &&
+                OverseerDecisions::RaidRunOwnsTheParty(phase->second))
+            {
+                EndTownTrip(trip, members, "a raid run past FORM owns the party now");
+                return;
+            }
         }
 
         if (leaderName.empty())

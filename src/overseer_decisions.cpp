@@ -18337,6 +18337,16 @@ char const* RaidRunPhaseName(RaidRunPhase phase)
     return "IDLE";
 }
 
+bool RaidRunOwnsTheParty(RaidRunPhase phase)
+{
+    return phase != RaidRunPhase::Idle && phase != RaidRunPhase::Form;
+}
+
+bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner)
+{
+    return !claimHeld || claimOwner == TravelOwner::TownTrip;
+}
+
 bool RaidReleaseDisbandsAnyway(std::time_t endingSince, std::time_t now)
 {
     return endingSince != 0 && now - endingSince >= RAID_RELEASE_WAIT_SECONDS;
