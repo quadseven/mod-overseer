@@ -4261,6 +4261,12 @@ uint32_t EventGatedEncounterMask(uint32_t mapId)
         case 209:  // Gahz'rilla: only when the Mallet of Zul'Farrak is used
                    // at the gong.
             return 1u << 1;
+        case 229:  // Urok Doomhowl (Lower Blackrock Spire): only when his
+                   // tribute pile is used with the quest's challenge item.
+                   // He has no static spawn and nothing in the clear drives
+                   // the summon, so two Lower Spire runs (#1792)
+                   // ended at mask 491 of 511 without his bit 4.
+            return 1u << 4;
         default:
             return 0;
     }
