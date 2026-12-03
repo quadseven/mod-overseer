@@ -20,8 +20,13 @@ def game_to_nav(point):
     return y, z, x
 
 
+# AzerothCore builds Detour with 64-bit dtPolyRef, so a dtLink is 16 bytes:
+# ref (8), next (4), edge, side, bmin, bmax (1 each).
+LINK_BYTES = 16
+
+
 def write_tile(path, vertices, polygons, tile_x, tile_y, detail_meshes=None,
-               walkable_climb=0.5):
+               walkable_climb=0.5, link_count=0):
     nav_vertices = [game_to_nav(point) for point in vertices]
     poly_bytes = bytearray()
     for entry in polygons:
@@ -52,7 +57,7 @@ def write_tile(path, vertices, polygons, tile_x, tile_y, detail_meshes=None,
 
     mesh_ints = (
         DT_NAVMESH_MAGIC, 7, tile_x, tile_y, 0, 0,
-        len(polygons), len(vertices), 0, len(detail_meshes), len(detail_vertices),
+        len(polygons), len(vertices), link_count, len(detail_meshes), len(detail_vertices),
         len(detail_triangles), 0, 0, 0,
     )
     mins = tuple(min(point[i] for point in nav_vertices) for i in range(3))
@@ -61,7 +66,8 @@ def write_tile(path, vertices, polygons, tile_x, tile_y, detail_meshes=None,
     mesh_header = struct.pack("<15i10f", *mesh_ints, *mesh_floats)
     assert len(mesh_header) == 100
 
-    payload = (mesh_header + vertex_bytes + bytes(poly_bytes) +
+    link_bytes = bytes(LINK_BYTES * link_count)
+    payload = (mesh_header + vertex_bytes + bytes(poly_bytes) + link_bytes +
                bytes(detail_header_bytes) + detail_vertex_bytes + detail_triangle_bytes)
     mmap_header = struct.pack(
         "<4IB3xf4B3I4f",
@@ -181,6 +187,83 @@ class CorridorSurveyTests(unittest.TestCase):
 
         self.assertNotEqual(0, result.returncode)
         self.assertIn("detail mesh 0 references a missing vertex", result.stderr)
+
+    def test_real_tile_names_are_linked_by_their_mesh_coordinates(self):
+        # AzerothCore names a tile by its grid cell and stores Detour tile
+        # coordinates relative to the map's navmesh origin: map 0's
+        # 0004332.mmtile carries mesh tile 12/18. Sides follow the mesh.
+        write_tile(
+            self.maps / "0014532.mmtile",
+            [(0, 0, 10), (10, 0, 10), (10, 10, 10)],
+            [((0, 1, 2), (0, 0x8002, 0))],
+            33, 33,
+        )
+        write_tile(
+            self.maps / "0014431.mmtile",
+            [(10, 0, 10), (10, 10, 10), (20, 10, 20)],
+            [((0, 1, 2), (0x8006, 0, 0))],
+            33, 34,
+        )
+
+        result = self.run_survey((5, 5, 10), (15, 7, 15))
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        owners = {point["polygon"] for point in json.loads(result.stdout)["points"]}
+        self.assertEqual({"0014532#0", "0014431#0"}, owners)
+
+    def test_two_files_with_one_mesh_tile_are_rejected_by_name(self):
+        for name in ("0013333.mmtile", "0014040.mmtile"):
+            write_tile(
+                self.maps / name,
+                [(0, 0, 10), (10, 0, 10), (10, 10, 10)],
+                [(0, 1, 2)],
+                33, 33,
+            )
+
+        result = self.run_survey((5, 3, 10), (8, 6, 10))
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("mesh tile 33/33 duplicates 0013333.mmtile", result.stderr)
+
+    def test_link_records_are_read_at_their_64_bit_size(self):
+        write_tile(
+            self.maps / "0013333.mmtile",
+            [(0, 0, 10), (10, 0, 10), (10, 10, 10), (0, 10, 10)],
+            [(0, 1, 2, 3)],
+            33, 33,
+            detail_meshes=[([(5, 5, 12)], [(0, 1, 4, 0), (1, 2, 4, 0),
+                                            (2, 3, 4, 0), (3, 0, 4, 0)])],
+            link_count=3,
+        )
+
+        result = self.run_survey((5, 5, 10), (6, 6, 10))
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        start = json.loads(result.stdout)["points"][0]
+        self.assertAlmostEqual(12.0, start["z"], places=2)
+
+    def test_a_bent_corridor_turns_once_at_its_inner_corner(self):
+        # Three squares in an L. Detour's funnel walks it as two legs that meet
+        # at the inner corner (10, 10); sides named the wrong way round turn
+        # somewhere else or more than once.
+        write_tile(
+            self.maps / "0013333.mmtile",
+            [(0, 0, 10), (10, 0, 10), (20, 0, 10), (20, 10, 10),
+             (10, 10, 10), (0, 10, 10), (20, 20, 10), (10, 20, 10)],
+            [((0, 1, 4, 5), (0, 2, 0, 0)),
+             ((1, 2, 3, 4), (0, 0, 3, 1)),
+             ((4, 3, 6, 7), (2, 0, 0, 0))],
+            33, 33,
+        )
+
+        result = self.run_survey((2, 8, 10), (12, 18, 10), spacing=100)
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        points = json.loads(result.stdout)["points"]
+        self.assertEqual(
+            [(2.0, 8.0), (10.0, 10.0), (12.0, 18.0)],
+            [(round(point["x"], 3), round(point["y"], 3)) for point in points],
+        )
 
     def test_disconnected_tiles_report_named_no_path(self):
         write_tile(

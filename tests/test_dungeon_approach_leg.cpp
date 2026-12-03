@@ -31,7 +31,15 @@
 
 #include "overseer_decisions.h"
 
+#include <cctype>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <regex>
+#include <sstream>
+#include <string>
+#include <vector>
 
 using OverseerDecisions::ApproachGap;
 using OverseerDecisions::ApproachLeg;
@@ -39,6 +47,18 @@ using OverseerDecisions::ApproachLegStep;
 using OverseerDecisions::ApproachLimits;
 using OverseerDecisions::ApproachRoute;
 using OverseerDecisions::ApproachRouteState;
+using OverseerDecisions::AreaTriggerShape;
+using OverseerDecisions::ArrivalReachesTrigger;
+using OverseerDecisions::DoorArrivalYards;
+using OverseerDecisions::DungeonStagingPoint;
+using OverseerDecisions::DungeonStagingStandoffYards;
+using OverseerDecisions::PlanStagingCorridor;
+using OverseerDecisions::RoutePoint;
+using OverseerDecisions::StagingCorridorLimits;
+using OverseerDecisions::StagingCorridorPlan;
+using OverseerDecisions::StagingCorridorVerdict;
+using OverseerDecisions::StagingCorridorVerdictName;
+using OverseerDecisions::StagingPoint;
 
 namespace
 {
@@ -355,6 +375,213 @@ void APocketBesideTheRampReadsAsPastTheCorridor()
     CheckBool("passed", onTheRamp.waypointPassed, true);
 }
 
+// ------------------------------------------------ the Blackrock Mountain walk
+//
+// THE WALK FROM THE MOUNTAIN GRAVEYARD TO THE BLACKROCK DEPTHS DOOR (#1474). A
+// member released at the graveyard stalled about 350 yards short of the door
+// on its walk back (#1472). The walk back aims at areatrigger 1466's own x and
+// y, and the `blackrock-depths` row now carries the corridor the survey tool
+// measured from the graveyard to that point.
+//
+// THE FIXTURE IS THE PORTAL TABLE ITSELF, read out of src/mod_overseer.cpp as
+// test_ragefire_corridor does, so the row cannot drift from these checks. Run
+// from the repo root, as scripts/check-locally.sh does.
+
+// areatrigger 1466, Blackrock Depths Entrance, a sphere on map 0.
+AreaTriggerShape BrdDoor()
+{
+    AreaTriggerShape shape;
+    shape.x = -7176.63f;
+    shape.y = -937.667f;
+    shape.z = 170.206f;
+    shape.radius = 13.f;
+    return shape;
+}
+// areatrigger_teleport 1466 lands on map 230 here.
+constexpr float BRD_LAND_X = 456.929f;
+constexpr float BRD_LAND_Y = 34.0923f;
+constexpr float BRD_LAND_Z = -68.0896f;
+// The Blackrock Mountain graveyard, where the member of #1472 was released.
+constexpr float GRAVE_X = -7296.9f;
+constexpr float GRAVE_Y = -1091.6f;
+
+std::string SourceText()
+{
+    std::ifstream source("src/mod_overseer.cpp");
+    std::stringstream text;
+    text << source.rdbuf();
+    return text.str();
+}
+
+// A `constexpr float NAME = ...;` of src/mod_overseer.cpp, followed through
+// one name if it is defined as another constant. Negative if absent.
+float ReadSourceConstant(std::string const& all, std::string const& name, int depth = 0)
+{
+    std::smatch match;
+    std::regex const byName("constexpr float " + name + R"( = ([A-Za-z0-9_.]+?)f?;)");
+    if (!std::regex_search(all, match, byName))
+        return -1.f;
+    std::string const value = match[1].str();
+    if (std::isdigit(static_cast<unsigned char>(value[0])))
+        return std::strtof(value.c_str(), nullptr);
+    return depth < 2 ? ReadSourceConstant(all, value, depth + 1) : -1.f;
+}
+
+// The row from `{"blackrock-depths",` to the brace that closes it, comments
+// stripped: three floats for the approach start, three per corridor point,
+// three for the home.
+std::vector<RoutePoint> ReadBrdCorridor(std::string const& all, bool& found)
+{
+    std::vector<RoutePoint> corridor;
+    std::size_t const start = all.find("{\"blackrock-depths\", 0, 1466, 230, 1472,");
+    found = start != std::string::npos;
+    if (!found)
+        return corridor;
+
+    std::string body;
+    int depth = 0;
+    for (std::size_t i = start; i < all.size(); ++i)
+    {
+        if (all.compare(i, 2, "//") == 0)
+        {
+            i = all.find('\n', i);
+            if (i == std::string::npos)
+                break;
+            continue;
+        }
+        char const c = all[i];
+        body.push_back(c);
+        if (c == '{')
+            ++depth;
+        else if (c == '}' && --depth == 0)
+            break;
+    }
+
+    std::regex const number(R"((-?\d+\.\d*)f)");
+    std::vector<float> values;
+    for (auto it = std::sregex_iterator(body.begin(), body.end(), number);
+         it != std::sregex_iterator(); ++it)
+        values.push_back(std::strtof((*it)[1].str().c_str(), nullptr));
+    if (values.size() < 6 || values.size() % 3 != 0)
+        return corridor;
+    for (std::size_t i = 3; i + 3 < values.size(); i += 3)
+        corridor.push_back({values[i], values[i + 1], values[i + 2]});
+    return corridor;
+}
+
+StagingCorridorLimits AdapterCorridorLimits(std::string const& all)
+{
+    StagingCorridorLimits limits;
+    limits.joinYards = ReadSourceConstant(all, "DUNGEON_CORRIDOR_JOIN_YARDS");
+    limits.maxLegYards = ReadSourceConstant(all, "TRAVEL_ROUTE_LOOKAHEAD_YARDS");
+    limits.distantJoinAtEntry = true;
+    return limits;
+}
+
+void CheckTrue(char const* what, bool ok)
+{
+    if (ok)
+        return;
+    std::printf("FAIL %s\n", what);
+    ++failures;
+}
+
+// The walk back from the graveyard, decided on the corridor it is handed.
+StagingCorridorPlan GraveyardWalk(std::vector<RoutePoint> const& corridor,
+                                  StagingCorridorLimits const& limits)
+{
+    AreaTriggerShape const door = BrdDoor();
+    return PlanStagingCorridor(corridor, door.x, door.y, GRAVE_X, GRAVE_Y, limits);
+}
+
+// A MEMBER RELEASED AT THE GRAVEYARD WALKS THE MEASURED CORRIDOR TO THE DOOR.
+// It joins at the graveyard, walks every point, and the last one is inside the
+// arrival tolerance the walk back is given (DoorArrivalYards on the module's
+// TRAVEL_ARRIVED_POSITION_YARDS), which itself reaches the trigger.
+void TheGraveyardWalkReachesTheBrdDoor()
+{
+    std::string const all = SourceText();
+    bool found = false;
+    std::vector<RoutePoint> const corridor = ReadBrdCorridor(all, found);
+    CheckTrue("the blackrock-depths row is in the portal table", found);
+    CheckTrue("and it carries a measured corridor", corridor.size() >= 2);
+    if (corridor.size() < 2)
+        return;
+
+    StagingCorridorLimits const limits = AdapterCorridorLimits(all);
+    CheckTrue("the adapter's join radius is read", limits.joinYards > 0.f);
+    CheckTrue("the adapter's lookahead is read", limits.maxLegYards > 0.f);
+
+    StagingCorridorPlan const plan = GraveyardWalk(corridor, limits);
+    if (plan.verdict != StagingCorridorVerdict::Joined)
+    {
+        std::printf("FAIL the graveyard walk joins the corridor: got %s\n",
+                    StagingCorridorVerdictName(plan.verdict));
+        ++failures;
+    }
+    CheckTrue("it joins at the graveyard, the corridor's first point", plan.joinIndex == 0);
+    CheckTrue("it walks toward the door, not back up", !plan.reversed);
+    CheckTrue("every point is walked", plan.route.size() == corridor.size());
+    if (plan.route.empty())
+        return;
+
+    AreaTriggerShape const door = BrdDoor();
+    float const arrive = DoorArrivalYards(
+        ReadSourceConstant(all, "TRAVEL_ARRIVED_POSITION_YARDS"), door);
+    CheckTrue("the walk's arrival tolerance reaches the trigger",
+              ArrivalReachesTrigger(arrive, door));
+    RoutePoint const& end = plan.route.back();
+    float const short_of_door = std::hypot(end.x - door.x, end.y - door.y);
+    if (!(short_of_door <= arrive))
+    {
+        std::printf("FAIL the walk ends %.2f yards from the door, outside %.2f\n",
+                    short_of_door, arrive);
+        ++failures;
+    }
+    for (std::size_t i = 0; i + 1 < plan.route.size(); ++i)
+    {
+        float const leg = std::hypot(plan.route[i + 1].x - plan.route[i].x,
+                                     plan.route[i + 1].y - plan.route[i].y);
+        if (!(leg > 0.f))
+        {
+            std::printf("FAIL corridor point %zu repeats the point before it\n", i + 1);
+            ++failures;
+        }
+    }
+}
+
+// AND WITHOUT IT THE WALK HAS NOTHING TO WALK. The same decision on the row as
+// it was before #1474 is no corridor, which is the walk straight at the door
+// that stalled 350 yards short; the hearthstone fallback is all that is left.
+void WithoutTheCorridorTheGraveyardWalkHasNoRoute()
+{
+    std::string const all = SourceText();
+    StagingCorridorPlan const plan = GraveyardWalk({}, AdapterCorridorLimits(all));
+    CheckTrue("no corridor is no corridor",
+              plan.verdict == StagingCorridorVerdict::NoCorridor);
+    CheckTrue("and no route", plan.route.empty());
+}
+
+// THE STAGING WALK IS NOT HANDED THIS CORRIDOR. The derived staging point
+// stands past the trigger, further from every corridor point than a corridor
+// claims an aim, so the party's approach is decided as it was before.
+void TheBrdStagingWalkIsNotChanged()
+{
+    std::string const all = SourceText();
+    bool found = false;
+    std::vector<RoutePoint> const corridor = ReadBrdCorridor(all, found);
+    if (corridor.empty())
+        return;
+    AreaTriggerShape const door = BrdDoor();
+    StagingPoint const stage = DungeonStagingPoint(
+        door.x, door.y, BRD_LAND_X, BRD_LAND_Y, BRD_LAND_Z,
+        DungeonStagingStandoffYards(door, 20.f, 10.f));
+    StagingCorridorPlan const plan = PlanStagingCorridor(
+        corridor, stage.x, stage.y, GRAVE_X, GRAVE_Y, AdapterCorridorLimits(all));
+    CheckTrue("the staging aim is not this corridor's",
+              plan.verdict == StagingCorridorVerdict::NotThisAim);
+}
+
 }  // namespace
 
 int main()
@@ -371,6 +598,9 @@ int main()
     AResurrectedFollowerIsWalkedToTheCorridorAndNotAtTheDoor();
     AFollowerAtTheDoorIsNotSentBackUpTheCorridor();
     APocketBesideTheRampReadsAsPastTheCorridor();
+    TheGraveyardWalkReachesTheBrdDoor();
+    WithoutTheCorridorTheGraveyardWalkHasNoRoute();
+    TheBrdStagingWalkIsNotChanged();
     if (!failures)
         std::printf("the way in is a corridor, not a bearing: the approach leg holds\n");
     return failures ? 1 : 0;
