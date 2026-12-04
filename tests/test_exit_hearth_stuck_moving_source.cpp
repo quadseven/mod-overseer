@@ -35,6 +35,8 @@ int main()
 
     if (text.find("std::map<std::string, std::time_t> stopFirstSince;") == std::string::npos)
         return Fail("the episode must clock how long each member has been read as moving");
+    if (text.find("= episode.stopFirstSince[name]") != std::string::npos)
+        return Fail("reading the clock with operator[] inserts a zero, which reads as stuck");
     if (stop.find("OverseerDecisions::ExitHearthStopIsStuck(") == std::string::npos)
         return Fail("the StopFirst case must ask whether the hold is stuck");
     if (stop.find("movespline->Finalized()") == std::string::npos ||

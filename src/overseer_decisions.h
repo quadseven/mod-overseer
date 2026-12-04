@@ -25720,6 +25720,59 @@ bool ExitHearthHoldsAdoption(std::vector<ExitHearthStep> const& steps,
                              uint32_t episodeSeconds,
                              uint32_t ceilingSeconds = EXIT_HEARTH_EPISODE_SECONDS);
 
+// -- the Exiting phase's exit hearth pass as a module (#1313) -----------------
+//
+// The adapter measures one poll as plain data and applies what comes back. The
+// module owns which step each member takes, including the two-pass landing
+// preflight against the leader, and whether the episode holds adoption.
+
+// One member as read this poll. `facts` carries what is the member's own; the
+// module fills in the door map, the family's hearth state and the landing check.
+struct ExitMemberReading
+{
+    std::string name;
+    ExitHearthFacts facts;
+    // The step word last said for this member, empty when none has been.
+    std::string lastStep;
+    // Where this member's stone lands.
+    ExitHearthLanding bind;
+};
+
+struct ExitReading
+{
+    std::vector<ExitMemberReading> members;
+    std::string leaderName;
+    // Where the leader's stone lands and where the leader stands. Both are
+    // unknown for a leader who is not in the world.
+    ExitHearthLanding leaderBind;
+    ExitHearthLanding leaderStanding;
+    bool doorMapKnown{false};
+    uint32_t doorMapId{0};
+    bool familyHearthedOut{false};
+    float maxWalkYards{0.f};
+    uint32_t episodeSeconds{0};
+};
+
+struct ExitMemberEffect
+{
+    ExitHearthStep step{ExitHearthStep::NotInside};
+    // The facts the step was judged on.
+    ExitHearthFacts facts;
+    // True when the step differs from the one last said.
+    bool changed{false};
+    // Why no hearth is possible, set for an Impossible step.
+    std::string impossibleReason;
+};
+
+struct ExitEffects
+{
+    // One per member, in the order read.
+    std::vector<ExitMemberEffect> members;
+    bool holdsAdoption{false};
+};
+
+ExitEffects ExitStep(ExitReading const& reading);
+
 // -- an evacuation the ground cannot finish hearths out (2026-10-08) ---------
 //
 // MEASURED ON THE DEV REALM, 2026-10-08. A family stood at (-118, 2133, 145)

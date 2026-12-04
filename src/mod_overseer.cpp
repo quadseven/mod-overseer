@@ -43350,6 +43350,22 @@ private:
         return false;
     }
 
+    static OverseerDecisions::ExitHearthLanding ExitBindLanding(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld())
+            return {};
+        return {true, static_cast<uint32_t>(bot->m_homebindMapId), 0,
+                bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
+    }
+
+    static OverseerDecisions::ExitHearthLanding ExitStandingLanding(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld())
+            return {};
+        return {true, bot->GetMapId(), bot->GetInstanceId(), bot->GetPositionX(),
+                bot->GetPositionY(), bot->GetPositionZ()};
+    }
+
     // PREFLIGHT THE FAMILY BEFORE A HEARTH: every proposed landing is checked
     // against where the leader will be after this pass. The catch-up walk cannot
     // reunite a member beyond its foot limit, so that stone is withheld. Returns
@@ -43360,99 +43376,69 @@ private:
     {
         using OverseerDecisions::ExitHearthStep;
 
-        bool const familyHearthedOut = EpisodeHearthedSomebodyOut(episode, members);
-        struct ExitHearthMember
+        // BUILD THE PER-POLL READING from the world. ExitStep judges it; this
+        // adapter only measures and applies.
+        OverseerDecisions::ExitReading reading;
+        reading.leaderName = leaderName;
+        reading.doorMapKnown = episode.doorMapKnown;
+        reading.doorMapId = episode.doorMapId;
+        reading.familyHearthedOut = EpisodeHearthedSomebodyOut(episode, members);
+        reading.maxWalkYards = CATCH_UP_FOOT_LIMIT_YARDS;
+        reading.episodeSeconds = static_cast<uint32>(std::time(nullptr) - episode.since);
+        if (Player* const leaderBot = ObjectAccessor::FindPlayerByName(leaderName))
         {
-            std::string name;
-            Player* bot{nullptr};
-            OverseerDecisions::ExitHearthFacts facts;
-            ExitHearthStep step{ExitHearthStep::NotInside};
-        };
-        std::vector<ExitHearthMember> pass;
-        pass.reserve(members.size());
+            reading.leaderBind = ExitBindLanding(leaderBot);
+            reading.leaderStanding = ExitStandingLanding(leaderBot);
+        }
+
+        std::vector<Player*> bots;
+        bots.reserve(members.size());
         for (std::string const& name : members)
         {
-            Player* bot = ObjectAccessor::FindPlayerByName(name);
-            OverseerDecisions::ExitHearthFacts facts;
-            facts.inWorld = bot && bot->IsInWorld();
-            facts.onInsideMap = facts.inWorld && bot->GetMapId() == episode.mapId;
-            if (facts.onInsideMap)
+            Player* const bot = ObjectAccessor::FindPlayerByName(name);
+            OverseerDecisions::ExitMemberReading member;
+            member.name = name;
+            member.facts.inWorld = bot && bot->IsInWorld();
+            member.facts.onInsideMap = member.facts.inWorld && bot->GetMapId() == episode.mapId;
+            if (member.facts.onInsideMap)
             {
                 uint32 const spellId = HearthstoneSpellOf(bot);
-                facts.alive = bot->IsAlive();
-                facts.carriesStone = spellId != 0;
-                facts.onCooldown = spellId && bot->HasSpellCooldown(spellId);
-                facts.inCombat = bot->IsInCombat();
-                facts.moving = bot->isMoving();
-                facts.pending = HearthPendingFor(name);
-                facts.attempts = episode.attempts[name];
-                facts.doorMapKnown = episode.doorMapKnown;
-                facts.doorMapId = episode.doorMapId;
-                facts.bindMapId = static_cast<uint32_t>(bot->m_homebindMapId);
-                facts.failedWalkSeconds = episode.walkFailingSince
+                member.facts.alive = bot->IsAlive();
+                member.facts.carriesStone = spellId != 0;
+                member.facts.onCooldown = spellId && bot->HasSpellCooldown(spellId);
+                member.facts.inCombat = bot->IsInCombat();
+                member.facts.moving = bot->isMoving();
+                member.facts.pending = HearthPendingFor(name);
+                member.facts.attempts = episode.attempts[name];
+                member.facts.bindMapId = static_cast<uint32_t>(bot->m_homebindMapId);
+                member.facts.failedWalkSeconds = episode.walkFailingSince
                     ? std::time(nullptr) - episode.walkFailingSince
                     : 0;
-                facts.familyHearthedOut = familyHearthedOut;
-                facts.standinGuest = IsStandinGuest(name);
+                member.facts.standinGuest = IsStandinGuest(name);
+                member.bind = ExitBindLanding(bot);
+                auto const said = episode.lastStep.find(name);
+                if (said != episode.lastStep.end())
+                    member.lastStep = said->second;
             }
-
-            pass.push_back({name, bot, facts,
-                            OverseerDecisions::ExitFailureHearthStep(facts)});
+            bots.push_back(bot);
+            reading.members.push_back(std::move(member));
         }
 
-        OverseerDecisions::ExitHearthLanding leaderLanding;
-        ExitHearthMember const* leaderMember = nullptr;
-        for (ExitHearthMember const& member : pass)
-            if (member.name == leaderName)
-            {
-                leaderMember = &member;
-                break;
-            }
-        Player* leaderBot = leaderMember ? leaderMember->bot
-                                        : ObjectAccessor::FindPlayerByName(leaderName);
-        if (leaderBot && leaderBot->IsInWorld())
-        {
-            if (leaderMember && leaderMember->step == ExitHearthStep::Cast)
-            {
-                leaderLanding = {true, static_cast<uint32_t>(leaderBot->m_homebindMapId), 0,
-                                 leaderBot->m_homebindX, leaderBot->m_homebindY,
-                                 leaderBot->m_homebindZ};
-            }
-            else
-            {
-                leaderLanding = {true, leaderBot->GetMapId(), leaderBot->GetInstanceId(),
-                                 leaderBot->GetPositionX(), leaderBot->GetPositionY(),
-                                 leaderBot->GetPositionZ()};
-            }
-        }
+        OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
 
-        std::vector<ExitHearthStep> steps;
-        steps.reserve(pass.size());
-        for (ExitHearthMember& member : pass)
+        for (std::size_t index = 0; index < effects.members.size(); ++index)
         {
-            std::string const& name = member.name;
-            Player* bot = member.bot;
-            OverseerDecisions::ExitHearthFacts& facts = member.facts;
-            if (member.step == ExitHearthStep::Cast)
-            {
-                OverseerDecisions::ExitHearthLanding const memberLanding{
-                    true, static_cast<uint32_t>(bot->m_homebindMapId), 0,
-                    bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
-                facts.landingWithinLeaderWalkRange =
-                    OverseerDecisions::ExitHearthLandingWithinWalkRange(
-                        memberLanding, leaderLanding, CATCH_UP_FOOT_LIMIT_YARDS);
-                member.step = OverseerDecisions::ExitFailureHearthStep(facts);
-            }
-
-            ExitHearthStep const step = member.step;
-            steps.push_back(step);
+            std::string const& name = reading.members[index].name;
+            Player* const bot = bots[index];
+            OverseerDecisions::ExitMemberEffect const& effect = effects.members[index];
+            OverseerDecisions::ExitHearthFacts const& facts = effect.facts;
+            ExitHearthStep const step = effect.step;
             if (step == ExitHearthStep::NotInside)
                 continue;
 
             // Said and written once per member per step, not every poll.
-            std::string const word = OverseerDecisions::ExitHearthStepWord(step);
-            bool const changed = episode.lastStep[name] != word;
-            episode.lastStep[name] = word;
+            bool const changed = effect.changed;
+            episode.lastStep[name] = OverseerDecisions::ExitHearthStepWord(step);
             if (step != ExitHearthStep::StopFirst)
                 episode.stopFirstSince.erase(name);
 
@@ -43555,8 +43541,7 @@ private:
                 case ExitHearthStep::Impossible:
                     if (changed)
                     {
-                        std::string const why =
-                            OverseerDecisions::ExitHearthImpossibleReason(facts);
+                        std::string const& why = effect.impossibleReason;
                         LOG_WARN("module.overseer",
                                  "overseer: EXIT HEARTH - '{}' is still on map {} and cannot "
                                  "hearth out: {}",
@@ -43570,8 +43555,7 @@ private:
                     break;
             }
         }
-        return OverseerDecisions::ExitHearthHoldsAdoption(
-            steps, static_cast<uint32>(std::time(nullptr) - episode.since));
+        return effects.holdsAdoption;
     }
 
     // ---- a Stratholme run's way out of the exit yard (#645) -------------------

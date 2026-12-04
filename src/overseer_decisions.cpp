@@ -23039,6 +23039,55 @@ bool ExitHearthHoldsAdoption(std::vector<ExitHearthStep> const& steps, uint32_t 
     return episodeSeconds < ceilingSeconds && ExitFailureHearthInPlay(steps);
 }
 
+ExitEffects ExitStep(ExitReading const& reading)
+{
+    ExitEffects effects;
+    effects.members.reserve(reading.members.size());
+    for (ExitMemberReading const& member : reading.members)
+    {
+        ExitMemberEffect effect;
+        effect.facts = member.facts;
+        effect.facts.doorMapKnown = reading.doorMapKnown;
+        effect.facts.doorMapId = reading.doorMapId;
+        effect.facts.familyHearthedOut = reading.familyHearthedOut;
+        effect.facts.landingWithinLeaderWalkRange = true;
+        effect.step = ExitFailureHearthStep(effect.facts);
+        effects.members.push_back(effect);
+    }
+
+    // The leader ends this pass on its bind if it is about to cast, and where
+    // it stands otherwise.
+    ExitHearthLanding leaderLanding = reading.leaderStanding;
+    for (std::size_t i = 0; i < reading.members.size(); ++i)
+        if (reading.members[i].name == reading.leaderName)
+        {
+            if (effects.members[i].step == ExitHearthStep::Cast)
+                leaderLanding = reading.leaderBind;
+            break;
+        }
+
+    std::vector<ExitHearthStep> steps;
+    steps.reserve(reading.members.size());
+    for (std::size_t i = 0; i < reading.members.size(); ++i)
+    {
+        ExitMemberReading const& member = reading.members[i];
+        ExitMemberEffect& effect = effects.members[i];
+        if (effect.step == ExitHearthStep::Cast)
+        {
+            effect.facts.landingWithinLeaderWalkRange =
+                ExitHearthLandingWithinWalkRange(member.bind, leaderLanding, reading.maxWalkYards);
+            effect.step = ExitFailureHearthStep(effect.facts);
+        }
+        effect.changed = effect.step != ExitHearthStep::NotInside &&
+                         member.lastStep != ExitHearthStepWord(effect.step);
+        if (effect.step == ExitHearthStep::Impossible)
+            effect.impossibleReason = ExitHearthImpossibleReason(effect.facts);
+        steps.push_back(effect.step);
+    }
+    effects.holdsAdoption = ExitHearthHoldsAdoption(steps, reading.episodeSeconds);
+    return effects;
+}
+
 HearthRegroupPlan PlanHearthRegroup(std::vector<HearthRegroupMember> const& family,
                                     uint32_t doorMapId, float innYards)
 {
