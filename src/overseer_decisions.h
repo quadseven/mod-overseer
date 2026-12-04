@@ -8048,6 +8048,19 @@ constexpr long LOOT_COUNCIL_MASTER_WAIT_SECONDS = 30;
 // Past this a roll the adapter has not decided is left to the upstream vote,
 // so no roll can ever time out into a pass for everybody.
 constexpr long LOOT_COUNCIL_ROLL_LAST_SECONDS = 45;
+// How long a decided master-loot drop keeps looking for its corpse before it
+// is written off (mod-overseer issue 1806). The corpse is reached through a
+// raid member on its map, and that member can be between maps, out of the
+// world or briefly out of the group for a few seconds while the corpse and
+// its loot are still there. Five minutes matches how long the adapter watches
+// a raid corpse at all.
+constexpr long LOOT_COUNCIL_CORPSE_REACH_SECONDS = 300;
+
+// Is a decided master-loot drop whose corpse nobody in the raid can reach
+// right now lost for good, `secondsSinceOpened` after its row opened? Until
+// then the drop waits, so a corpse that is only out of reach for a moment is
+// still handed over.
+bool LootCouncilCorpseLost(long secondsSinceOpened);
 
 // Weapons and armour are what the council judges; everything else (a recipe,
 // a bag, cloth) keeps the upstream roll rule.

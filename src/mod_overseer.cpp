@@ -23396,6 +23396,7 @@ private:
         std::string reason;
         std::string decidedBy;
         bool masterAwaySaid{false};
+        bool corpseAwaySaid{false};
     };
     std::map<std::string, CouncilDrop> _councilDrops;
 
@@ -23735,10 +23736,38 @@ private:
         }
     }
 
+    // A decided drop's corpse, reached through any raid member on its map:
+    // the anchor first, then the recipient and the rest of the ranking. The
+    // anchor alone is not enough (mod-overseer issue 1806): a member between
+    // maps, out of the world or briefly out of the group cannot see a corpse
+    // whose loot is still there.
+    Creature* ReachCouncilCorpse(CouncilDrop const& drop, Group*& group)
+    {
+        group = nullptr;
+        std::vector<Player*> reachers;
+        reachers.push_back(ObjectAccessor::FindPlayer(drop.anchor));
+        if (!drop.recipient.empty())
+            reachers.push_back(ObjectAccessor::FindPlayerByName(drop.recipient));
+        for (std::string const& name : drop.ranked)
+            reachers.push_back(ObjectAccessor::FindPlayerByName(name));
+        for (Player* reacher : reachers)
+        {
+            if (!reacher || !reacher->IsInWorld() || !reacher->GetGroup())
+                continue;
+            if (Creature* creature = ObjectAccessor::GetCreature(*reacher, drop.creature))
+            {
+                group = reacher->GetGroup();
+                return creature;
+            }
+        }
+        return nullptr;
+    }
+
     // The master looter hands each decided drop over: the recipient, then the
     // rest of the ranking, then the master looter himself. A drop whose master
-    // looter is not at the corpse yet waits for him.
-    void GiveCouncilDrops()
+    // looter is not at the corpse yet waits for him, and a drop whose corpse
+    // nobody can reach right now waits for it until the corpse is surely gone.
+    void GiveCouncilDrops(time_t now)
     {
         for (auto it = _councilDrops.begin(); it != _councilDrops.end();)
         {
@@ -23748,11 +23777,21 @@ private:
                 ++it;
                 continue;
             }
-            Player* anchor = ObjectAccessor::FindPlayer(drop.anchor);
-            Creature* creature =
-                anchor && anchor->IsInWorld() ? ObjectAccessor::GetCreature(*anchor, drop.creature)
-                                              : nullptr;
-            Group* group = anchor ? anchor->GetGroup() : nullptr;
+            Group* group = nullptr;
+            Creature* creature = ReachCouncilCorpse(drop, group);
+            if ((!creature || !group) &&
+                !OverseerDecisions::LootCouncilCorpseLost(static_cast<long>(now - drop.openedAt)))
+            {
+                if (!drop.corpseAwaySaid)
+                {
+                    drop.corpseAwaySaid = true;
+                    LOG_INFO("module.overseer",
+                             "overseer: loot council - {} waits for a raid member to reach "
+                             "its corpse", it->first);
+                }
+                ++it;
+                continue;
+            }
             if (!creature || !group)
             {
                 CharacterDatabase.Execute(
@@ -23912,7 +23951,7 @@ private:
 
         ReadCouncilDecisions();
         LapseCouncil(now);
-        GiveCouncilDrops();
+        GiveCouncilDrops(now);
 
         for (CouncilRollWon const& roll : won)
         {
