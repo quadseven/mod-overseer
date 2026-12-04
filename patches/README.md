@@ -218,14 +218,27 @@ the lighter piece scores more than 1.25 times it; cloaks, shields, jewelry,
 weapons and same-subclass pieces are scored as before. Proven by
 `tests/replay_armor_class.py`.
 
+**`mod-playerbots/0023-a-full-quest-log-is-trimmed-not-wiped.patch` and
+`mod-playerbots/0023-an-off-zone-quest-is-trimmed-with-the-rest-of-the-log.patch`
+fix upstream behaviour** - dropping them costs the trim, and 0024 then no longer
+applies. Once a bot's log has fewer than two free slots,
+`NewRpgBaseAction::OrganizeQuestLog` dropped every quest of another zone and
+then wiped the whole log, finished quests included, so the log refilled at the
+next giver and was wiped again. The two patches keep finished quests and drop
+only enough of the least-progressed quests to leave three slots free. They are
+the image's own patches 0033 and 0034, ported so this module tests the tree that
+ships.
+
 **`mod-playerbots/0024-the-legacy-quests-keep-their-log-slot.patch` fixes
 upstream behaviour** - dropping it costs the fix and nothing else.
-`NewRpgBaseAction::OrganizeQuestLog` removes every dungeon-type quest and every
-quest of another zone once a bot's log has fewer than two free slots, and
-clears the log if that is not enough. Dark Iron Legacy (3801, 3802) is both, so
-a family member that took 3802 at Franclorn Forgewright lost it before the
-Fineous Darkvire kill and never earned the Shadowforge Key (#1444). The three
-passes now skip those two quests; every other quest is tidied as before.
+`NewRpgBaseAction::OrganizeQuestLog` removes every dungeon-type quest once a
+bot's log has fewer than two free slots, and then trims the log. Dark Iron
+Legacy (3801, 3802) is a dungeon-type quest of another zone, so a family member
+that took 3802 at Franclorn Forgewright lost it before the Fineous Darkvire kill
+and never earned the Shadowforge Key (#1444). Both removal passes (the
+unworthy pass and the trim, after the two 0023 patches) now skip those two
+quests; every other quest is tidied as before. It changes the same lines as the image's
+patch 0047. Proven by `tests/replay_legacy_quest_log.py`.
 
 **`mod-playerbots/0025-the-guild-advertisements-are-pruned-from-bot-speech.patch`
 fixes upstream data** - dropping it costs the prune and nothing else. It adds

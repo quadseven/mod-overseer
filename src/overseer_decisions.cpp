@@ -1689,6 +1689,34 @@ unsigned WadeRepeats(bool hadEarlier, long long secondsSinceEarlier, long long w
     return earlierRepeats < cap ? earlierRepeats + 1 : cap;
 }
 
+bool WaterIsSwimDeep(float depthYards)
+{
+    return depthYards > HELD_WATER_SWIM_DEPTH_YARDS;
+}
+
+bool HeldMemberWadesOutOfWater(HeldInWaterFacts const& facts)
+{
+    return facts.farHold && facts.alive && !facts.inFlightOrOnTransport &&
+           !facts.walkingOnPurpose && facts.feetInSwimDeepWater;
+}
+
+float TriggerReachYards(float radius, float length, float width, float height)
+{
+    if (radius > 0.f)
+        return radius;
+    float const half = 0.5f * std::sqrt(length * length + width * width + height * height);
+    return half > 0.f ? half : 0.f;
+}
+
+bool ExplorationKnockDue(ExplorationKnockFacts const& facts)
+{
+    if (!facts.alive || !facts.incomplete || facts.explored || !facts.sameMap || facts.teleport)
+        return false;
+    if (facts.reachYards <= 0.f)
+        return false;
+    return facts.yardsFromTrigger <= facts.reachYards + EXPLORATION_KNOCK_SLACK_YARDS;
+}
+
 bool StrideLiquidRefused(bool feetInLethalLiquid, bool strideLethal)
 {
     // A character already in the pool must be able to wade out: every bearing's
@@ -4261,6 +4289,12 @@ uint32_t EventGatedEncounterMask(uint32_t mapId)
         case 209:  // Gahz'rilla: only when the Mallet of Zul'Farrak is used
                    // at the gong.
             return 1u << 1;
+        case 229:  // Urok Doomhowl (Lower Blackrock Spire): only when his
+                   // tribute pile is used with the quest's challenge item.
+                   // He has no static spawn and nothing in the clear drives
+                   // the summon, so two Lower Spire runs (#1792)
+                   // ended at mask 491 of 511 without his bit 4.
+            return 1u << 4;
         default:
             return 0;
     }
@@ -7002,7 +7036,7 @@ LootSteerGate LootSteerGateFor(LootSteerFacts const& facts)
         return LootSteerGate::NoGroup;
     if (facts.raid)
         return LootSteerGate::Raid;
-    if (facts.battleground || facts.battlefield || facts.finder)
+    if (facts.battleground || facts.battlefield || (facts.finder && !facts.allMembersOnRoster))
         return LootSteerGate::CoreGroup;
     if (!facts.onRoster)
         return LootSteerGate::NotOnRoster;
@@ -18295,12 +18329,23 @@ char const* RaidRunPhaseName(RaidRunPhase phase)
         case RaidRunPhase::Idle:     return "IDLE";
         case RaidRunPhase::Form:     return "FORM";
         case RaidRunPhase::Assemble: return "ASSEMBLE";
+        case RaidRunPhase::Restage:  return "RESTAGE";
         case RaidRunPhase::Enter:    return "ENTER";
         case RaidRunPhase::Hold:     return "HOLD";
         case RaidRunPhase::Clear:    return "CLEAR";
         case RaidRunPhase::Recover:  return "RECOVER";
     }
     return "IDLE";
+}
+
+bool RaidRunOwnsTheParty(RaidRunPhase phase)
+{
+    return phase != RaidRunPhase::Idle && phase != RaidRunPhase::Form;
+}
+
+bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner)
+{
+    return !claimHeld || claimOwner == TravelOwner::TownTrip;
 }
 
 bool RaidReleaseDisbandsAnyway(std::time_t endingSince, std::time_t now)
@@ -18893,6 +18938,18 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
             bool const onlyFarHeldMissing =
                 !allPresent && facts.heldTooFar == facts.inWorld - facts.assembled &&
                 facts.addable == 0 && !facts.stoneSummonPending;
+            if (!facts.headAssembled && waitOver)
+            {
+                step.phase = RaidRunPhase::Restage;
+                step.releaseHeadAim = true;
+                step.why = facts.headApproachFailures + 1 >=
+                                   RAID_HEAD_APPROACH_MAX_FAILURES
+                    ? "the head did not reach staging before the approach wait; "
+                      "automatic door-walk retries are exhausted and the raid order stands"
+                    : "the head did not reach staging before the approach wait; "
+                      "the raid holds before trying the door walk again";
+                return step;
+            }
             if (facts.headAssembled && quorum && (allPresent || onlyFarHeldMissing || waitOver))
             {
                 step.phase = RaidRunPhase::Enter;
@@ -18943,6 +19000,44 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                            ? "waiting for the raid at the door; stragglers are summoned "
                              "at the meeting stone"
                            : "waiting for the raid at the door";
+            return step;
+        }
+
+        case RaidRunPhase::Restage:
+        {
+            if (facts.headApproachFailures >= RAID_HEAD_APPROACH_MAX_FAILURES &&
+                !facts.headAssembled)
+            {
+                step.phase = RaidRunPhase::Restage;
+                step.why = "the head missed staging on repeated walks; automatic retries "
+                           "are held while the raid order and lineup stand";
+                return step;
+            }
+            if (!facts.raidFormed)
+            {
+                step.phase = RaidRunPhase::Form;
+                step.form = true;
+                step.why = "the raid lost its group while the head's door walk rested";
+                return step;
+            }
+            if (facts.headAssembled)
+            {
+                step.phase = RaidRunPhase::Assemble;
+                step.aimSeats = true;
+                step.why = "the head reached staging while the raid rested; assembling again";
+                return step;
+            }
+            if (facts.heldSeconds >= RAID_HEAD_RESTAGE_WAIT_SECONDS)
+            {
+                step.phase = RaidRunPhase::Assemble;
+                step.aimStaging = true;
+                step.aimSeats = true;
+                step.form = facts.addable > 0;
+                step.why = "the head's door walk rested; trying staging again with the same raid";
+                return step;
+            }
+            step.phase = RaidRunPhase::Restage;
+            step.why = "the head missed staging; the raid rests before another door walk";
             return step;
         }
 
@@ -29420,19 +29515,26 @@ std::size_t RecoveriesPerHour(std::vector<time_t> const& remedyTimes,
 
 bool IsLockpickTargetEntry(std::uint32_t entry)
 {
-    // The live lockbox entries DriveLockpick trains on, for the 1-100
-    // open-world bracket. These are gameobject_template entries from the
-    // pinned world database and must be verified against it before this drive
-    // can find anything. An entry that does not match the live database fails
-    // safe: FindNearestLockpickTarget finds nothing, the errand stands, and the
-    // bot walks nowhere. Do not ship a guess here.
-    // Buccaneer's Strongbox (the Barrens shore, 123330-123333) and Practice
-    // Lockbox (Redridge, 178244-178246): chest-type gameobjects whose lock is
-    // lock 5, the one the bracket-1 lockpicker practices on. The entries this
-    // table held before (1660 and 1733) read back from the world database as a
-    // generic "Silverpine" object and a "Silver Vein" mining node, so the drive
-    // never had a lockbox to find (mod-overseer#1440).
-    return (entry >= 123330u && entry <= 123333u) || (entry >= 178244u && entry <= 178246u);
+    // Entries verified as spawned practice chests in gameobject_template and
+    // gameobject: the first two ranges teach 1-100; the later entries are the
+    // battered, waterlogged, dented, mossy and Scarlet footlockers used after
+    // 100. Lock.dbc, read by the adapter, decides their actual requirements.
+    return (entry >= 123330u && entry <= 123333u)
+        || (entry >= 178244u && entry <= 178246u)
+        || (entry >= 179486u && entry <= 179494u)
+        || (entry >= 179496u && entry <= 179498u);
+}
+
+bool LockpickPracticeTarget(std::uint32_t entry, std::uint32_t skill,
+                            std::uint32_t requiredSkill)
+{
+    if (!IsLockpickTargetEntry(entry) || skill >= LOCKPICK_OPEN_WORLD_SKILL_CEILING
+        || skill < requiredSkill)
+        return false;
+    if (entry < 179486u)
+        return skill < 100u;
+    // A zero requirement is not evidence of a usable Lockpicking case.
+    return requiredSkill > 0u && skill >= 100u && skill - requiredSkill < 100u;
 }
 
 bool IsLockpickTargetCandidate(std::uint32_t entry, bool spawned, bool sameZone,

@@ -2051,6 +2051,116 @@ WadeOutPick PickWadeOutRepeat(float fromX, float fromY, float fromZ, float maxYa
 unsigned WadeRepeats(bool hadEarlier, long long secondsSinceEarlier, long long windowSeconds,
                      unsigned earlierRepeats, unsigned cap);
 
+// A MEMBER HELD FAR FROM ITS FAMILY IS NOT HELD IN THE WATER IT DROWNS IN (#1790).
+//
+// The catch-up death guard (#697) holds a member where it stands after three
+// deaths on its walk to the family. In a rehearsal Molten Core run one member
+// drowned four times at one spot in 18 minutes: each death was `liquid water`,
+// fell 0 yards, movement idle, and the fourth came after the guard had said it
+// would hold the character. The hold pinned a swimming character in the water,
+// so it ran out of breath again after each revival.
+//
+// Water is swim-deep when more than HELD_WATER_SWIM_DEPTH_YARDS of it stands
+// over the ground. Shallower water is a shore a character stands in with its
+// head above the surface, and is dry enough to hold on.
+constexpr float HELD_WATER_SWIM_DEPTH_YARDS = 1.5f;
+bool WaterIsSwimDeep(float depthYards);
+
+// Whether a held member is walked out of the water before the hold pins it.
+// Only a living member under the far hold, standing in swim-deep water, and not
+// already on that walk, is walked: a corpse cannot move, and a member on a taxi
+// or a boat is not standing in the water it is over.
+struct HeldInWaterFacts
+{
+    bool farHold = false;
+    bool alive = false;
+    bool inFlightOrOnTransport = false;
+    bool walkingOnPurpose = false;
+    bool feetInSwimDeepWater = false;
+};
+bool HeldMemberWadesOutOfWater(HeldInWaterFacts const& facts);
+
+// The shore a held member in swim-deep water walks to (#1790): the lava
+// wade-out's ring search (PickWadeOut), with water deeper than
+// HELD_WATER_SWIM_DEPTH_YARDS read as the liquid to leave. `depth` is the
+// adapter's WaterDepthAt: (x, y, from, depthYards, groundZ) -> measured.
+template <class DepthFn>
+WadeOutPick PickShoreOutOfWater(float fromX, float fromY, float fromZ, float maxYards,
+                                float strideYards, unsigned bearings, DepthFn&& depth)
+{
+    return PickWadeOut(fromX, fromY, fromZ, maxYards, strideYards, bearings,
+                       [&depth](float x, float y, float from, float& out, bool& wet)
+                       {
+                           float depthYards = 0.f;
+                           float groundZ = 0.f;
+                           wet = false;
+                           if (!depth(x, y, from, depthYards, groundZ))
+                               return false;
+                           out = groundZ;
+                           wet = WaterIsSwimDeep(depthYards);
+                           return true;
+                       });
+}
+
+// THE WHOLE STEP THE DRIVE TAKES FOR ONE HELD MEMBER (#1790): walk or not, and
+// where. `walk` is set only with a measured shore in `pick`; `noShore` says the
+// member should walk but nothing dry was measured within `maxYards`, so it
+// stays held where it is. The adapter's DriveHeldOutOfWater issues exactly
+// this and adds only the world calls (the register's walk and the MovePoint).
+struct HeldShoreWalk
+{
+    bool walk = false;
+    bool noShore = false;
+    WadeOutPick pick;
+};
+template <class DepthFn>
+HeldShoreWalk DecideHeldShoreWalk(HeldInWaterFacts const& facts, float fromX, float fromY,
+                                  float fromZ, float maxYards, float strideYards,
+                                  unsigned bearings, DepthFn&& depth)
+{
+    HeldShoreWalk step;
+    if (!HeldMemberWadesOutOfWater(facts))
+        return step;
+    step.pick =
+        PickShoreOutOfWater(fromX, fromY, fromZ, maxYards, strideYards, bearings, depth);
+    step.walk = step.pick.found;
+    step.noShore = !step.pick.found;
+    return step;
+}
+
+// A QUEST'S EXPLORATION TRIGGER IS KNOCKED ON FOR A CHARACTER WITH NO CLIENT
+// (wow-overseer#3205).
+//
+// An exploration objective (areatrigger_involvedrelation) is credited only by
+// WorldSession::HandleAreaTriggerOpcode, which runs when a game client sends
+// CMSG_AREATRIGGER on stepping into the trigger. A roster character has no
+// client, so it never sends one: on the dev realm 248 characters held The Dead
+// Fields (437), 15 of them carrying its item, and none was ever credited; the
+// realm's other exploration quests read the same. The adapter sends the packet
+// for the character, through the same handler, which keeps its own radius,
+// life and quest-status checks. This decides only whether to knock: a living
+// character, the quest incomplete and not yet explored, on the trigger's map,
+// not a teleport (a doorway is the dungeon walk's to cross), and within the
+// trigger's reach plus EXPLORATION_KNOCK_SLACK_YARDS.
+constexpr float EXPLORATION_KNOCK_SLACK_YARDS = 2.0f;
+
+struct ExplorationKnockFacts
+{
+    bool alive = false;
+    bool incomplete = false;
+    bool explored = false;
+    bool sameMap = false;
+    bool teleport = false;
+    float yardsFromTrigger = 0.f;  // 3D, from the trigger's centre
+    float reachYards = 0.f;        // TriggerReachYards
+};
+
+// How far from its centre a trigger can be stepped into: the radius of a
+// sphere, or half the 3D diagonal of a box. Zero for a trigger with no size.
+float TriggerReachYards(float radius, float length, float width, float height);
+
+bool ExplorationKnockDue(ExplorationKnockFacts const& facts);
+
 // IS THIS STRIDE REFUSED FOR LANDING IN LETHAL LIQUID, GIVEN WHERE THE
 // CHARACTER ALREADY STANDS (#1569)? A character whose own feet are in lethal
 // liquid is exempt, so it can wade out instead of being held in the pool and
@@ -6146,6 +6256,13 @@ enum class DoorWalkVsErrand : std::uint8_t
 DoorWalkVsErrand DoorWalkVersusTownTrip(DoorWalkFacts const& facts,
                                         DoorWalkLimits const& limits = DOOR_WALK_LIMITS);
 
+// MAY A TOWN TRIP GIVE THIS MEMBER'S AIM BACK? (#1789) Only an aim the trip
+// itself claimed, or one nobody holds a claim for. A trip that ends or settles
+// while a raid run (or any other owner) has since taken the column must leave
+// that owner's walk alone: on 2026-12-02 a vendor trip's end released the raid
+// head's door walk ("the town trip ending") and failed the raid's dungeon intent.
+bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner);
+
 // The deferral clock. It runs only while the column is a same-map point aim at
 // least `longYards` away, the one case that can defer a trip. For any other
 // column (a keyword, a guard, an empty column, another map, a near point) it is
@@ -7961,6 +8078,7 @@ struct LootSteerFacts
     bool battlefield{false};
     bool finder{false};
     bool onRoster{false};
+    bool allMembersOnRoster{false};
 };
 
 // The first gate that turns a roll away, in the steer's own order, or
@@ -21358,6 +21476,13 @@ constexpr float RAID_ASSEMBLE_YARDS = 40.f;
 // wait the raid goes with whoever is there, and the log names who was not.
 constexpr long RAID_FORM_WAIT_SECONDS = 2 * 60;
 constexpr long RAID_ASSEMBLE_WAIT_SECONDS = 15 * 60;
+// After a head misses the ASSEMBLE approach deadline, stop its failed travel
+// aim and let the existing raid rest before trying that door walk again.
+constexpr long RAID_HEAD_RESTAGE_WAIT_SECONDS = 5 * 60;
+// The first walk plus two retries are enough to distinguish a slow approach
+// from a route that cannot be walked; keep the raid and order, but stop
+// reissuing the same aim after the third miss.
+constexpr unsigned RAID_HEAD_APPROACH_MAX_FAILURES = 3;
 // A raider still on another continent is on a boat or a zeppelin with a long
 // road behind it, so ASSEMBLE waits this much longer while any raid member in
 // the world stands on a map that is neither the door's outside map nor its
@@ -21446,6 +21571,7 @@ enum class RaidRunPhase : std::uint8_t
     Idle,      // no order, or the order ended
     Form,      // the head's group is converted and the seats invited
     Assemble,  // the head walks to the staging point and the raid gathers
+    Restage,   // the head missed staging; hold the raid before another approach
     Enter,     // the head stands on the door; members are knocked through, he goes last
     Hold,      // inside at the entrance, the brain off: gather, rez, rest, mark the tank (#640)
     Clear,     // the dungeon brain is armed on the head and the raid clears (#640)
@@ -21453,6 +21579,12 @@ enum class RaidRunPhase : std::uint8_t
 };
 
 char const* RaidRunPhaseName(RaidRunPhase phase);
+
+// DOES THE RAID RUN OWN ITS PARTY? (#1789) From ASSEMBLE on, the run walks the
+// head to the door and then plays the instance; a town trip for bag room must
+// neither open nor go on then, as a dungeon run already ends one. In FORM the
+// run's own pre-form bag gate deals with bag room, and IDLE is no run.
+bool RaidRunOwnsTheParty(RaidRunPhase phase);
 
 // What one poll saw. Counts are of characters, never of seats: a seat whose
 // character is offline is not a member anybody can walk.
@@ -21503,6 +21635,7 @@ struct RaidRunFacts
     // nothing else walks them back (#1753).
     unsigned livingOutside{0};
     bool headAssembled{false};
+    unsigned headApproachFailures{0}; // missed staging deadlines this run
     bool headInside{false};
     // How long the current phase has held, in seconds.
     long heldSeconds{0};
@@ -21553,6 +21686,7 @@ struct RaidRunStep
     RaidRunPhase phase{RaidRunPhase::Idle};
     bool form{false};         // convert, invite and seat this poll
     bool aimStaging{false};   // the head walks to the staging point
+    bool releaseHeadAim{false}; // RESTAGE: let go of only the timed-out run aim
     bool headHolds{false};    // the head stands at the staging point, waiting for seats (#1703)
     bool aimSeats{false};     // every other raider in the world walks there too (#765)
     bool aimDoor{false};      // the head walks onto the door
@@ -32217,9 +32351,15 @@ DungeonRunReport BuildDungeonRunReport(DungeonRunFacts const& run,
 std::size_t RecoveriesPerHour(std::vector<time_t> const& remedyTimes,
                               time_t now, time_t windowSeconds = 3600);
 
-// Whether `entry` is one of the live lockbox entries DriveLockpick trains on
-// (the 1-100 open-world bracket, entries from the pinned world database).
+// Whether `entry` is one of the open-world practice chests verified in the
+// world database. The adapter also checks its Lock.dbc skill requirement.
 bool IsLockpickTargetEntry(std::uint32_t entry);
+
+// A candidate whose Lock.dbc requirement the rogue meets can train until it
+// goes grey. The first practice boxes stop at 100; later outdoor footlockers
+// use their DBC requirement and stop 100 points above it, or at 250.
+bool LockpickPracticeTarget(std::uint32_t entry, std::uint32_t skill,
+                            std::uint32_t requiredSkill);
 
 // Whether a lockbox makes a lockpick target: a matching entry that is spawned,
 // in the bot's zone and within reach. The adapter feeds this three of its four
@@ -32258,10 +32398,8 @@ LockpickErrandStep DecideLockpickErrand(bool hasTarget, bool inReach,
 bool LockpickErrandApplies(bool rosterErrand, bool naturalGuildMember, bool rogue,
                            bool knowsPickLock, std::uint32_t skill, std::uint32_t level);
 
-// A lock-5 box teaches Lockpicking from its own requirement up to about 100
-// (the 1-100 open-world bracket of #445), so below this the boxes still teach
-// and from it up they do not, and a natural rogue stops walking to them.
-constexpr std::uint32_t LOCKPICK_OPEN_WORLD_SKILL_CEILING = 100u;
+// Outdoor practice stops at 250. The 250-300 bracket belongs to a dungeon run.
+constexpr std::uint32_t LOCKPICK_OPEN_WORLD_SKILL_CEILING = 250u;
 bool LockpickBracketOpen(std::uint32_t skill);
 
 // The decision for one natural guild rogue on one poll. Idle: nothing to do now

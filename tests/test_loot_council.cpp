@@ -731,11 +731,17 @@ void TheSteerSaysWhichGateTurnedARollAway()
 
     LootSteerFacts finder = family;
     finder.finder = true;
-    Expect(LootSteerGateFor(finder) == LootSteerGate::CoreGroup, "a finder group is the core's");
+    Expect(LootSteerGateFor(finder) == LootSteerGate::CoreGroup,
+           "a finder group with non-roster members is the core's");
+    LootSteerFacts familyFinder = finder;
+    familyFinder.allMembersOnRoster = true;
+    Expect(LootSteerGateFor(familyFinder) == LootSteerGate::Steered,
+           "a finder group whose members are all on the roster is the council's");
     LootSteerFacts battleground = family;
     battleground.battleground = true;
+    battleground.allMembersOnRoster = true;
     Expect(LootSteerGateFor(battleground) == LootSteerGate::CoreGroup,
-           "a battleground group is the core's");
+           "a battleground group is always the core's");
     Expect(LootSteerGateSaid(finder, LootSteerGate::CoreGroup),
            "a roster character's roll turned away by a core group is said");
 

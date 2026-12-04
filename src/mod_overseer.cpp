@@ -4735,6 +4735,20 @@ bool CouncilSteerRoll(Player* bot, Roll const* roll, RollVote& vote)
     {
         std::lock_guard<std::mutex> guard(g_councilMutex);
         facts.onRoster = g_councilRoster.count(bot->GetGUID().GetRawValue()) != 0;
+        if (group)
+        {
+            Group::MemberSlotList const& slots = group->GetMemberSlots();
+            bool allOnRoster = !slots.empty();
+            for (Group::MemberSlot const& slot : slots)
+            {
+                if (g_councilRoster.count(slot.guid.GetRawValue()) == 0)
+                {
+                    allOnRoster = false;
+                    break;
+                }
+            }
+            facts.allMembersOnRoster = allOnRoster;
+        }
     }
     OverseerDecisions::LootSteerGate const gate = OverseerDecisions::LootSteerGateFor(facts);
     if (gate != OverseerDecisions::LootSteerGate::Steered)
@@ -7103,6 +7117,17 @@ public:
     void Release(std::string const& name, std::string const& why = std::string())
     {
         ReleaseImpl(name, why, MovementOwner().Release(name, std::time(nullptr)));
+    }
+
+    // A TOWN TRIP GIVES BACK ONLY ITS OWN AIM (#1789). When another owner (a
+    // raid run's door walk, a dungeon run) has taken the column since, the trip
+    // leaves it alone; see OverseerDecisions::TownTripMayRelease.
+    void ReleaseTownTripAim(std::string const& name, std::string const& why)
+    {
+        OverseerDecisions::TravelOwner owner{};
+        bool const held = MovementOwner().HeldBy(name, owner);
+        if (OverseerDecisions::TownTripMayRelease(held, owner))
+            Release(name, why);
     }
 
     bool ReleaseInertFollowerAim(std::string const& name, std::string const& aim)
@@ -9711,6 +9736,8 @@ public:
             _terrainRecoveryTimer = 0;
             DriveBelowTerrainRecovery();
             DriveWadeOutOfLava();
+            DriveHeldOutOfWater();
+            DriveQuestExploration();
         }
     }
 
@@ -12100,6 +12127,180 @@ private:
             bot->GetMotionMaster()->MovePoint(WADE_POINT_ID, pick.x, pick.y, pick.z,
                                               FORCED_MOVEMENT_NONE, 0.f, 0.f,
                                               /*generatePath*/ false, /*forceDestination*/ true);
+        }
+    }
+
+    // IS THE CHARACTER STANDING IN WATER DEEP ENOUGH TO SWIM IN (#1790)? Read
+    // the way FeetInLethalLiquid reads lava: from just above the feet, so a
+    // bridge or a jetty over the water is the ground it stands on.
+    static bool FeetInSwimDeepWater(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInFlight() ||
+            bot->GetTransport())
+            return false;
+        float depthYards = 0.f;
+        float groundZ = 0.f;
+        if (!WaterDepthAt(bot, bot->GetPositionX(), bot->GetPositionY(),
+                          bot->GetPositionZ() + TRAVEL_GROUND_DROP_YARDS, depthYards, groundZ))
+            return false;
+        return OverseerDecisions::WaterIsSwimDeep(depthYards);
+    }
+
+    // A MEMBER HELD FAR FROM ITS FAMILY WALKS OUT OF THE WATER FIRST (#1790).
+    // The catch-up death guard (#697) and the far hold pin a member where it
+    // stands, and a member revived in a lake was pinned swimming until it
+    // drowned again. Once a second, on the terrain poll, beside the lava
+    // wade-out: a living member under FAR_HOLD_VERB whose feet are in swim-deep
+    // water walks straight to the nearest shore the ring search measured. The
+    // walk is said to the register (LetHeldCharacterWalk) so the sweep does not
+    // pin it mid-stroke, and once it lapses the sweep re-anchors the hold where
+    // the member then stands, on the shore. Nothing is teleported.
+    void DriveHeldOutOfWater()
+    {
+        static constexpr float SHORE_MAX_YARDS = 60.0f;
+        static constexpr float SHORE_STRIDE_YARDS = 4.0f;
+        static constexpr unsigned SHORE_BEARINGS = 16;
+        static constexpr uint32 SHORE_WALK_SECONDS = 20;
+        static constexpr uint32 SHORE_POINT_ID = 0;
+        auto& holds = HoldsInForce();
+        if (holds.empty())
+        {
+            _heldWadeLogged.clear();
+            return;
+        }
+        time_t const now = time(nullptr);
+        for (auto& entry : holds)
+        {
+            std::string const& name = entry.first;
+            HoldRecord const& record = entry.second;
+            Player* const bot = ObjectAccessor::FindPlayerByName(name, false);
+            OverseerDecisions::HeldInWaterFacts facts;
+            facts.farHold = record.verb == FAR_HOLD_VERB;
+            facts.alive = bot && bot->IsInWorld() && bot->IsAlive() && !bot->IsBeingTeleported();
+            facts.inFlightOrOnTransport = facts.alive && (bot->IsInFlight() || bot->GetTransport());
+            facts.walkingOnPurpose = now < record.walkingUntil;
+            facts.feetInSwimDeepWater = facts.farHold && facts.alive && FeetInSwimDeepWater(bot);
+            if (!OverseerDecisions::HeldMemberWadesOutOfWater(facts))
+            {
+                if (!facts.walkingOnPurpose)
+                    _heldWadeLogged.erase(name);
+                continue;
+            }
+            OverseerDecisions::HeldShoreWalk const step = OverseerDecisions::DecideHeldShoreWalk(
+                facts, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                SHORE_MAX_YARDS, SHORE_STRIDE_YARDS, SHORE_BEARINGS,
+                [bot](float x, float y, float from, float& depthYards, float& groundZ)
+                { return WaterDepthAt(bot, x, y, from, depthYards, groundZ); });
+            OverseerDecisions::WadeOutPick const& pick = step.pick;
+            bool const firstWord = _heldWadeLogged.insert(name).second;
+            if (!step.walk)
+            {
+                if (firstWord)
+                    LOG_WARN("module.overseer",
+                             "overseer: '{}' is held ({}) in swim-deep water at ({:.1f}, "
+                             "{:.1f}, {:.1f}) and no shore was measured within {:.0f} yards, "
+                             "so it stays held where it is (#1790)",
+                             name, FAR_HOLD_VERB, bot->GetPositionX(), bot->GetPositionY(),
+                             bot->GetPositionZ(), SHORE_MAX_YARDS);
+                continue;
+            }
+            if (firstWord)
+                LOG_WARN("module.overseer",
+                         "overseer: '{}' is held ({}) in swim-deep water at ({:.1f}, {:.1f}, "
+                         "{:.1f}) and walks {:.0f} yards to the shore at ({:.1f}, {:.1f}, "
+                         "{:.1f}) before the hold pins it (#1790)",
+                         name, FAR_HOLD_VERB, bot->GetPositionX(), bot->GetPositionY(),
+                         bot->GetPositionZ(), pick.yards, pick.x, pick.y, pick.z);
+            LetHeldCharacterWalk(name, SHORE_WALK_SECONDS);
+            bot->GetMotionMaster()->MovePoint(SHORE_POINT_ID, pick.x, pick.y, pick.z,
+                                              FORCED_MOVEMENT_NONE, 0.f, 0.f,
+                                              /*generatePath*/ false, /*forceDestination*/ true);
+        }
+    }
+
+    // A QUEST'S EXPLORATION TRIGGER IS KNOCKED ON FOR A ROSTER CHARACTER
+    // (wow-overseer#3205). Exploration credit comes only from
+    // WorldSession::HandleAreaTriggerOpcode, which a game client's
+    // CMSG_AREATRIGGER reaches on stepping into the trigger; a roster character
+    // has no client and is never credited. Once a second, on the terrain poll:
+    // for each quest in a roster character's log that names an exploration
+    // trigger (areatrigger_involvedrelation, read once), when the character
+    // stands within the trigger's reach, this sends the packet the client would
+    // have, through the same handler StepThroughAreaTrigger uses for a door.
+    // The handler keeps its own checks (IsInAreaTriggerRadius, alive, quest
+    // incomplete) and calls AreaExploredOrEventHappens itself. Nothing is
+    // granted that a client walking in would not get, and a teleport trigger
+    // is never knocked on here.
+    void DriveQuestExploration()
+    {
+        if (!_explorationTriggersRead)
+        {
+            _explorationTriggersRead = true;
+            if (QueryResult rows =
+                    WorldDatabase.Query("SELECT id, quest FROM areatrigger_involvedrelation"))
+                do
+                {
+                    Field* f = rows->Fetch();
+                    _explorationTriggers[f[1].Get<uint32>()].push_back(f[0].Get<uint32>());
+                } while (rows->NextRow());
+            LOG_INFO("module.overseer",
+                     "overseer: {} quest(s) have an exploration trigger; roster characters "
+                     "are knocked through it when they stand inside (wow-overseer#3205)",
+                     static_cast<uint32>(_explorationTriggers.size()));
+        }
+        if (_explorationTriggers.empty())
+            return;
+        std::vector<std::string> names;
+        if (QueryResult result = CharacterDatabase.Query(
+                "SELECT name FROM overseer_roster WHERE enabled = 1"))
+        {
+            do
+                names.push_back(result->Fetch()[0].Get<std::string>());
+            while (result->NextRow());
+        }
+        for (std::string const& name : names)
+        {
+            Player* bot = ObjectAccessor::FindPlayerByName(name);
+            if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !bot->GetSession())
+                continue;
+            for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+            {
+                uint32 const questId = bot->GetQuestSlotQuestId(slot);
+                if (!questId)
+                    continue;
+                auto const triggers = _explorationTriggers.find(questId);
+                if (triggers == _explorationTriggers.end())
+                    continue;
+                for (uint32 const id : triggers->second)
+                {
+                    AreaTrigger const* at = sObjectMgr->GetAreaTrigger(id);
+                    if (!at)
+                        continue;
+                    auto const status = bot->getQuestStatusMap().find(questId);
+                    OverseerDecisions::ExplorationKnockFacts facts;
+                    facts.alive = bot->IsAlive();
+                    facts.incomplete = bot->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE;
+                    facts.explored =
+                        status != bot->getQuestStatusMap().end() && status->second.Explored;
+                    facts.sameMap = bot->GetMapId() == at->map;
+                    facts.teleport = sObjectMgr->GetAreaTriggerTeleport(id) != nullptr;
+                    facts.yardsFromTrigger = bot->GetExactDist(at->x, at->y, at->z);
+                    facts.reachYards = OverseerDecisions::TriggerReachYards(
+                        at->radius, at->length, at->width, at->height);
+                    if (!OverseerDecisions::ExplorationKnockDue(facts))
+                        continue;
+                    WorldPacket packet(CMSG_AREATRIGGER);
+                    packet << id;
+                    packet.rpos(0);
+                    bot->GetSession()->HandleAreaTriggerOpcode(packet);
+                    auto const after = bot->getQuestStatusMap().find(questId);
+                    if (after != bot->getQuestStatusMap().end() && after->second.Explored)
+                        LOG_INFO("module.overseer",
+                                 "overseer: '{}' stood in area trigger {} and is credited with "
+                                 "exploring for quest {} (wow-overseer#3205)",
+                                 name, id, questId);
+                }
+            }
         }
     }
 
@@ -19639,15 +19840,52 @@ private:
     // its map, in yards: a continent's width, as the trainer walk's is.
     static constexpr float GUILD_LOCKPICK_WALK_YARDS = 6000.0f;
 
+    // Lock.dbc is the runtime source of each practice chest's required skill.
+    // The world database has only overrides, so an absent DBC case is not a
+    // reason to aim a rogue at that chest.
+    static std::optional<uint32> LockpickRequirement(uint32 entry)
+    {
+        GameObjectTemplate const* chest = sObjectMgr->GetGameObjectTemplate(entry);
+        if (!chest || chest->type != GAMEOBJECT_TYPE_CHEST)
+            return std::nullopt;
+        LockEntry const* lock = sLockStore.LookupEntry(chest->GetLockId());
+        if (!lock)
+            return std::nullopt;
+        for (uint8 i = 0; i < MAX_LOCK_CASE; ++i)
+            if (lock->Type[i] == LOCK_KEY_SKILL &&
+                SkillByLockType(LockType(lock->Index[i])) == SKILL_LOCKPICKING)
+                return lock->Skill[i];
+        return std::nullopt;
+    }
+
+    std::set<uint32>& RejectedLockpickSpawns(std::string const& name, uint32 skill)
+    {
+        auto& [atSkill, spawns] = _lockpickRejectedSpawns[name];
+        if (atSkill != skill)
+        {
+            atSkill = skill;
+            spawns.clear();
+        }
+        return spawns;
+    }
+
     // The predicate the zone sweep runs over each gameobject: a spawned,
     // matching-entry lockbox in the bot's own map and zone.
     struct LockboxNearbyCheck
     {
         Player const* from;
         float range;
+        uint32 skill;
+        std::set<uint32> const* rejectedSpawns;
         bool operator()(GameObject* go) const
         {
             if (!go || !go->isSpawned())
+                return false;
+            if (rejectedSpawns && rejectedSpawns->count(go->GetSpawnId()))
+                return false;
+            std::optional<uint32> const requirement = LockpickRequirement(go->GetEntry());
+            if (!requirement || !OverseerDecisions::LockpickPracticeTarget(
+                                    go->GetEntry(), skill, *requirement))
                 return false;
             return OverseerDecisions::IsLockpickTargetCandidate(go->GetEntry(),
                                                                 go->isSpawned(),
@@ -19662,19 +19900,24 @@ private:
     // skillup list on success); the cast and the skill read-back below decide
     // whether this object actually trained, and a spent object is simply not
     // chosen again while its respawn holds.
-    static GameObject* FindNearestLockpickTarget(Player* bot)
+    static GameObject* FindNearestLockpickTarget(Player* bot, uint32 skill,
+                                                  std::set<uint32> const& rejectedSpawns)
     {
         std::list<GameObject*> found;
-        LockboxNearbyCheck check{bot, LOCKPICK_SWEEP_YARDS};
+        LockboxNearbyCheck check{bot, LOCKPICK_SWEEP_YARDS, skill, &rejectedSpawns};
         Acore::GameObjectListSearcher<LockboxNearbyCheck> searcher(bot, found, check);
         Cell::VisitObjects(bot, searcher, LOCKPICK_SWEEP_YARDS);
         GameObject* nearest = nullptr;
+        uint32 bestRequirement = 0;
         float nearestYards = std::numeric_limits<float>::max();
         for (GameObject* go : found)
         {
+            uint32 const requirement = LockpickRequirement(go->GetEntry()).value_or(0);
             float const d = bot->GetDistance(go);
-            if (d < nearestYards)
+            if (requirement > bestRequirement ||
+                (requirement == bestRequirement && d < nearestYards))
             {
+                bestRequirement = requirement;
                 nearestYards = d;
                 nearest = go;
             }
@@ -19722,7 +19965,8 @@ private:
             // level by itself, so reading it here read "at the cap" for every
             // rogue on the first poll and cleared the errand before one cast.
             uint32 const level = bot->GetLevel();
-            if (OverseerDecisions::ShouldClearLockpickErrand(bot->GetPureSkillValue(SKILL_LOCKPICKING), level))
+            uint32 const skill = bot->GetPureSkillValue(SKILL_LOCKPICKING);
+            if (OverseerDecisions::ShouldClearLockpickErrand(skill, level))
             {
                 ClearLockpickErrand(name);
                 LOG_INFO("module.overseer",
@@ -19733,7 +19977,8 @@ private:
                 continue;
             }
 
-            GameObject* target = FindNearestLockpickTarget(bot);
+            std::set<uint32>& rejected = RejectedLockpickSpawns(name, skill);
+            GameObject* target = FindNearestLockpickTarget(bot, skill, rejected);
             bool const hasTarget = (target != nullptr);
             float const dist = hasTarget ? bot->GetDistance(target) : std::numeric_limits<float>::max();
             bool const inReach = hasTarget && dist <= LOCKPICK_REACH_YARDS;
@@ -19783,9 +20028,10 @@ private:
             }
             else
             {
+                rejected.insert(target->GetSpawnId());
                 LOG_INFO("module.overseer",
                          "overseer: '{}' cast Pick Lock at {} ({}) and Lockpicking "
-                         "did not rise ({}/{}); leaving the errand standing",
+                         "did not rise ({}/{}); leaving the errand standing and this box",
                          name, target->GetName(), static_cast<uint32>(target->GetEntry()),
                          static_cast<uint32>(before), static_cast<uint32>(after));
             }
@@ -19810,13 +20056,28 @@ private:
     void LoadLockpickSpots()
     {
         _lockpickSpotsLoaded = true;
+        std::set<uint32> loggedEntries;
         for (auto const& spawn : sObjectMgr->GetAllGOData())
         {
             GameObjectData const& data = spawn.second;
             if (!OverseerDecisions::IsLockpickTargetEntry(data.id))
                 continue;
+            std::optional<uint32> const requirement = LockpickRequirement(data.id);
+            if (!requirement)
+                continue;
+            if (loggedEntries.insert(data.id).second)
+            {
+                GameObjectTemplate const* chest = sObjectMgr->GetGameObjectTemplate(data.id);
+                LOG_INFO("module.overseer",
+                         "overseer: guild lockpicking - practice chest {} '{}' requires {} "
+                         "Lockpicking from Lock.dbc",
+                         data.id, chest->name, *requirement);
+            }
             _lockpickSpots.push_back({data.mapid, data.posX, data.posY});
             _lockpickSpotZs.push_back(data.posZ);
+            _lockpickSpotEntries.push_back(data.id);
+            _lockpickSpotRequirements.push_back(*requirement);
+            _lockpickSpotSpawnIds.push_back(spawn.first);
         }
         LOG_INFO("module.overseer",
                  "overseer: guild lockpicking - {} practice box spawn(s) cached",
@@ -19864,14 +20125,26 @@ private:
                                                           skill, bot->GetLevel()))
                 continue;
 
-            GameObject* target = FindNearestLockpickTarget(bot);
+            std::set<uint32>& rejected = RejectedLockpickSpawns(name, skill);
+            GameObject* target = FindNearestLockpickTarget(bot, skill, rejected);
             bool const hasTarget = (target != nullptr);
             bool const inReach =
                 hasTarget && bot->GetDistance(target) <= LOCKPICK_REACH_YARDS;
             std::vector<OverseerDecisions::TrainerSpot> mapSpots;
             std::vector<std::size_t> mapSpotAt;
+            uint32 bestRequirement = 0;
             for (std::size_t i = 0; i < _lockpickSpots.size(); ++i)
-                if (_lockpickSpots[i].mapId == bot->GetMapId())
+                if (_lockpickSpots[i].mapId == bot->GetMapId() &&
+                    !rejected.count(_lockpickSpotSpawnIds[i]) &&
+                    OverseerDecisions::LockpickPracticeTarget(
+                        _lockpickSpotEntries[i], skill, _lockpickSpotRequirements[i]))
+                    bestRequirement = std::max(bestRequirement, _lockpickSpotRequirements[i]);
+            for (std::size_t i = 0; i < _lockpickSpots.size(); ++i)
+                if (_lockpickSpots[i].mapId == bot->GetMapId() &&
+                    !rejected.count(_lockpickSpotSpawnIds[i]) &&
+                    _lockpickSpotRequirements[i] == bestRequirement &&
+                    OverseerDecisions::LockpickPracticeTarget(
+                        _lockpickSpotEntries[i], skill, _lockpickSpotRequirements[i]))
                 {
                     mapSpots.push_back(_lockpickSpots[i]);
                     mapSpotAt.push_back(i);
@@ -19922,7 +20195,12 @@ private:
                      after > before ? "rose" : "did not rise", static_cast<uint32>(before),
                      static_cast<uint32>(after));
             if (after > before)
+            {
+                rejected.clear();
                 RecordEvent(bot, "lockpick", 1804, "Pick Lock", "skill rose at a world lockbox");
+            }
+            else
+                rejected.insert(target->GetSpawnId());
         }
     }
 
@@ -22282,6 +22560,55 @@ private:
         return true;
     }
 
+    // A TRINKET WORN TWICE COMES OFF ONCE (wow-overseer#2358). The sweep below
+    // refuses to put a second copy on, but a member who already wore the same
+    // trinket in both slots before that rule kept it: nothing scores a copy as
+    // worth less than itself, so no carried trinket ever displaced it. Measured
+    // on the dev realm 2026-12-03: one family member still wore two Heart of
+    // Noxxion. Two copies share one cooldown, so the second slot adds nothing;
+    // it goes back to the bags, and the next sweep fills the slot with the best
+    // distinct trinket carried (a copy is still refused there). No room in the
+    // bags leaves it on, said once.
+    bool ShedSecondTrinketCopy(Player* bot, OverseerDecisions::GearWearer const& who)
+    {
+        unsigned const first = GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET1);
+        unsigned const second = GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET2);
+        if (!OverseerDecisions::GearIsSecondCopyOfTrinket(true, second, first))
+            return false;
+
+        Item* const copy = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_TRINKET2);
+        if (!copy)
+            return false;
+        std::string const name = copy->GetTemplate() ? copy->GetTemplate()->Name1 : "a trinket";
+
+        ItemPosCountVec dest;
+        if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, copy, false) != EQUIP_ERR_OK || dest.empty())
+        {
+            if (SayGearOnce(who.name, second))
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' wears {} in both trinket slots and has no room in "
+                         "the bags to take the second copy off, so it stays on",
+                         who.name, name);
+            return false;
+        }
+
+        bot->SwapItem(copy->GetPos(), dest.front().pos);
+        if (GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET2) == second)
+        {
+            if (SayGearOnce(who.name, second))
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' wears {} in both trinket slots and the server "
+                         "refused to take the second copy off",
+                         who.name, name);
+            return false;
+        }
+        LOG_INFO("module.overseer",
+                 "overseer: '{}' wore {} in both trinket slots and takes the second copy off "
+                 "into the bags, so the slot can take a different trinket",
+                 who.name, name);
+        return true;
+    }
+
     void SweepGear(Player* bot, OverseerDecisions::GearWearer const& who)
     {
         // A character rummaging through its bags mid-fight is not a character
@@ -22292,6 +22619,9 @@ private:
             return;
 
         if (TradeTwoHanderForShield(bot, who))
+            return;
+
+        if (ShedSecondTrinketCopy(bot, who))
             return;
 
         for (Item* item : GearCarried(bot))
@@ -28471,17 +28801,19 @@ private:
                       : "it never took off, so it follows its leader again on foot");
     }
 
-    // IS THIS MEMBER'S RAID IN ASSEMBLE? The run walks every seat to the door
-    // through the travel column during that phase, so the follow drive's
-    // catch-up (a second writer of the same column, aimed at the leader) must
-    // not claim. Read off the per-member phase DriveRaidRun marks each poll.
+    // IS THIS MEMBER'S RAID ASSEMBLING OR RESTAGING? The run walks every seat
+    // to the door through the travel column during assembly, then holds them
+    // quiet during restaging. The follow drive's catch-up (a second writer of
+    // the same column, aimed at the leader) must not claim in either phase.
+    // Read off the per-member phase DriveRaidRun marks each poll.
     // The same holds for a living raider the run walks back to its door from
     // inside (#1753), named in _raidDoorWalkers by DriveRaidSeatWalks.
     bool RaidAssembleHolds(std::string const& name) const
     {
         auto const phase = _raidRunPhaseByMember.find(name);
         return (phase != _raidRunPhaseByMember.end() &&
-                phase->second == OverseerDecisions::RaidRunPhase::Assemble) ||
+                (phase->second == OverseerDecisions::RaidRunPhase::Assemble ||
+                 phase->second == OverseerDecisions::RaidRunPhase::Restage)) ||
                _raidDoorWalkers.count(name) > 0;
     }
 
@@ -39838,9 +40170,10 @@ private:
             // areatrigger_teleport, and is quoted in the same shape as the rows
             // above so a future reader can check it without a running world.
             //
-            // NONE OF THEM CARRIES A CORRIDOR, AND ONLY `blackrock-depths`
-            // CARRIES A HOME, which is an innkeeper's spawn read from the world
-            // database and quoted beside it (#510). That is the rule the
+            // ONLY `blackrock-depths` CARRIES A CORRIDOR OR A HOME. The home is
+            // an innkeeper's spawn read from the world database and quoted
+            // beside it (#510); the corridor is the surveyed walk from the
+            // mountain graveyard to its door (#1474). That is the rule the
             // `wailing` row is written on rather than an omission: a corridor
             // or an inn that has not been measured must not be invented, and
             // three zeros are this table's way of saying "walk straight at the
@@ -40020,7 +40353,109 @@ private:
             // Nobody is walked at a guessed point and the refusal is not
             // silent. If that is how runs here end, the cure is a measured
             // corridor like `ragefire`'s, not a guessed one.
-            {"blackrock-depths", 0, 1466, 230, 1472, 0.f, 0.f, 0.f, {},
+            //
+            // THE CORRIDOR IS THE WALK FROM THE MOUNTAIN GRAVEYARD TO THE DOOR
+            // (#1474). A caster released at the Blackrock Mountain graveyard
+            // stalled about 350 yards short of this door on its walk back
+            // (#1472). The walk back aims at the trigger's own x and y, which
+            // is this corridor's last point, so PlanStagingCorridor joins it
+            // there and the graveyard is its first point. The staging walk is
+            // not changed: the derived staging point stands 20 yards past the
+            // trigger, and a corridor is used only for an aim within 5 yards
+            // of one of its points. The hearthstone fallback from #1472 stays
+            // behind it for a walk that still fails.
+            //
+            // HOW IT WAS MEASURED. tools/corridor-survey/survey.py over the
+            // dev realm worldserver's map 0 tiles (data-version v20.0, grids
+            // 43/32 to 47/36, 0004332.mmtile to 0004736.mmtile), copied to a
+            // temporary directory and not committed:
+            //
+            //   survey.py --maps <tiles> --map-id 0 --start -7296.9 -1091.6 275.3
+            //       --door -7176.63 -937.667 170.206 --spacing-yards 192 --json
+            //
+            // 73 points and 1093 yards of walking for 250 of straight line,
+            // widest leg 51 yards. It descends in switchbacks from z 290 to
+            // the floor at z 180 beside the Molten Core window (areatrigger
+            // 3528, 13 yards off the corridor) and follows that floor to the
+            // door. The graveyard's own polygon reads 289.78 under the quoted
+            // 275.3, and the door's 165.39 under the trigger's 170.206; both
+            // are the navmesh ground.
+            {"blackrock-depths", 0, 1466, 230, 1472, 0.f, 0.f, 0.f,
+             {
+                 {-7296.90f, -1091.60f, 289.78f},
+                 {-7317.33f, -1093.87f, 278.01f},
+                 {-7363.20f, -1099.73f, 278.01f},
+                 {-7406.40f, -1094.93f, 278.28f},
+                 {-7424.00f, -1070.93f, 275.34f},
+                 {-7427.73f, -1067.20f, 274.28f},
+                 {-7431.73f, -1065.07f, 273.48f},
+                 {-7436.80f, -1064.53f, 272.14f},
+                 {-7466.67f, -1066.66f, 266.01f},
+                 {-7484.00f, -1078.93f, 265.82f},
+                 {-7484.27f, -1080.53f, 265.82f},
+                 {-7488.00f, -1109.33f, 266.35f},
+                 {-7497.60f, -1141.87f, 266.09f},
+                 {-7502.93f, -1152.00f, 269.55f},
+                 {-7505.33f, -1152.00f, 268.75f},
+                 {-7552.00f, -1133.33f, 259.15f},
+                 {-7563.47f, -1128.80f, 259.95f},
+                 {-7603.47f, -1122.67f, 259.15f},
+                 {-7610.93f, -1117.33f, 259.69f},
+                 {-7614.13f, -1116.80f, 259.95f},
+                 {-7622.40f, -1118.40f, 254.89f},
+                 {-7622.67f, -1121.07f, 254.89f},
+                 {-7621.60f, -1121.87f, 254.89f},
+                 {-7611.73f, -1120.53f, 250.35f},
+                 {-7606.93f, -1118.13f, 250.35f},
+                 {-7598.13f, -1111.73f, 250.09f},
+                 {-7581.60f, -1109.87f, 250.35f},
+                 {-7579.47f, -1110.13f, 250.35f},
+                 {-7572.80f, -1126.40f, 245.82f},
+                 {-7567.73f, -1128.27f, 245.82f},
+                 {-7568.00f, -1130.67f, 245.29f},
+                 {-7570.93f, -1134.13f, 243.95f},
+                 {-7577.87f, -1137.33f, 240.75f},
+                 {-7582.93f, -1137.33f, 238.62f},
+                 {-7590.40f, -1136.53f, 235.42f},
+                 {-7600.80f, -1132.53f, 230.89f},
+                 {-7607.20f, -1117.60f, 225.29f},
+                 {-7607.73f, -1109.33f, 223.95f},
+                 {-7606.93f, -1105.07f, 223.42f},
+                 {-7604.27f, -1101.60f, 222.35f},
+                 {-7598.40f, -1100.00f, 219.95f},
+                 {-7577.60f, -1100.80f, 213.02f},
+                 {-7570.40f, -1101.07f, 210.09f},
+                 {-7537.07f, -1076.00f, 184.22f},
+                 {-7535.20f, -1074.13f, 182.89f},
+                 {-7532.27f, -1062.40f, 181.08f},
+                 {-7530.67f, -1060.80f, 181.08f},
+                 {-7526.93f, -1057.60f, 181.08f},
+                 {-7515.73f, -1048.27f, 182.42f},
+                 {-7513.60f, -1048.53f, 182.42f},
+                 {-7509.33f, -1050.67f, 182.68f},
+                 {-7507.47f, -1050.67f, 182.68f},
+                 {-7488.00f, -1045.33f, 179.75f},
+                 {-7476.53f, -1030.93f, 175.48f},
+                 {-7466.67f, -1024.01f, 174.01f},
+                 {-7445.33f,  -981.33f, 171.88f},
+                 {-7424.00f,  -971.73f, 170.81f},
+                 {-7402.67f,  -960.00f, 170.54f},
+                 {-7386.93f,  -944.27f, 169.48f},
+                 {-7381.33f,  -938.67f, 168.94f},
+                 {-7331.73f,  -925.33f, 167.08f},
+                 {-7330.67f,  -925.33f, 167.08f},
+                 {-7320.00f,  -931.20f, 167.08f},
+                 {-7283.47f,  -931.20f, 167.08f},
+                 {-7274.67f,  -930.40f, 168.94f},
+                 {-7253.33f,  -928.00f, 168.41f},
+                 {-7235.73f,  -925.87f, 166.81f},
+                 {-7213.87f,  -922.93f, 165.74f},
+                 {-7193.07f,  -918.67f, 166.28f},
+                 {-7189.33f,  -919.73f, 165.74f},
+                 {-7186.13f,  -921.07f, 165.74f},
+                 {-7182.67f,  -926.40f, 167.34f},
+                 {-7176.63f,  -937.67f, 165.39f},
+             },
              -6650.0f, -2149.1f, 245.43f},
             // LOWER BLACKROCK SPIRE, on map 0 on the top ledge of the mountain,
             // with level 53 to 59 Blackrock orcs 32 yards from the door. Door
@@ -57251,7 +57686,7 @@ private:
         trip.settled.insert(name);
         if (HasCounterHold(name))
             ReleaseCounterHold(name, "the town trip is finished with it");
-        _travelAims.Release(name, "the town trip settling a member");
+        _travelAims.ReleaseTownTripAim(name, "the town trip settling a member");
     }
 
     // Everything the trip claimed, handed back in one place so that every way out
@@ -57274,7 +57709,7 @@ private:
                 ProveAndRecordTownTrip(trip, name, ObjectAccessor::FindPlayerByName(name));
             if (HasCounterHold(name))
                 ReleaseCounterHold(name, why);
-            _travelAims.Release(name, "the town trip ending");
+            _travelAims.ReleaseTownTripAim(name, "the town trip ending");
         }
         LOG_INFO("module.overseer",
                  "overseer: the town trip to a '{}' is over after {}s - {}",
@@ -57718,6 +58153,21 @@ private:
         {
             EndTownTrip(trip, members, "a dungeon run owns the party now");
             return;
+        }
+
+        // A RAID RUN PAST FORM OWNS ITS PARTY TOO (#1789). In ASSEMBLE the head
+        // walks to the door; a bags trip opened then held him for 20 minutes
+        // after the run's own pre-form bag gate had given up on 2026-12-02.
+        // In FORM the run's bag gate deals with bag room itself.
+        for (std::string const& name : members)
+        {
+            auto const phase = _raidRunPhaseByMember.find(name);
+            if (phase != _raidRunPhaseByMember.end() &&
+                OverseerDecisions::RaidRunOwnsTheParty(phase->second))
+            {
+                EndTownTrip(trip, members, "a raid run past FORM owns the party now");
+                return;
+            }
         }
 
         if (leaderName.empty())
@@ -58575,6 +59025,7 @@ private:
         // that group and never one the family formed afterwards.
         uint64 groupId{0};
         std::string lastWhy;
+        unsigned headApproachFailures{0}; // ASSEMBLE deadlines missed by the head
         // The wait-for-seats line was said for this wait (#1703).
         bool headHoldSaid{false};
 
@@ -59907,13 +60358,15 @@ private:
                     away += (away.empty() ? "" : ", ") + name;
                 }
             }
-            if (!wasToDoor && stillAway && !run.enterAwaySaid)
+            if (!wasToDoor && run.phase == OverseerDecisions::RaidRunPhase::Enter &&
+                stillAway && !run.enterAwaySaid)
                 LOG_INFO("module.overseer",
                          "overseer: raid run for family '{}' goes in without {} raider(s) "
                          "still away from the {} door: {}",
                          roster.family, stillAway, door->name, away);
             if (!wasToDoor)
-                run.enterAwaySaid = true;
+                run.enterAwaySaid =
+                    run.phase == OverseerDecisions::RaidRunPhase::Enter;
             run.seatsWalking.clear();
             run.doorStepSaid.clear();
             run.doorStepRefusedSaid.clear();
@@ -60090,6 +60543,7 @@ private:
             Group* group = head ? head->GetGroup() : nullptr;
             facts.raidFormed = group && group->isRaidGroup();
             facts.heldSeconds = run.phaseSince ? long(std::time(nullptr) - run.phaseSince) : 0;
+            facts.headApproachFailures = run.headApproachFailures;
             facts.stoneSummonPending = !run.stoneRowSource.empty();
 
             std::map<std::string, unsigned> seats;
@@ -60249,7 +60703,8 @@ private:
                     OverseerDecisions::RaidBindVerdictFor(bindFacts);
                 misSavedNow.insert(verdict.misSaved.begin(), verdict.misSaved.end());
                 // Kept while the raid is outside; once inside the row is history.
-                if (run.phase == RaidRunPhase::Assemble || run.phase == RaidRunPhase::Enter ||
+                if (run.phase == RaidRunPhase::Assemble || run.phase == RaidRunPhase::Restage ||
+                    run.phase == RaidRunPhase::Enter ||
                     run.phase == RaidRunPhase::Form)
                 {
                     run.misSaved = verdict.misSaved;
@@ -60894,6 +61349,18 @@ private:
             }
             else
                 run.headHoldSaid = false;
+
+            if (step.releaseHeadAim)
+            {
+                if (run.headApproachFailures <
+                    OverseerDecisions::RAID_HEAD_APPROACH_MAX_FAILURES)
+                    ++run.headApproachFailures;
+                std::string const stageAim = OverseerDecisions::TravelAimAtPosition(
+                    door->outsideMapId, door->stageX, door->stageY, door->stageZ);
+                if (!stageAim.empty())
+                    _travelAims.ReleaseRunAim(roster.leader, stageAim,
+                                              "the raid head missed the staging deadline");
+            }
 
             if (step.aimStaging || step.aimDoor)
             {
@@ -93067,6 +93534,10 @@ private:
     bool _lockpickSpotsLoaded = false;
     std::vector<OverseerDecisions::TrainerSpot> _lockpickSpots;
     std::vector<float> _lockpickSpotZs;
+    std::vector<uint32> _lockpickSpotEntries;
+    std::vector<uint32> _lockpickSpotRequirements;
+    std::vector<uint32> _lockpickSpotSpawnIds;
+    std::map<std::string, std::pair<uint32, std::set<uint32>>> _lockpickRejectedSpawns;
     std::map<std::string, WorldPosition> _guildLockpickAim;
     uint32 _recipeManualTimer = 0;
     // WHEN A DEAD CHARACTER WAS FIRST SEEN STILL WAITING TO RELEASE, by name.
@@ -93099,6 +93570,13 @@ private:
     std::map<std::string, std::pair<int64, bool>> _revivalHoldUntil;
     // When each character in lava was last sent toward dry ground.
     std::map<std::string, time_t> _wadeIssuedAt;
+    // quest -> its exploration trigger ids, from areatrigger_involvedrelation, read
+    // once by DriveQuestExploration (wow-overseer#3205).
+    std::map<uint32, std::vector<uint32>> _explorationTriggers;
+    bool _explorationTriggersRead = false;
+    // Held members already told they walk out of the water (#1790): one line
+    // per wade, not one per poll. Cleared once the member is out or unheld.
+    std::set<std::string> _heldWadeLogged;
     // When each character was last sent out of lava and how many repeats that
     // wade carried (#1638). Outlives the wade itself, which _wadeIssuedAt does
     // not; dropped once the repeat window has passed. Lost on restart, which
