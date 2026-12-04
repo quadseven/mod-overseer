@@ -10839,6 +10839,33 @@ struct FetchLimits
 std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
                             FetchLimits const& limits, bool regrouping);
 
+// A WALK BACK THAT MOVES AND GETS NO NEARER (wow-overseer#3537). The follow
+// drive's stall asks whether the member moved, so a member that keeps moving
+// while its leader keeps moving away reads as walking back for ever, holds off
+// every fetch, and past the regroup cap is waited for by nobody. This asks the
+// other question: is it nearer the leader than it has ever been on this walk?
+struct WalkBackState
+{
+    RatchetState nearest;  // the smallest gap so far, and when it was last beaten
+    float lastYards{0.f};
+    time_t polledAt{0};    // zero until the first reading
+};
+
+struct WalkBackLimits
+{
+    float gatheredYards{0.f};  // at or inside this the walk back is over
+    float closeYards{0.f};     // a new nearest has to beat the old one by this
+    float leapYards{0.f};      // a gap this much wider in one poll is a new walk
+    time_t windowSeconds{0};   // how long without a new nearest is too long
+};
+
+// True when the walk has gone a whole window without a new nearest gap.
+// `walkingBack` false (not measured, dead, held, on its own errand) forgets the
+// walk. So does a silence longer than the window, and a one-poll leap (the
+// leader hearthed or took a portal): neither says anything about the member.
+bool WalkBackNotClosing(WalkBackState& state, bool walkingBack, float yards,
+                        time_t now, WalkBackLimits const& limits);
+
 // WHAT ONE POLL DOES WITH A FETCH ALREADY UNDER WAY.
 enum class FetchStep : std::uint8_t
 {
