@@ -28819,6 +28819,21 @@ char const* HuntStepWord(HuntStep step)
     return "unknown";
 }
 
+char const* HuntQuestSlotWhy(HuntQuestSlotFacts const& facts)
+{
+    if (!facts.questNeedsIt)
+        return "no quest in the log needs it";
+    if (!facts.allowed)
+        return "the core does not allow this character the item";
+    if (!facts.listed)
+        return "it is not on this character's quest loot list";
+    if (facts.slotLooted)
+        return "its slot is already marked looted";
+    if (!facts.bagHasRoom)
+        return "no bag can store it";
+    return "it was listed, allowed and storable, and the take left it";
+}
+
 namespace
 {
 float PadFlatYards(MailWalkPoint const& a, MailWalkPoint const& b)

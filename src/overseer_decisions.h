@@ -31614,6 +31614,22 @@ HuntStep HuntNext(HuntPollFacts const& facts);
 // "looting", "nodrop".
 char const* HuntStepWord(HuntStep step);
 
+// WHY A CORPSE KEPT A QUEST ITEM (#1809). On wow-dev on 2026-12-04 five corpses
+// offering a quest item gave a hunter nothing, and the loot line said only
+// "0 entry(ies) taken". These are the walls between a corpse's quest slot and
+// the looter's bags, each read from the core after the takes were sent.
+struct HuntQuestSlotFacts
+{
+    bool questNeedsIt{false};  // Player::HasQuestForItem
+    bool allowed{false};       // LootItem::AllowedForPlayer
+    bool listed{false};        // on the corpse's quest loot list for this looter
+    bool slotLooted{false};    // that list entry or the item is marked looted
+    bool bagHasRoom{false};    // Player::CanStoreNewItem
+};
+
+// The first wall that holds, in the order above, as words for the log line.
+char const* HuntQuestSlotWhy(HuntQuestSlotFacts const& facts);
+
 // ------------------------------- two levels joined by a teleport pad (2026-10-09) --
 //
 // ACHERUS FLOATS OVER THE DEATH KNIGHT'S STARTING ZONE IN TWO DECKS: the Hall of
