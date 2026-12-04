@@ -19840,15 +19840,52 @@ private:
     // its map, in yards: a continent's width, as the trainer walk's is.
     static constexpr float GUILD_LOCKPICK_WALK_YARDS = 6000.0f;
 
+    // Lock.dbc is the runtime source of each practice chest's required skill.
+    // The world database has only overrides, so an absent DBC case is not a
+    // reason to aim a rogue at that chest.
+    static std::optional<uint32> LockpickRequirement(uint32 entry)
+    {
+        GameObjectTemplate const* chest = sObjectMgr->GetGameObjectTemplate(entry);
+        if (!chest || chest->type != GAMEOBJECT_TYPE_CHEST)
+            return std::nullopt;
+        LockEntry const* lock = sLockStore.LookupEntry(chest->GetLockId());
+        if (!lock)
+            return std::nullopt;
+        for (uint8 i = 0; i < MAX_LOCK_CASE; ++i)
+            if (lock->Type[i] == LOCK_KEY_SKILL &&
+                SkillByLockType(LockType(lock->Index[i])) == SKILL_LOCKPICKING)
+                return lock->Skill[i];
+        return std::nullopt;
+    }
+
+    std::set<uint32>& RejectedLockpickSpawns(std::string const& name, uint32 skill)
+    {
+        auto& [atSkill, spawns] = _lockpickRejectedSpawns[name];
+        if (atSkill != skill)
+        {
+            atSkill = skill;
+            spawns.clear();
+        }
+        return spawns;
+    }
+
     // The predicate the zone sweep runs over each gameobject: a spawned,
     // matching-entry lockbox in the bot's own map and zone.
     struct LockboxNearbyCheck
     {
         Player const* from;
         float range;
+        uint32 skill;
+        std::set<uint32> const* rejectedSpawns;
         bool operator()(GameObject* go) const
         {
             if (!go || !go->isSpawned())
+                return false;
+            if (rejectedSpawns && rejectedSpawns->count(go->GetSpawnId()))
+                return false;
+            std::optional<uint32> const requirement = LockpickRequirement(go->GetEntry());
+            if (!requirement || !OverseerDecisions::LockpickPracticeTarget(
+                                    go->GetEntry(), skill, *requirement))
                 return false;
             return OverseerDecisions::IsLockpickTargetCandidate(go->GetEntry(),
                                                                 go->isSpawned(),
@@ -19863,19 +19900,24 @@ private:
     // skillup list on success); the cast and the skill read-back below decide
     // whether this object actually trained, and a spent object is simply not
     // chosen again while its respawn holds.
-    static GameObject* FindNearestLockpickTarget(Player* bot)
+    static GameObject* FindNearestLockpickTarget(Player* bot, uint32 skill,
+                                                  std::set<uint32> const& rejectedSpawns)
     {
         std::list<GameObject*> found;
-        LockboxNearbyCheck check{bot, LOCKPICK_SWEEP_YARDS};
+        LockboxNearbyCheck check{bot, LOCKPICK_SWEEP_YARDS, skill, &rejectedSpawns};
         Acore::GameObjectListSearcher<LockboxNearbyCheck> searcher(bot, found, check);
         Cell::VisitObjects(bot, searcher, LOCKPICK_SWEEP_YARDS);
         GameObject* nearest = nullptr;
+        uint32 bestRequirement = 0;
         float nearestYards = std::numeric_limits<float>::max();
         for (GameObject* go : found)
         {
+            uint32 const requirement = LockpickRequirement(go->GetEntry()).value_or(0);
             float const d = bot->GetDistance(go);
-            if (d < nearestYards)
+            if (requirement > bestRequirement ||
+                (requirement == bestRequirement && d < nearestYards))
             {
+                bestRequirement = requirement;
                 nearestYards = d;
                 nearest = go;
             }
@@ -19923,7 +19965,8 @@ private:
             // level by itself, so reading it here read "at the cap" for every
             // rogue on the first poll and cleared the errand before one cast.
             uint32 const level = bot->GetLevel();
-            if (OverseerDecisions::ShouldClearLockpickErrand(bot->GetPureSkillValue(SKILL_LOCKPICKING), level))
+            uint32 const skill = bot->GetPureSkillValue(SKILL_LOCKPICKING);
+            if (OverseerDecisions::ShouldClearLockpickErrand(skill, level))
             {
                 ClearLockpickErrand(name);
                 LOG_INFO("module.overseer",
@@ -19934,7 +19977,8 @@ private:
                 continue;
             }
 
-            GameObject* target = FindNearestLockpickTarget(bot);
+            std::set<uint32>& rejected = RejectedLockpickSpawns(name, skill);
+            GameObject* target = FindNearestLockpickTarget(bot, skill, rejected);
             bool const hasTarget = (target != nullptr);
             float const dist = hasTarget ? bot->GetDistance(target) : std::numeric_limits<float>::max();
             bool const inReach = hasTarget && dist <= LOCKPICK_REACH_YARDS;
@@ -19984,9 +20028,10 @@ private:
             }
             else
             {
+                rejected.insert(target->GetSpawnId());
                 LOG_INFO("module.overseer",
                          "overseer: '{}' cast Pick Lock at {} ({}) and Lockpicking "
-                         "did not rise ({}/{}); leaving the errand standing",
+                         "did not rise ({}/{}); leaving the errand standing and this box",
                          name, target->GetName(), static_cast<uint32>(target->GetEntry()),
                          static_cast<uint32>(before), static_cast<uint32>(after));
             }
@@ -20011,13 +20056,28 @@ private:
     void LoadLockpickSpots()
     {
         _lockpickSpotsLoaded = true;
+        std::set<uint32> loggedEntries;
         for (auto const& spawn : sObjectMgr->GetAllGOData())
         {
             GameObjectData const& data = spawn.second;
             if (!OverseerDecisions::IsLockpickTargetEntry(data.id))
                 continue;
+            std::optional<uint32> const requirement = LockpickRequirement(data.id);
+            if (!requirement)
+                continue;
+            if (loggedEntries.insert(data.id).second)
+            {
+                GameObjectTemplate const* chest = sObjectMgr->GetGameObjectTemplate(data.id);
+                LOG_INFO("module.overseer",
+                         "overseer: guild lockpicking - practice chest {} '{}' requires {} "
+                         "Lockpicking from Lock.dbc",
+                         data.id, chest->name, *requirement);
+            }
             _lockpickSpots.push_back({data.mapid, data.posX, data.posY});
             _lockpickSpotZs.push_back(data.posZ);
+            _lockpickSpotEntries.push_back(data.id);
+            _lockpickSpotRequirements.push_back(*requirement);
+            _lockpickSpotSpawnIds.push_back(spawn.first);
         }
         LOG_INFO("module.overseer",
                  "overseer: guild lockpicking - {} practice box spawn(s) cached",
@@ -20065,14 +20125,26 @@ private:
                                                           skill, bot->GetLevel()))
                 continue;
 
-            GameObject* target = FindNearestLockpickTarget(bot);
+            std::set<uint32>& rejected = RejectedLockpickSpawns(name, skill);
+            GameObject* target = FindNearestLockpickTarget(bot, skill, rejected);
             bool const hasTarget = (target != nullptr);
             bool const inReach =
                 hasTarget && bot->GetDistance(target) <= LOCKPICK_REACH_YARDS;
             std::vector<OverseerDecisions::TrainerSpot> mapSpots;
             std::vector<std::size_t> mapSpotAt;
+            uint32 bestRequirement = 0;
             for (std::size_t i = 0; i < _lockpickSpots.size(); ++i)
-                if (_lockpickSpots[i].mapId == bot->GetMapId())
+                if (_lockpickSpots[i].mapId == bot->GetMapId() &&
+                    !rejected.count(_lockpickSpotSpawnIds[i]) &&
+                    OverseerDecisions::LockpickPracticeTarget(
+                        _lockpickSpotEntries[i], skill, _lockpickSpotRequirements[i]))
+                    bestRequirement = std::max(bestRequirement, _lockpickSpotRequirements[i]);
+            for (std::size_t i = 0; i < _lockpickSpots.size(); ++i)
+                if (_lockpickSpots[i].mapId == bot->GetMapId() &&
+                    !rejected.count(_lockpickSpotSpawnIds[i]) &&
+                    _lockpickSpotRequirements[i] == bestRequirement &&
+                    OverseerDecisions::LockpickPracticeTarget(
+                        _lockpickSpotEntries[i], skill, _lockpickSpotRequirements[i]))
                 {
                     mapSpots.push_back(_lockpickSpots[i]);
                     mapSpotAt.push_back(i);
@@ -20123,7 +20195,12 @@ private:
                      after > before ? "rose" : "did not rise", static_cast<uint32>(before),
                      static_cast<uint32>(after));
             if (after > before)
+            {
+                rejected.clear();
                 RecordEvent(bot, "lockpick", 1804, "Pick Lock", "skill rose at a world lockbox");
+            }
+            else
+                rejected.insert(target->GetSpawnId());
         }
     }
 
@@ -93412,6 +93489,10 @@ private:
     bool _lockpickSpotsLoaded = false;
     std::vector<OverseerDecisions::TrainerSpot> _lockpickSpots;
     std::vector<float> _lockpickSpotZs;
+    std::vector<uint32> _lockpickSpotEntries;
+    std::vector<uint32> _lockpickSpotRequirements;
+    std::vector<uint32> _lockpickSpotSpawnIds;
+    std::map<std::string, std::pair<uint32, std::set<uint32>>> _lockpickRejectedSpawns;
     std::map<std::string, WorldPosition> _guildLockpickAim;
     uint32 _recipeManualTimer = 0;
     // WHEN A DEAD CHARACTER WAS FIRST SEEN STILL WAITING TO RELEASE, by name.

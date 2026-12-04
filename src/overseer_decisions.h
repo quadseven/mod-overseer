@@ -32220,9 +32220,15 @@ DungeonRunReport BuildDungeonRunReport(DungeonRunFacts const& run,
 std::size_t RecoveriesPerHour(std::vector<time_t> const& remedyTimes,
                               time_t now, time_t windowSeconds = 3600);
 
-// Whether `entry` is one of the live lockbox entries DriveLockpick trains on
-// (the 1-100 open-world bracket, entries from the pinned world database).
+// Whether `entry` is one of the open-world practice chests verified in the
+// world database. The adapter also checks its Lock.dbc skill requirement.
 bool IsLockpickTargetEntry(std::uint32_t entry);
+
+// A candidate whose Lock.dbc requirement the rogue meets can train until it
+// goes grey. The first practice boxes stop at 100; later outdoor footlockers
+// use their DBC requirement and stop 100 points above it, or at 250.
+bool LockpickPracticeTarget(std::uint32_t entry, std::uint32_t skill,
+                            std::uint32_t requiredSkill);
 
 // Whether a lockbox makes a lockpick target: a matching entry that is spawned,
 // in the bot's zone and within reach. The adapter feeds this three of its four
@@ -32261,10 +32267,8 @@ LockpickErrandStep DecideLockpickErrand(bool hasTarget, bool inReach,
 bool LockpickErrandApplies(bool rosterErrand, bool naturalGuildMember, bool rogue,
                            bool knowsPickLock, std::uint32_t skill, std::uint32_t level);
 
-// A lock-5 box teaches Lockpicking from its own requirement up to about 100
-// (the 1-100 open-world bracket of #445), so below this the boxes still teach
-// and from it up they do not, and a natural rogue stops walking to them.
-constexpr std::uint32_t LOCKPICK_OPEN_WORLD_SKILL_CEILING = 100u;
+// Outdoor practice stops at 250. The 250-300 bracket belongs to a dungeon run.
+constexpr std::uint32_t LOCKPICK_OPEN_WORLD_SKILL_CEILING = 250u;
 bool LockpickBracketOpen(std::uint32_t skill);
 
 // The decision for one natural guild rogue on one poll. Idle: nothing to do now
