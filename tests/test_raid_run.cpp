@@ -503,6 +503,94 @@ void AssembleWaitsForTheRaidThenForNobodyForever()
     Check("a seat that logged in during ASSEMBLE is still invited", latecomers.form);
 }
 
+void AHeadThatNeverReachesStagingLeavesAssembleWithoutEndingTheOrder()
+{
+    RaidRunFacts facts = Ready();
+    facts.headAssembled = false;
+    facts.assembled = 37;
+    facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS - 1;
+    RaidRunStep const walking = StepRaidRun(RaidRunPhase::Assemble, facts);
+    CheckPhase("the head still has the ordinary approach window", walking.phase,
+               RaidRunPhase::Assemble);
+    Check("the approach is still aimed at staging", walking.aimStaging);
+
+    facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS;
+    RaidRunStep const timedOut = StepRaidRun(RaidRunPhase::Assemble, facts);
+    CheckPhase("the missed approach enters the recovery phase", timedOut.phase,
+               RaidRunPhase::Restage);
+    Check("a head missing the staging deadline leaves ASSEMBLE without ending the order",
+          timedOut.phase != RaidRunPhase::Assemble && timedOut.phase != RaidRunPhase::Idle &&
+              !timedOut.release && !timedOut.quorumEnds);
+    Check("only the failed head travel aim is retired", timedOut.releaseHeadAim);
+    Check("the failed approach stops walking the head and seats",
+          !timedOut.aimStaging && !timedOut.aimSeats);
+    Check("the recovery reason names the missing head and staging point",
+          std::string(timedOut.why).find("head") != std::string::npos &&
+              std::string(timedOut.why).find("staging") != std::string::npos);
+
+    facts.awayOnOtherMap = 1;
+    facts.heldSeconds = RaidAssembleWaitSeconds(1) - 1;
+    CheckPhase("an overseas seat extends the head approach window",
+               StepRaidRun(RaidRunPhase::Assemble, facts).phase,
+               RaidRunPhase::Assemble);
+    facts.heldSeconds = RaidAssembleWaitSeconds(1);
+    CheckPhase("the extended deadline is still bounded",
+               StepRaidRun(RaidRunPhase::Assemble, facts).phase,
+               RaidRunPhase::Restage);
+
+    facts.awayOnOtherMap = 0;
+    facts.headApproachFailures = 1; // the adapter counted the first deadline
+    facts.heldSeconds = OverseerDecisions::RAID_HEAD_RESTAGE_WAIT_SECONDS - 1;
+    RaidRunStep const resting = StepRaidRun(RaidRunPhase::Restage, facts);
+    CheckPhase("restaging waits before retrying the failed route", resting.phase,
+               RaidRunPhase::Restage);
+    Check("the quiet recovery has no repeated aim or raid release",
+          !resting.aimStaging && !resting.aimSeats && !resting.releaseHeadAim &&
+              !resting.release);
+    Check("the raid still owns its party while it rests",
+          OverseerDecisions::RaidRunOwnsTheParty(RaidRunPhase::Restage));
+    CheckString("the timeline names the recovery phase",
+                OverseerDecisions::RaidRunPhaseName(RaidRunPhase::Restage), "RESTAGE");
+
+    facts.heldSeconds = OverseerDecisions::RAID_HEAD_RESTAGE_WAIT_SECONDS;
+    RaidRunStep const retry = StepRaidRun(RaidRunPhase::Restage, facts);
+    CheckPhase("the retry returns to assembly after the recovery wait", retry.phase,
+               RaidRunPhase::Assemble);
+    Check("the same raid begins a fresh head and seat approach",
+          retry.aimStaging && retry.aimSeats && !retry.release);
+
+    facts.headApproachFailures =
+        OverseerDecisions::RAID_HEAD_APPROACH_MAX_FAILURES - 1;
+    facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS;
+    RaidRunStep const lastMiss = StepRaidRun(RaidRunPhase::Assemble, facts);
+    CheckPhase("the last missed approach still leaves ASSEMBLE", lastMiss.phase,
+               RaidRunPhase::Restage);
+    Check("the last miss says automatic retries are exhausted",
+          std::string(lastMiss.why).find("exhausted") != std::string::npos);
+    facts.headApproachFailures =
+        OverseerDecisions::RAID_HEAD_APPROACH_MAX_FAILURES;
+    facts.heldSeconds = 12 * 60 * 60;
+    RaidRunStep const exhausted = StepRaidRun(RaidRunPhase::Restage, facts);
+    CheckPhase("the bad route stops automatic reissues after its retry budget",
+               exhausted.phase, RaidRunPhase::Restage);
+    Check("the exhausted hold keeps the order and raid without another aim",
+          !exhausted.release && !exhausted.releaseHeadAim && !exhausted.aimStaging &&
+              !exhausted.aimSeats);
+
+    facts.headAssembled = true;
+    facts.assembled = facts.inWorld;
+    facts.heldSeconds = 12 * 60 * 60;
+    CheckPhase("a head manually reaching staging resumes the exhausted raid",
+               StepRaidRun(RaidRunPhase::Restage, facts).phase,
+               RaidRunPhase::Assemble);
+    facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS - 1;
+    RaidRunStep const arrived = StepRaidRun(RaidRunPhase::Assemble, facts);
+    CheckPhase("a head arriving before the deadline enters normally", arrived.phase,
+               RaidRunPhase::Enter);
+    Check("the ordinary entry knocks members and keeps the raid", arrived.knockMembers &&
+          !arrived.release && !arrived.releaseHeadAim);
+}
+
 // #1703: a head already at the staging point is not re-claimed every poll.
 void AHeadAtTheStagingPointIsNotWalkedAgain()
 {
@@ -1104,6 +1192,7 @@ int main()
     AnOrderFormsFirstAndKeepsFormingWhileSeatsCanJoin();
     AFormedRaidUnderTheQuorumHoldsInFormAndSaysSo();
     AssembleWaitsForTheRaidThenForNobodyForever();
+    AHeadThatNeverReachesStagingLeavesAssembleWithoutEndingTheOrder();
     AHeadAtTheStagingPointIsNotWalkedAgain();
     TheHeadWaitLogNamesTheQuorumAndResetsAfterEachWait();
     FarHeldSeatsDoNotKeepAnOtherwiseAssembledRaidWaiting();

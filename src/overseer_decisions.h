@@ -21476,6 +21476,13 @@ constexpr float RAID_ASSEMBLE_YARDS = 40.f;
 // wait the raid goes with whoever is there, and the log names who was not.
 constexpr long RAID_FORM_WAIT_SECONDS = 2 * 60;
 constexpr long RAID_ASSEMBLE_WAIT_SECONDS = 15 * 60;
+// After a head misses the ASSEMBLE approach deadline, stop its failed travel
+// aim and let the existing raid rest before trying that door walk again.
+constexpr long RAID_HEAD_RESTAGE_WAIT_SECONDS = 5 * 60;
+// The first walk plus two retries are enough to distinguish a slow approach
+// from a route that cannot be walked; keep the raid and order, but stop
+// reissuing the same aim after the third miss.
+constexpr unsigned RAID_HEAD_APPROACH_MAX_FAILURES = 3;
 // A raider still on another continent is on a boat or a zeppelin with a long
 // road behind it, so ASSEMBLE waits this much longer while any raid member in
 // the world stands on a map that is neither the door's outside map nor its
@@ -21564,6 +21571,7 @@ enum class RaidRunPhase : std::uint8_t
     Idle,      // no order, or the order ended
     Form,      // the head's group is converted and the seats invited
     Assemble,  // the head walks to the staging point and the raid gathers
+    Restage,   // the head missed staging; hold the raid before another approach
     Enter,     // the head stands on the door; members are knocked through, he goes last
     Hold,      // inside at the entrance, the brain off: gather, rez, rest, mark the tank (#640)
     Clear,     // the dungeon brain is armed on the head and the raid clears (#640)
@@ -21627,6 +21635,7 @@ struct RaidRunFacts
     // nothing else walks them back (#1753).
     unsigned livingOutside{0};
     bool headAssembled{false};
+    unsigned headApproachFailures{0}; // missed staging deadlines this run
     bool headInside{false};
     // How long the current phase has held, in seconds.
     long heldSeconds{0};
@@ -21677,6 +21686,7 @@ struct RaidRunStep
     RaidRunPhase phase{RaidRunPhase::Idle};
     bool form{false};         // convert, invite and seat this poll
     bool aimStaging{false};   // the head walks to the staging point
+    bool releaseHeadAim{false}; // RESTAGE: let go of only the timed-out run aim
     bool headHolds{false};    // the head stands at the staging point, waiting for seats (#1703)
     bool aimSeats{false};     // every other raider in the world walks there too (#765)
     bool aimDoor{false};      // the head walks onto the door
