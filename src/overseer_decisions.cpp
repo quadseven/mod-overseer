@@ -7371,6 +7371,11 @@ std::string LootCouncilMasterKey(std::uint64_t sourceGuid, unsigned slot)
     return "ml:" + std::to_string(sourceGuid) + ":" + std::to_string(slot);
 }
 
+bool LootCouncilCorpseLost(long secondsSinceOpened)
+{
+    return secondsSinceOpened >= LOOT_COUNCIL_CORPSE_REACH_SECONDS;
+}
+
 namespace
 {
 
