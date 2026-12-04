@@ -29362,19 +29362,26 @@ std::size_t RecoveriesPerHour(std::vector<time_t> const& remedyTimes,
 
 bool IsLockpickTargetEntry(std::uint32_t entry)
 {
-    // The live lockbox entries DriveLockpick trains on, for the 1-100
-    // open-world bracket. These are gameobject_template entries from the
-    // pinned world database and must be verified against it before this drive
-    // can find anything. An entry that does not match the live database fails
-    // safe: FindNearestLockpickTarget finds nothing, the errand stands, and the
-    // bot walks nowhere. Do not ship a guess here.
-    // Buccaneer's Strongbox (the Barrens shore, 123330-123333) and Practice
-    // Lockbox (Redridge, 178244-178246): chest-type gameobjects whose lock is
-    // lock 5, the one the bracket-1 lockpicker practices on. The entries this
-    // table held before (1660 and 1733) read back from the world database as a
-    // generic "Silverpine" object and a "Silver Vein" mining node, so the drive
-    // never had a lockbox to find (mod-overseer#1440).
-    return (entry >= 123330u && entry <= 123333u) || (entry >= 178244u && entry <= 178246u);
+    // Entries verified as spawned practice chests in gameobject_template and
+    // gameobject: the first two ranges teach 1-100; the later entries are the
+    // battered, waterlogged, dented, mossy and Scarlet footlockers used after
+    // 100. Lock.dbc, read by the adapter, decides their actual requirements.
+    return (entry >= 123330u && entry <= 123333u)
+        || (entry >= 178244u && entry <= 178246u)
+        || (entry >= 179486u && entry <= 179494u)
+        || (entry >= 179496u && entry <= 179498u);
+}
+
+bool LockpickPracticeTarget(std::uint32_t entry, std::uint32_t skill,
+                            std::uint32_t requiredSkill)
+{
+    if (!IsLockpickTargetEntry(entry) || skill >= LOCKPICK_OPEN_WORLD_SKILL_CEILING
+        || skill < requiredSkill)
+        return false;
+    if (entry < 179486u)
+        return skill < 100u;
+    // A zero requirement is not evidence of a usable Lockpicking case.
+    return requiredSkill > 0u && skill >= 100u && skill - requiredSkill < 100u;
 }
 
 bool IsLockpickTargetCandidate(std::uint32_t entry, bool spawned, bool sameZone,

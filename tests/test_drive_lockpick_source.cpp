@@ -64,7 +64,7 @@ int main()
         return Fail("cannot find DriveLockpick");
 
     // No target: the null pointer becomes hasTarget=false and is decided.
-    std::size_t const find = drive.find("FindNearestLockpickTarget(bot)");
+    std::size_t const find = drive.find("FindNearestLockpickTarget(bot, skill, rejected)");
     std::size_t const has = drive.find("hasTarget = (target != nullptr)", find);
     std::size_t const decide = drive.find("DecideLockpickErrand(hasTarget", has);
     if (find == std::string::npos || has == std::string::npos || decide == std::string::npos)
@@ -89,6 +89,8 @@ int main()
         return Fail("the cast must be judged by the Lockpicking skill read-back");
     if (afterCast.find("did not rise") == std::string::npos)
         return Fail("a cast with no skill-up must be logged as leaving the errand standing");
+    if (afterCast.find("rejected.insert(target->GetSpawnId())") == std::string::npos)
+        return Fail("a cast with no skill-up must stop practice at that box");
     if (afterCast.find("ClearLockpickErrand") != std::string::npos)
         return Fail("a failed or unrewarded cast must not clear the errand");
 

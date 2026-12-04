@@ -17,6 +17,7 @@
 using OverseerDecisions::DecideNaturalLockpick;
 using OverseerDecisions::LockpickBracketOpen;
 using OverseerDecisions::LockpickErrandApplies;
+using OverseerDecisions::LockpickPracticeTarget;
 using OverseerDecisions::NaturalLockpickStep;
 
 namespace
@@ -74,7 +75,27 @@ int main()
     // The bracket the practice boxes teach.
     Check("Lockpicking 1 is inside the box bracket", LockpickBracketOpen(1u));
     Check("Lockpicking 99 is inside the box bracket", LockpickBracketOpen(99u));
-    Check("Lockpicking 100 is past the box bracket", !LockpickBracketOpen(100u));
+    Check("Lockpicking 100 is inside the next box bracket", LockpickBracketOpen(100u));
+    Check("Lockpicking 249 is inside the last outdoor bracket", LockpickBracketOpen(249u));
+    Check("Lockpicking 250 is past the outdoor brackets", !LockpickBracketOpen(250u));
+    Check("a first-bracket box is not chosen after 100",
+          !LockpickPracticeTarget(123330u, 100u, 5u));
+    Check("a later box waits until its DBC lock requirement is met",
+          !LockpickPracticeTarget(179486u, 99u, 100u));
+    Check("a later box can teach from its DBC lock requirement",
+          LockpickPracticeTarget(179486u, 100u, 100u));
+    Check("a higher requirement box waits for the next skill bracket",
+          !LockpickPracticeTarget(179488u, 149u, 150u));
+    Check("a higher requirement box opens at the next skill bracket",
+          LockpickPracticeTarget(179488u, 150u, 150u));
+    Check("a later box is left after its practice range",
+          !LockpickPracticeTarget(179486u, 200u, 100u));
+    Check("a 200-requirement box teaches below 250",
+          LockpickPracticeTarget(179498u, 249u, 200u));
+    Check("an unknown object is never a practice box",
+          !LockpickPracticeTarget(9999u, 200u, 200u));
+    Check("an unverified footlocker is never a practice box",
+          !LockpickPracticeTarget(179495u, 200u, 200u));
 
     // One poll of a natural guild rogue: (bracketOpen, hasTarget, inReach,
     // inCombat, moving, hasSpotOnMap).
