@@ -18329,6 +18329,7 @@ char const* RaidRunPhaseName(RaidRunPhase phase)
         case RaidRunPhase::Idle:     return "IDLE";
         case RaidRunPhase::Form:     return "FORM";
         case RaidRunPhase::Assemble: return "ASSEMBLE";
+        case RaidRunPhase::Restage:  return "RESTAGE";
         case RaidRunPhase::Enter:    return "ENTER";
         case RaidRunPhase::Hold:     return "HOLD";
         case RaidRunPhase::Clear:    return "CLEAR";
@@ -18937,6 +18938,18 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
             bool const onlyFarHeldMissing =
                 !allPresent && facts.heldTooFar == facts.inWorld - facts.assembled &&
                 facts.addable == 0 && !facts.stoneSummonPending;
+            if (!facts.headAssembled && waitOver)
+            {
+                step.phase = RaidRunPhase::Restage;
+                step.releaseHeadAim = true;
+                step.why = facts.headApproachFailures + 1 >=
+                                   RAID_HEAD_APPROACH_MAX_FAILURES
+                    ? "the head did not reach staging before the approach wait; "
+                      "automatic door-walk retries are exhausted and the raid order stands"
+                    : "the head did not reach staging before the approach wait; "
+                      "the raid holds before trying the door walk again";
+                return step;
+            }
             if (facts.headAssembled && quorum && (allPresent || onlyFarHeldMissing || waitOver))
             {
                 step.phase = RaidRunPhase::Enter;
@@ -18987,6 +19000,44 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                            ? "waiting for the raid at the door; stragglers are summoned "
                              "at the meeting stone"
                            : "waiting for the raid at the door";
+            return step;
+        }
+
+        case RaidRunPhase::Restage:
+        {
+            if (facts.headApproachFailures >= RAID_HEAD_APPROACH_MAX_FAILURES &&
+                !facts.headAssembled)
+            {
+                step.phase = RaidRunPhase::Restage;
+                step.why = "the head missed staging on repeated walks; automatic retries "
+                           "are held while the raid order and lineup stand";
+                return step;
+            }
+            if (!facts.raidFormed)
+            {
+                step.phase = RaidRunPhase::Form;
+                step.form = true;
+                step.why = "the raid lost its group while the head's door walk rested";
+                return step;
+            }
+            if (facts.headAssembled)
+            {
+                step.phase = RaidRunPhase::Assemble;
+                step.aimSeats = true;
+                step.why = "the head reached staging while the raid rested; assembling again";
+                return step;
+            }
+            if (facts.heldSeconds >= RAID_HEAD_RESTAGE_WAIT_SECONDS)
+            {
+                step.phase = RaidRunPhase::Assemble;
+                step.aimStaging = true;
+                step.aimSeats = true;
+                step.form = facts.addable > 0;
+                step.why = "the head's door walk rested; trying staging again with the same raid";
+                return step;
+            }
+            step.phase = RaidRunPhase::Restage;
+            step.why = "the head missed staging; the raid rests before another door walk";
             return step;
         }
 

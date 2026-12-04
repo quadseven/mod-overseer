@@ -28801,17 +28801,19 @@ private:
                       : "it never took off, so it follows its leader again on foot");
     }
 
-    // IS THIS MEMBER'S RAID IN ASSEMBLE? The run walks every seat to the door
-    // through the travel column during that phase, so the follow drive's
-    // catch-up (a second writer of the same column, aimed at the leader) must
-    // not claim. Read off the per-member phase DriveRaidRun marks each poll.
+    // IS THIS MEMBER'S RAID ASSEMBLING OR RESTAGING? The run walks every seat
+    // to the door through the travel column during assembly, then holds them
+    // quiet during restaging. The follow drive's catch-up (a second writer of
+    // the same column, aimed at the leader) must not claim in either phase.
+    // Read off the per-member phase DriveRaidRun marks each poll.
     // The same holds for a living raider the run walks back to its door from
     // inside (#1753), named in _raidDoorWalkers by DriveRaidSeatWalks.
     bool RaidAssembleHolds(std::string const& name) const
     {
         auto const phase = _raidRunPhaseByMember.find(name);
         return (phase != _raidRunPhaseByMember.end() &&
-                phase->second == OverseerDecisions::RaidRunPhase::Assemble) ||
+                (phase->second == OverseerDecisions::RaidRunPhase::Assemble ||
+                 phase->second == OverseerDecisions::RaidRunPhase::Restage)) ||
                _raidDoorWalkers.count(name) > 0;
     }
 
@@ -58997,6 +58999,7 @@ private:
         // that group and never one the family formed afterwards.
         uint64 groupId{0};
         std::string lastWhy;
+        unsigned headApproachFailures{0}; // ASSEMBLE deadlines missed by the head
         // The wait-for-seats line was said for this wait (#1703).
         bool headHoldSaid{false};
 
@@ -60329,13 +60332,15 @@ private:
                     away += (away.empty() ? "" : ", ") + name;
                 }
             }
-            if (!wasToDoor && stillAway && !run.enterAwaySaid)
+            if (!wasToDoor && run.phase == OverseerDecisions::RaidRunPhase::Enter &&
+                stillAway && !run.enterAwaySaid)
                 LOG_INFO("module.overseer",
                          "overseer: raid run for family '{}' goes in without {} raider(s) "
                          "still away from the {} door: {}",
                          roster.family, stillAway, door->name, away);
             if (!wasToDoor)
-                run.enterAwaySaid = true;
+                run.enterAwaySaid =
+                    run.phase == OverseerDecisions::RaidRunPhase::Enter;
             run.seatsWalking.clear();
             run.doorStepSaid.clear();
             run.doorStepRefusedSaid.clear();
@@ -60512,6 +60517,7 @@ private:
             Group* group = head ? head->GetGroup() : nullptr;
             facts.raidFormed = group && group->isRaidGroup();
             facts.heldSeconds = run.phaseSince ? long(std::time(nullptr) - run.phaseSince) : 0;
+            facts.headApproachFailures = run.headApproachFailures;
             facts.stoneSummonPending = !run.stoneRowSource.empty();
 
             std::map<std::string, unsigned> seats;
@@ -60671,7 +60677,8 @@ private:
                     OverseerDecisions::RaidBindVerdictFor(bindFacts);
                 misSavedNow.insert(verdict.misSaved.begin(), verdict.misSaved.end());
                 // Kept while the raid is outside; once inside the row is history.
-                if (run.phase == RaidRunPhase::Assemble || run.phase == RaidRunPhase::Enter ||
+                if (run.phase == RaidRunPhase::Assemble || run.phase == RaidRunPhase::Restage ||
+                    run.phase == RaidRunPhase::Enter ||
                     run.phase == RaidRunPhase::Form)
                 {
                     run.misSaved = verdict.misSaved;
@@ -61316,6 +61323,18 @@ private:
             }
             else
                 run.headHoldSaid = false;
+
+            if (step.releaseHeadAim)
+            {
+                if (run.headApproachFailures <
+                    OverseerDecisions::RAID_HEAD_APPROACH_MAX_FAILURES)
+                    ++run.headApproachFailures;
+                std::string const stageAim = OverseerDecisions::TravelAimAtPosition(
+                    door->outsideMapId, door->stageX, door->stageY, door->stageZ);
+                if (!stageAim.empty())
+                    _travelAims.ReleaseRunAim(roster.leader, stageAim,
+                                              "the raid head missed the staging deadline");
+            }
 
             if (step.aimStaging || step.aimDoor)
             {
