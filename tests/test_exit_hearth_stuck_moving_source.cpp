@@ -27,14 +27,16 @@ int main()
     std::string const text((std::istreambuf_iterator<char>(source)),
                            std::istreambuf_iterator<char>());
 
-    std::size_t const start = text.find("case ExitMemberEffect::Action::HoldStill:");
-    std::size_t const end = text.find("case ExitMemberEffect::Action::Wait:", start);
+    std::size_t const start = text.find("case ExitHearthStep::StopFirst:");
+    std::size_t const end = text.find("case ExitHearthStep::Waiting:", start);
     if (start == std::string::npos || end == std::string::npos)
-        return Fail("cannot find the HoldStill case of the exit hearth pass");
+        return Fail("cannot find the StopFirst case of the exit hearth pass");
     std::string const stop = text.substr(start, end - start);
 
     if (text.find("std::map<std::string, std::time_t> stopFirstSince;") == std::string::npos)
         return Fail("the episode must clock how long each member has been read as moving");
+    if (text.find("= episode.stopFirstSince[name]") != std::string::npos)
+        return Fail("reading the clock with operator[] inserts a zero, which reads as stuck");
     if (stop.find("OverseerDecisions::ExitHearthStopIsStuck(") == std::string::npos)
         return Fail("the StopFirst case must ask whether the hold is stuck");
     if (stop.find("movespline->Finalized()") == std::string::npos ||

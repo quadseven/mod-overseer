@@ -23043,101 +23043,48 @@ ExitEffects ExitStep(ExitReading const& reading)
 {
     ExitEffects effects;
     effects.members.reserve(reading.members.size());
+    for (ExitMemberReading const& member : reading.members)
+    {
+        ExitMemberEffect effect;
+        effect.facts = member.facts;
+        effect.facts.doorMapKnown = reading.doorMapKnown;
+        effect.facts.doorMapId = reading.doorMapId;
+        effect.facts.familyHearthedOut = reading.familyHearthedOut;
+        effect.facts.landingWithinLeaderWalkRange = true;
+        effect.step = ExitFailureHearthStep(effect.facts);
+        effects.members.push_back(effect);
+    }
 
-    // Whether this episode has already hearthed a family member out: that
-    // member is no longer on the instance map, so the withhold no longer
-    // protects the rest of the family.
-    bool familyHearthedOut = false;
-    for (ExitMemberReading const& r : reading.members)
-        if (r.hearthedOut && r.inWorld && !r.onInsideMap)
+    // The leader ends this pass on its bind if it is about to cast, and where
+    // it stands otherwise.
+    ExitHearthLanding leaderLanding = reading.leaderStanding;
+    for (std::size_t i = 0; i < reading.members.size(); ++i)
+        if (reading.members[i].name == reading.leaderName)
         {
-            familyHearthedOut = true;
+            if (effects.members[i].step == ExitHearthStep::Cast)
+                leaderLanding = reading.leaderBind;
             break;
         }
 
     std::vector<ExitHearthStep> steps;
     steps.reserve(reading.members.size());
-
-    std::int64_t const episodeSeconds = reading.episode.now - reading.episode.since;
-
-    for (ExitMemberReading const& r : reading.members)
+    for (std::size_t i = 0; i < reading.members.size(); ++i)
     {
-        OverseerDecisions::ExitHearthFacts facts;
-        facts.inWorld = r.inWorld;
-        facts.onInsideMap = r.onInsideMap;
-        facts.alive = r.alive;
-        facts.carriesStone = r.carriesStone;
-        facts.onCooldown = r.onCooldown;
-        facts.inCombat = r.inCombat;
-        facts.moving = r.moving;
-        facts.pending = r.pending;
-        facts.attempts = r.attempts;
-        facts.doorMapKnown = r.doorMapKnown;
-        facts.doorMapId = r.doorMapId;
-        facts.bindMapId = r.bindMapId;
-        facts.failedWalkSeconds = r.failedWalkSeconds;
-        facts.familyHearthedOut = familyHearthedOut;
-        facts.standinGuest = r.standinGuest;
-        facts.landingWithinLeaderWalkRange = r.landingWithinLeaderWalkRange;
-
-        ExitHearthStep const step = OverseerDecisions::ExitFailureHearthStep(facts);
-        steps.push_back(step);
-
-        ExitMemberEffect effect;
-        effect.step = step;
-        effect.attempts = r.attempts;
-        effect.lastStep = OverseerDecisions::ExitHearthStepWord(step);
-        effect.stopFirstSince = r.stopFirstSince;
-
-        std::string const word = effect.lastStep;
-        bool const changed = r.lastStep != word;
-
-        switch (step)
+        ExitMemberReading const& member = reading.members[i];
+        ExitMemberEffect& effect = effects.members[i];
+        if (effect.step == ExitHearthStep::Cast)
         {
-            case ExitHearthStep::NotInside:
-                effect.action = ExitMemberEffect::Action::None;
-                effect.stopFirstSince = 0;
-                break;
-
-            case ExitHearthStep::Cast:
-                effect.action = ExitMemberEffect::Action::Cast;
-                effect.attempts = r.attempts + 1;
-                effect.timelineKind = "exit_hearth";
-                effect.timelineDetail =
-                    "hearth cast for " + r.name + " on map " +
-                    std::to_string(reading.episode.mapId) + " after " + reading.episode.reason + " (attempt " +
-                    std::to_string(effect.attempts) + ")";
-                effect.offContinentSealedIn = OverseerDecisions::OffContinentHearthLetThrough(facts);
-                effect.stopFirstSince = 0;
-                break;
-
-            case ExitHearthStep::StopFirst:
-                effect.action = ExitMemberEffect::Action::HoldStill;
-                if (changed)
-                    effect.stopFirstSince = reading.episode.now;
-                break;
-
-            case ExitHearthStep::Waiting:
-                effect.action = ExitMemberEffect::Action::Wait;
-                effect.stopFirstSince = 0;
-                break;
-
-            case ExitHearthStep::Impossible:
-                effect.action = ExitMemberEffect::Action::Impossible;
-                effect.stopFirstSince = 0;
-                if (changed)
-                {
-                    effect.timelineKind = "exit_no_hearth";
-                    effect.timelineDetail = OverseerDecisions::ExitHearthImpossibleReason(facts);
-                }
-                break;
+            effect.facts.landingWithinLeaderWalkRange =
+                ExitHearthLandingWithinWalkRange(member.bind, leaderLanding, reading.maxWalkYards);
+            effect.step = ExitFailureHearthStep(effect.facts);
         }
-
-        effects.members.push_back(std::move(effect));
+        effect.changed = effect.step != ExitHearthStep::NotInside &&
+                         member.lastStep != ExitHearthStepWord(effect.step);
+        if (effect.step == ExitHearthStep::Impossible)
+            effect.impossibleReason = ExitHearthImpossibleReason(effect.facts);
+        steps.push_back(effect.step);
     }
-
-    effects.episode.holdsAdoption =
-        OverseerDecisions::ExitHearthHoldsAdoption(steps, static_cast<uint32_t>(episodeSeconds));
+    effects.holdsAdoption = ExitHearthHoldsAdoption(steps, reading.episodeSeconds);
     return effects;
 }
 

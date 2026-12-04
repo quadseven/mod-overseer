@@ -25720,125 +25720,57 @@ bool ExitHearthHoldsAdoption(std::vector<ExitHearthStep> const& steps,
                              uint32_t episodeSeconds,
                              uint32_t ceilingSeconds = EXIT_HEARTH_EPISODE_SECONDS);
 
-// -- the Exiting phase as a testable module (2026-11) -------------------------
+// -- the Exiting phase's exit hearth pass as a module (#1313) -----------------
 //
-// The exit hearth decision and the effects it asks for, as a pure function:
-// pass a per-poll reading (nothing from Player, PlayerbotAI, or SQL), return
-// the effects the AzerothCore adapter applies. The adapter builds the reading
-// from the world and applies the returned effects. This module decides nothing
-// but the step each member takes and whether the episode holds adoption.
+// The adapter measures one poll as plain data and applies what comes back. The
+// module owns which step each member takes, including the two-pass landing
+// preflight against the leader, and whether the episode holds adoption.
 
-// What the adapter measures about one member this poll. Every field is plain
-// data, so a test can build it by hand and a scripted adapter can feed it in.
+// One member as read this poll. `facts` carries what is the member's own; the
+// module fills in the door map, the family's hearth state and the landing check.
 struct ExitMemberReading
 {
     std::string name;
-    bool inWorld{false};
-    bool onInsideMap{false};
-    bool alive{false};
-    bool carriesStone{false};
-    bool onCooldown{false};
-    bool inCombat{false};
-    bool moving{false};
-    bool pending{false};
-    unsigned attempts{0};
-    // The word last written for this member's step, empty when none has been
-    // written yet; the caller keeps it and passes it back each poll.
+    ExitHearthFacts facts;
+    // The step word last said for this member, empty when none has been.
     std::string lastStep;
-    // When the stop-first hold began, zero when this member is not held.
-    std::int64_t stopFirstSince{0};
-    bool hearthedOut{false};
-    bool doorMapKnown{false};
-    uint32_t doorMapId{0};
-    uint32_t bindMapId{0};
-    std::int64_t failedWalkSeconds{0};
-    bool familyHearthedOut{false};
-    bool standinGuest{false};
-    // The adapter preflights this member's landing against the leader before
-    // asking the hearth executor to move it out of the run.
-    bool landingWithinLeaderWalkRange{true};
+    // Where this member's stone lands.
+    ExitHearthLanding bind;
 };
 
-// The leader's reading: where its stone lands, or where it stands, and the
-// step this episode last assigned it.
-struct ExitLeaderReading
-{
-    std::string name;
-    bool inWorld{false};
-    // True when the leader is casting this poll, which selects the home bind
-    // as the landing; otherwise the landing is the leader's own position.
-    bool casting{false};
-    bool landingKnown{false};
-    uint32_t mapId{0};
-    uint32_t instanceId{0};
-    float x{0.f};
-    float y{0.f};
-    float z{0.f};
-};
-
-// The episode's persistent reading, carried between polls by the adapter.
-struct ExitEpisodeReading
-{
-    std::int64_t since{0};    // episode start, seconds since the epoch
-    std::int64_t now{0};      // this poll, seconds since the epoch
-    uint32_t mapId{0};        // the instance map the party left
-    bool doorMapKnown{false};
-    uint32_t doorMapId{0};    // the map the exit door lets out on
-    std::string reason{};     // why the episode began, for the timeline detail
-};
-
-// The effect asked of one member this poll.
-struct ExitMemberEffect
-{
-    ExitHearthStep step{ExitHearthStep::NotInside};
-    // What the adapter does for the member this poll.
-    enum class Action
-    {
-        None,        // nothing to do
-        Cast,        // drive the hearth executor now
-        HoldStill,   // hold it still first, cast on a later poll
-        Wait,        // a hearth is in flight, or combat has to end first
-        Impossible,  // report why it cannot hearth
-    } action{Action::None};
-    // A timeline event to write for this member, empty when there is none.
-    std::string timelineKind;
-    std::string timelineDetail;
-    // True when a successful cast is also "sealed in": the walk out has failed
-    // for long enough that a stone bound on another continent is let through.
-    bool offContinentSealedIn{false};
-    // State the caller persists for the next poll. `hearthedOut` is not here:
-    // the adapter sets it after it sees whether a cast succeeded.
-    unsigned attempts{0};
-    std::string lastStep;
-    std::int64_t stopFirstSince{0};
-};
-
-// The episode-level effect.
-struct ExitEpisodeEffect
-{
-    // Whether the IDLE coordinator holds off adopting the run this episode
-    // left behind.
-    bool holdsAdoption{false};
-};
-
-// The full per-poll reading.
 struct ExitReading
 {
     std::vector<ExitMemberReading> members;
-    ExitLeaderReading leader;
-    ExitEpisodeReading episode;
+    std::string leaderName;
+    // Where the leader's stone lands and where the leader stands. Both are
+    // unknown for a leader who is not in the world.
+    ExitHearthLanding leaderBind;
+    ExitHearthLanding leaderStanding;
+    bool doorMapKnown{false};
+    uint32_t doorMapId{0};
+    bool familyHearthedOut{false};
+    float maxWalkYards{0.f};
+    uint32_t episodeSeconds{0};
 };
 
-// The full set of effects the adapter applies.
+struct ExitMemberEffect
+{
+    ExitHearthStep step{ExitHearthStep::NotInside};
+    // The facts the step was judged on.
+    ExitHearthFacts facts;
+    // True when the step differs from the one last said.
+    bool changed{false};
+    // Why no hearth is possible, set for an Impossible step.
+    std::string impossibleReason;
+};
+
 struct ExitEffects
 {
+    // One per member, in the order read.
     std::vector<ExitMemberEffect> members;
-    ExitEpisodeEffect episode;
+    bool holdsAdoption{false};
 };
 
-// The Exiting phase's exit hearth decision, pure: it reads nothing from the
-// world and writes nothing to it. Given a per-poll reading it returns the
-// effects the AzerothCore adapter applies.
 ExitEffects ExitStep(ExitReading const& reading);
 
 // -- an evacuation the ground cannot finish hearths out (2026-10-08) ---------

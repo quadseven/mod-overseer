@@ -434,151 +434,107 @@ void AnUnformattableDoorAimIsRefusedByEveryAdapter()
               true);
 }
 
-// EXIT STEP MODULE INTERFACE: the pure per-poll decision and its effects.
+// EXIT STEP MODULE INTERFACE (#1313): a scripted adapter feeds one poll in.
 
+// A member standing inside, able to cast, whose stone lands beside the leader's.
+OverseerDecisions::ExitMemberReading ReadyMember(char const* name)
+{
+    OverseerDecisions::ExitMemberReading m;
+    m.name = name;
+    m.facts.inWorld = true;
+    m.facts.onInsideMap = true;
+    m.facts.alive = true;
+    m.facts.carriesStone = true;
+    m.bind = {true, 0, 0, 10.f, 0.f, 0.f};
+    return m;
+}
+
+OverseerDecisions::ExitReading ReadingWithLeaderCasting()
+{
+    OverseerDecisions::ExitReading reading;
+    reading.leaderName = "Lead";
+    reading.leaderBind = {true, 0, 0, 0.f, 0.f, 0.f};
+    reading.leaderStanding = {true, 43, 7, 5000.f, 0.f, 0.f};
+    reading.maxWalkYards = 100.f;
+    reading.episodeSeconds = 100;
+    reading.members.push_back(ReadyMember("Lead"));
+    return reading;
+}
 
 void ACastMemberIsCastFor()
 {
-    OverseerDecisions::ExitReading reading;
-    reading.episode.since = 1000;
-    reading.episode.now = 2000;
-    reading.episode.mapId = 43;
-    OverseerDecisions::ExitMemberReading m;
-    m.name = "Straggler";
-    m.inWorld = true;
-    m.onInsideMap = true;
-    m.alive = true;
-    m.carriesStone = true;
-    m.onCooldown = false;
-    m.inCombat = false;
-    m.moving = false;
-    m.pending = false;
-    m.attempts = 0;
-    reading.members.push_back(m);
-
+    OverseerDecisions::ExitReading reading = ReadingWithLeaderCasting();
+    reading.members.push_back(ReadyMember("Follower"));
     OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
-    CheckBool("a castable member is cast for",
-              effects.members[0].action == OverseerDecisions::ExitMemberEffect::Action::Cast,
-              true);
-    CheckBool("the step is cast",
-              effects.members[0].step == OverseerDecisions::ExitHearthStep::Cast, true);
-    CheckBool("the attempt is counted", effects.members[0].attempts == 1, true);
+    CheckBool("a member whose stone lands by the casting leader is cast for",
+              effects.members[1].step == OverseerDecisions::ExitHearthStep::Cast, true);
+    CheckBool("a new step is a change", effects.members[1].changed, true);
+    CheckBool("the episode holds adoption while a hearth is in play", effects.holdsAdoption, true);
 }
 
-void ANotInsideMemberIsNotTouched()
+void AStoneBoundAwayFromTheLeadersLandingIsWithheld()
 {
-    OverseerDecisions::ExitReading reading;
-    reading.episode.since = 1000;
-    reading.episode.now = 2000;
-    reading.episode.mapId = 43;
-    OverseerDecisions::ExitMemberReading m;
-    m.name = "Elsewhere";
-    m.inWorld = true;
-    m.onInsideMap = false;
-    reading.members.push_back(m);
-
+    OverseerDecisions::ExitReading reading = ReadingWithLeaderCasting();
+    OverseerDecisions::ExitMemberReading far = ReadyMember("Far");
+    far.bind = {true, 0, 0, 9000.f, 0.f, 0.f};
+    reading.members.push_back(far);
     OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
-    CheckBool("a not-inside member is not touched",
-              effects.members[0].action == OverseerDecisions::ExitMemberEffect::Action::None, true);
-    CheckBool("the step is not inside",
-              effects.members[0].step == OverseerDecisions::ExitHearthStep::NotInside, true);
+    CheckBool("the landing is the member's bind, not where it stands",
+              effects.members[1].step == OverseerDecisions::ExitHearthStep::Impossible, true);
+    CheckBool("a reason is given", !effects.members[1].impossibleReason.empty(), true);
+}
+
+void ALeaderWhoStaysIsMeasuredWhereItStands()
+{
+    OverseerDecisions::ExitReading reading = ReadingWithLeaderCasting();
+    reading.members[0].facts.inCombat = true;
+    reading.members.push_back(ReadyMember("Follower"));
+    OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("a follower is not hearthed away from a leader who stays",
+              effects.members[1].step == OverseerDecisions::ExitHearthStep::Impossible, true);
+}
+
+void TheDoorsContinentReachesEveryMember()
+{
+    OverseerDecisions::ExitReading reading = ReadingWithLeaderCasting();
+    reading.doorMapKnown = true;
+    reading.doorMapId = 1;
+    OverseerDecisions::ExitEffects effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("a stone bound off the door's continent is withheld",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::Impossible, true);
+    CheckBool("the episode does not hold adoption with no hearth in play",
+              effects.holdsAdoption, false);
+
+    reading.members[0].facts.failedWalkSeconds =
+        OverseerDecisions::SEALED_WALK_HEARTH_AFTER_SECONDS;
+    effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("a party sealed in is let through",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::Cast, true);
 }
 
 void AMovingMemberIsHeldStillFirst()
 {
-    OverseerDecisions::ExitReading reading;
-    reading.episode.since = 1000;
-    reading.episode.now = 2000;
-    reading.episode.mapId = 43;
-    OverseerDecisions::ExitMemberReading m;
-    m.name = "Mover";
-    m.inWorld = true;
-    m.onInsideMap = true;
-    m.alive = true;
-    m.carriesStone = true;
-    m.onCooldown = false;
-    m.inCombat = false;
-    m.moving = true;
-    m.pending = false;
-    m.attempts = 0;
-    reading.members.push_back(m);
-
+    OverseerDecisions::ExitReading reading = ReadingWithLeaderCasting();
+    reading.members[0].facts.moving = true;
+    reading.members[0].lastStep = "stop_first";
     OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
     CheckBool("a moving member is held still first",
-              effects.members[0].action == OverseerDecisions::ExitMemberEffect::Action::HoldStill,
-              true);
-    CheckBool("the step is stop first",
               effects.members[0].step == OverseerDecisions::ExitHearthStep::StopFirst, true);
+    CheckBool("a step already said is not a change", effects.members[0].changed, false);
 }
 
-void AnImpossibleMemberIsReportedImpossible()
+void AMemberNotInsideIsNotTouched()
 {
     OverseerDecisions::ExitReading reading;
-    reading.episode.since = 1000;
-    reading.episode.now = 2000;
-    reading.episode.mapId = 43;
-    OverseerDecisions::ExitMemberReading m;
-    m.name = "Corpse";
-    m.inWorld = true;
-    m.onInsideMap = true;
-    m.alive = false;
-    m.carriesStone = true;
-    m.onCooldown = false;
-    m.inCombat = false;
-    m.moving = false;
-    m.pending = false;
-    m.attempts = 0;
-    reading.members.push_back(m);
-
+    OverseerDecisions::ExitMemberReading away;
+    away.name = "Elsewhere";
+    away.facts.inWorld = true;
+    reading.members.push_back(away);
     OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
-    CheckBool("a dead member is impossible",
-              effects.members[0].action == OverseerDecisions::ExitMemberEffect::Action::Impossible,
-              true);
-    CheckBool("the step is impossible",
-              effects.members[0].step == OverseerDecisions::ExitHearthStep::Impossible, true);
-    CheckBool("a timeline reason is given",
-              !effects.members[0].timelineDetail.empty(), true);
-}
-
-void AnEpisodeHoldsAdoptionWhileAHearthIsInPlay()
-{
-    OverseerDecisions::ExitReading reading;
-    reading.episode.since = 1000;
-    reading.episode.now = 1100;
-    reading.episode.mapId = 43;
-    OverseerDecisions::ExitMemberReading m;
-    m.name = "Caster";
-    m.inWorld = true;
-    m.onInsideMap = true;
-    m.alive = true;
-    m.carriesStone = true;
-    m.onCooldown = false;
-    m.inCombat = false;
-    m.moving = false;
-    m.pending = false;
-    m.attempts = 0;
-    reading.members.push_back(m);
-
-    OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
-    CheckBool("the episode holds adoption while a hearth is in play",
-              effects.episode.holdsAdoption, true);
-}
-
-void AnEpisodeDoesNotHoldAdoptionWhenNoHearthIsInPlay()
-{
-    OverseerDecisions::ExitReading reading;
-    reading.episode.since = 1000;
-    reading.episode.now = 1100;
-    reading.episode.mapId = 43;
-    OverseerDecisions::ExitMemberReading m;
-    m.name = "Elsewhere";
-    m.inWorld = true;
-    m.onInsideMap = false;
-    reading.members.push_back(m);
-
-    OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
-    CheckBool("the episode does not hold adoption when no hearth is in play",
-              effects.episode.holdsAdoption, false);
+    CheckBool("a member not inside takes no step",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::NotInside, true);
+    CheckBool("and says nothing", effects.members[0].changed, false);
+    CheckBool("and holds nothing", effects.holdsAdoption, false);
 }
 
 } // namespace
@@ -600,16 +556,12 @@ int main()
     APositionAimFitsTheRosterColumnAtDungeonCoordinates();
     DungeonAndRaidDoorWalksUseTheBoundedFormatter();
     AnUnformattableDoorAimIsRefusedByEveryAdapter();
-// EXIT STEP MODULE INTERFACE: the pure per-poll decision and its effects.
-// The adapter preflights each member's landing against the leader using the
-// home bind when the member is casting (see mod_overseer.cpp DriveExitHearths
-// homebind landing restore, #1313 criterion 2).
     ACastMemberIsCastFor();
-    ANotInsideMemberIsNotTouched();
+    AStoneBoundAwayFromTheLeadersLandingIsWithheld();
+    ALeaderWhoStaysIsMeasuredWhereItStands();
+    TheDoorsContinentReachesEveryMember();
     AMovingMemberIsHeldStillFirst();
-    AnImpossibleMemberIsReportedImpossible();
-    AnEpisodeHoldsAdoptionWhileAHearthIsInPlay();
-    AnEpisodeDoesNotHoldAdoptionWhenNoHearthIsInPlay();
+    AMemberNotInsideIsNotTouched();
     if (!failures)
         std::printf("a member left inside is walked out, and an aim only opens a door it "
                     "stops inside\n");
