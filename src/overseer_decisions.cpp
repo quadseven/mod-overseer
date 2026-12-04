@@ -9369,6 +9369,24 @@ bool FarCatchUpStaysHeld(float gapYards, float footLimitYards, time_t heldForSec
     return heldForSeconds < retrySeconds;
 }
 
+bool WalkBackNotClosing(WalkBackState& state, bool walkingBack, float yards,
+                        time_t now, WalkBackLimits const& limits)
+{
+    if (!walkingBack || yards < 0.f || yards <= limits.gatheredYards)
+    {
+        state = WalkBackState{};
+        return false;
+    }
+    if (state.polledAt != 0 && (now - state.polledAt > limits.windowSeconds ||
+                                yards - state.lastYards > limits.leapYards))
+        state = WalkBackState{};
+    state.lastYards = yards;
+    state.polledAt = now;
+    RatchetLimits const nearer{RatchetReading::DistanceToTarget, limits.closeYards,
+                               limits.windowSeconds};
+    return Ratchet(state.nearest, yards, now, nearer).stalled;
+}
+
 std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
                             FetchLimits const& limits, bool regrouping)
 {

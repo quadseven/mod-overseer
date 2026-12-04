@@ -2585,6 +2585,13 @@ constexpr OverseerDecisions::FetchLimits FETCH_LIMITS{
     CATCH_UP_FOOT_LIMIT_YARDS, FOLLOW_CATCH_UP_YARDS, FETCH_CEILING_SECONDS,
     FOLLOW_CATCH_UP_DONE_YARDS};
 
+// A WALK BACK THAT GETS NO NEARER (wow-overseer#3537). The gathering line, the
+// follow stall's own gap as the least a walk must gain, the foot limit as the
+// leap that makes it a new walk, and two stall windows to gain it in.
+constexpr OverseerDecisions::WalkBackLimits WALK_BACK_LIMITS{
+    FOLLOW_CATCH_UP_YARDS, FOLLOW_STALL_GAP_YARDS, CATCH_UP_FOOT_LIMIT_YARDS,
+    2 * FOLLOW_STALL_SECONDS};
+
 // A LONE MEMBER IS NOT WALKED DOWN A LEG THAT KEEPS KILLING IT (#697). The
 // numbers and the argument are on OverseerDecisions::LoneLegLimits; the two
 // distances are the catch-up walk's own starting line, read rather than
@@ -29817,6 +29824,7 @@ private:
     };
     std::map<std::string, Fetch> _fetches;              // leader -> the fetch
     std::map<std::string, std::string> _fetchFenceSaid;  // leader -> column said
+    std::map<std::string, OverseerDecisions::WalkBackState> _walkBack;  // member -> its walk back
     std::map<std::string, time_t> _fetchStandDown;      // member -> when its last fetch ended
 
     bool LeaderIsFetching(std::string const& leaderName) const
@@ -30071,6 +30079,15 @@ private:
             member.stalledWalkingBack = stallIt != _followStall.end() && stallIt->second.stalled;
             if (member.sameMap)
                 member.yards = p->GetDistance2d(leader);
+            // MOVING IS NOT CLOSING (wow-overseer#3537): a walk back that has not
+            // got nearer for a whole window no longer holds the fetch off.
+            bool const walkingBack = member.seen && member.sameMap && member.alive &&
+                                     !member.heldTooFar && !member.onItsOwnErrand &&
+                                     !member.roamsAlone;
+            if (OverseerDecisions::WalkBackNotClosing(
+                    _walkBack[member.name], walkingBack, member.yards,
+                    std::time(nullptr), WALK_BACK_LIMITS))
+                member.stalledWalkingBack = true;
             candidates.push_back(member);
         }
         auto const slot = _regroupSlots.find(leaderName);
@@ -30109,8 +30126,13 @@ private:
             return;
         }
         _fetchFenceSaid.erase(leaderName);
+        // WHY HIM: held where he stands, or walking back and getting nowhere.
+        bool const held = HeldWaitingForLeader(pick);
         if (!AskForLeader(leaderName, OverseerDecisions::LeaderIntentKind::FetchMember, "fetch",
-                          pick, "'" + pick + "' is held too far away to walk back itself"))
+                          pick,
+                          "'" + pick +
+                              (held ? "' is held too far away to walk back itself"
+                                    : "' is far away and its walk back is not closing the gap")))
             return;
 
         Fetch& fetch = _fetches[leaderName];
@@ -30120,14 +30142,15 @@ private:
         fetch.lastMarked = fetch.since;
         bool const lethalLeg = HeldOffLethalLeg(pick);
         LOG_WARN("module.overseer",
-                 "overseer: '{}' goes back for '{}', which is held {} yards away because "
+                 "overseer: '{}' goes back for '{}', which is {} yards away because "
                  "{} - the leader walks or "
                  "flies to where it stands and the family comes with him, rather than "
                  "carrying on without it. The hold lifts within {} yards; the fetch gives "
                  "up after {} minutes{}",
                  leaderName, pick, static_cast<uint32>(target->GetDistance2d(leader)),
                  lethalLeg ? OverseerDecisions::LoneLegReasonWord(_lethalLegHeld[pick].why)
-                           : "that is too far to walk and no flight carries it",
+                 : held    ? "that is too far to walk and no flight carries it"
+                           : "its own walk back has stopped closing the gap",
                  static_cast<uint32>(lethalLeg ? FOLLOW_CATCH_UP_DONE_YARDS
                                                : CATCH_UP_FOOT_LIMIT_YARDS),
                  static_cast<uint32>(FETCH_CEILING_SECONDS / 60),
