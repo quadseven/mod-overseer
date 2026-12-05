@@ -20,7 +20,9 @@
 #include <cstdlib>
 #include <cstring>
 
+using OverseerDecisions::FOLLOWER_BANK_FREE_SLOT_FLOOR;
 using OverseerDecisions::FOLLOWER_SALE_FREE_SLOT_FLOOR;
+using OverseerDecisions::FollowerBankWalkPasses;
 using OverseerDecisions::FollowerSaleWalkPasses;
 using OverseerDecisions::MailWalkGate;
 using OverseerDecisions::MailWalkGateFacts;
@@ -110,10 +112,56 @@ void ALeaderOrUngroupedCharacterIsUnchanged()
     Check("the rule alone: an item walk never passes", !FollowerSaleWalkPasses(false, 0));
 }
 
+// THE BANK WALK (wow-overseer#3745). A raid seat is grouped in the head's raid
+// from FORM until the order ends, and orders stand back to back, so its bag
+// loop's deposit walk was refused as a follower's for days while it sat at 0
+// free slots. A walk to a banker passes under the raid floor; the spawn must be
+// a banker, and every other wall still applies.
+char const* BankGate(MailWalkGateFacts f, bool toBanker, uint32_t freeSlots)
+{
+    if (f.groupedFollower && FollowerBankWalkPasses(toBanker, freeSlots))
+        f.groupedFollower = false;
+    return MailWalkGate(f);
+}
+
+void TheBankFloorIsUnderTheRaidFloor()
+{
+    Check("bank floor is one under the raid's free-slot floor of 6",
+          FOLLOWER_BANK_FREE_SLOT_FLOOR + 1 == 6);
+}
+
+void AFollowerUnderTheRaidFloorWalksToItsBanker()
+{
+    Check("0 free slots: the bank walk starts", Is(BankGate(Follower(), true, 0), ""));
+    Check("5 free slots: the bank walk starts", Is(BankGate(Follower(), true, 5), ""));
+}
+
+void AFollowerAtTheFloorOrToAnyOtherSpawnIsRefused()
+{
+    Check("6 free slots: refused as a follower", Is(BankGate(Follower(), true, 6), R::Follower));
+    Check("a spawn that is not a banker: refused",
+          Is(BankGate(Follower(), false, 0), R::Follower));
+}
+
+void TheBankWalkKeepsTheOtherWalls()
+{
+    MailWalkGateFacts f = Follower();
+    f.inCombat = true;
+    Check("a bank walk in combat is still refused", Is(BankGate(f, true, 0), R::InCombat));
+    f = Follower();
+    f.inInstance = true;
+    Check("a bank walk inside Molten Core is still refused",
+          Is(BankGate(f, true, 0), R::InInstance));
+}
+
 }  // namespace
 
 int main()
 {
+    TheBankFloorIsUnderTheRaidFloor();
+    AFollowerUnderTheRaidFloorWalksToItsBanker();
+    AFollowerAtTheFloorOrToAnyOtherSpawnIsRefused();
+    TheBankWalkKeepsTheOtherWalls();
     TheFloorIsTheBridgesSellFloor();
     AFullFollowersSaleWalkPasses();
     AFollowerWithRoomIsStillRefused();
