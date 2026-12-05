@@ -92984,7 +92984,17 @@ private:
         open.rpos(0);
         session->HandleLootOpcode(open);
         if (who->GetLootGUID().IsEmpty())
+        {
+            LOG_WARN("module.overseer",
+                     "overseer: '{}' sent the open for the corpse of {} and no loot window "
+                     "followed (lootable flag {}, own tap {}, tapping group {}, in a group {}) "
+                     "(#1809)",
+                     who->GetName(), corpse->GetEntry(),
+                     corpse->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE),
+                     corpse->GetLootRecipient() == who, corpse->GetLootRecipientGroup() != nullptr,
+                     who->GetGroup() != nullptr);
             return 0;
+        }
 
         std::size_t const slots = corpse->loot.items.size() + corpse->loot.quest_items.size();
         for (std::size_t slot = 0; slot < slots && slot < 255; ++slot)
@@ -93012,7 +93022,42 @@ private:
                 NoteHuntLoot(who, 0, entry);
                 ++taken;
             }
+        HuntSayQuestItemsKept(who, corpse, before);
         return taken;
+    }
+
+    // One line for each quest item still on the corpse after the takes, naming
+    // the wall that kept it (#1809). It reads only.
+    static void HuntSayQuestItemsKept(Player* who, Creature* corpse,
+                                      std::map<uint32, uint32> const& before)
+    {
+        QuestItemMap const& lists = corpse->loot.GetPlayerQuestItems();
+        auto const mine = lists.find(who->GetGUID());
+        for (std::size_t index = 0; index < corpse->loot.quest_items.size(); ++index)
+        {
+            LootItem const& item = corpse->loot.quest_items[index];
+            auto const held = before.find(item.itemid);
+            if (held != before.end() && who->GetItemCount(item.itemid) > held->second)
+                continue;
+            OverseerDecisions::HuntQuestSlotFacts facts;
+            facts.questNeedsIt = who->HasQuestForItem(item.itemid);
+            facts.allowed = item.AllowedForPlayer(who, corpse->GetGUID());
+            facts.slotLooted = item.is_looted;
+            if (mine != lists.end() && mine->second)
+                for (QuestItem const& entry : *mine->second)
+                    if (entry.index == index)
+                    {
+                        facts.listed = true;
+                        facts.slotLooted = facts.slotLooted || entry.is_looted;
+                    }
+            ItemPosCountVec dest;
+            facts.bagHasRoom = who->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item.itemid,
+                                                    item.count) == EQUIP_ERR_OK;
+            LOG_INFO("module.overseer",
+                     "overseer: quest item {} stays on the corpse of {} for '{}': {} (#1809)",
+                     item.itemid, corpse->GetEntry(), who->GetName(),
+                     OverseerDecisions::HuntQuestSlotWhy(facts));
+        }
     }
 
     // What the hunt changed on the bot's strategies, handed back.
