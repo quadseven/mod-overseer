@@ -25412,23 +25412,40 @@ private:
     //
     // A character with no group is a party of one, which is the honest reading
     // and not a special case.
+    //
+    // A RAID IS NOT A PARTY THAT WALKS TOGETHER (#1573, #1788). The raid run
+    // turns the family's party into the guild's raid, whose far seats walk to
+    // the door on their own; the lowest of them judged the head's road as if it
+    // walked with him. In a raid only the members on the walker's map within
+    // FOLLOW_CATCH_UP_YARDS count. See OverseerDecisions::PartyLevelsWalkingWith.
     static std::vector<std::uint32_t> PartyLevelsFor(Player* bot)
     {
         std::vector<std::uint32_t> levels;
         if (!bot)
             return levels;
-        levels.push_back(bot->GetLevel());
-        if (Group* group = bot->GetGroup())
+        std::vector<OverseerDecisions::PartyMemberReach> members;
+        Group* const group = bot->GetGroup();
+        if (group)
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* member = ref->GetSource();
                 // A dead member is left in on purpose: it is about to be alive
                 // again and walking this same ground, and pricing the road for
                 // the survivors only is how the corpse run finds the guards.
-                if (member && member != bot)
-                    levels.push_back(member->GetLevel());
+                if (!member || member == bot)
+                    continue;
+                OverseerDecisions::PartyMemberReach reach;
+                reach.level = member->GetLevel();
+                // The same Map object, not only the same map id: another
+                // instance of a dungeon is somewhere else, and is updated on
+                // another thread.
+                reach.sameMap = member->IsInWorld() && member->GetMap() == bot->GetMap();
+                if (reach.sameMap)
+                    reach.yards = bot->GetExactDist(member);
+                members.push_back(reach);
             }
-        return levels;
+        return OverseerDecisions::PartyLevelsWalkingWith(
+            bot->GetLevel(), members, group && group->isRaidGroup(), FOLLOW_CATCH_UP_YARDS);
     }
 
     // WHICH OF THE ROUTE'S SAMPLED POINTS STAND ON GUARDED GROUND (#326, #502).
