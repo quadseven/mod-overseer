@@ -92816,9 +92816,11 @@ private:
             facts.zoneId = p->GetZoneId();
             facts.now = now;
             facts.boundSeconds = bound;
-            // Every roster row carries a job (`quest` by default), and a
-            // family is roster rows, so the roster is the job and family test.
-            facts.hasJob = OnRoster(name);
+            // A roster row is not a job: a level-60 rostered member cannot
+            // level out of a death loop, so roster membership alone must not
+            // block the death loop hold (#3713). `hasJob` stays false here;
+            // the hold rule's `HasJob` branch remains for any other caller.
+            facts.hasJob = false;
             facts.follower = !LeadsItsParty(p) || IsStandinGuest(name);
             D::DeathLoopHoldWhy const why = D::DeathLoopHoldReason(facts);
             bool const carries = ai->HasStrategy("new rpg", BOT_STATE_NON_COMBAT);
