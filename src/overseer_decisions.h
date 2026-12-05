@@ -21474,6 +21474,12 @@ enum RaidSlotState : uint8_t
 // Ragnaros (9) are named so the final kill has its own row.
 std::string RaidBossName(std::string const& keyword, int slot);
 
+// The tier's final creature must die on its own raid map.
+char const* RaidFinalBossKeyword(uint32_t mapId, uint32_t bossEntry);
+
+// Record one observation per tier and guild, with the guild name at insertion.
+std::string RaidFirstClearEvidenceSql(uint32_t mapId, uint32_t bossEntry, uint32_t guildId);
+
 // The names of every slot that is DONE in `after` and was not in `before`, in
 // script order. An empty `before` is no baseline and credits nothing; a slot
 // past its end counts as not done, and a slot that lost DONE (an instance reset) is not a credit.

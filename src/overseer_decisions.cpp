@@ -18291,6 +18291,30 @@ std::string RaidBossName(std::string const& keyword, int slot)
     return moltenCore[slot];
 }
 
+char const* RaidFinalBossKeyword(uint32_t mapId, uint32_t bossEntry)
+{
+    if (mapId == 409 && bossEntry == 11502)
+        return "moltencore";
+    if (mapId == 469 && bossEntry == 11583)
+        return "blackwinglair";
+    if (mapId == 531 && bossEntry == 15727)
+        return "aq";
+    return nullptr;
+}
+
+std::string RaidFirstClearEvidenceSql(uint32_t mapId, uint32_t bossEntry, uint32_t guildId)
+{
+    char const* const keyword = RaidFinalBossKeyword(mapId, bossEntry);
+    if (!keyword || !guildId)
+        return {};
+    std::ostringstream sql;
+    sql << "INSERT INTO overseer_raid_first_clear_evidence "
+        "(raid_keyword, guild_id, guild_name, boss_entry) SELECT '" << keyword
+        << "', guildid, name, " << bossEntry << " FROM guild WHERE guildid = " << guildId
+        << " ON DUPLICATE KEY UPDATE raid_keyword = overseer_raid_first_clear_evidence.raid_keyword";
+    return sql.str();
+}
+
 std::vector<std::string> RaidBossesCredited(std::string const& keyword,
                                             std::vector<uint8_t> const& before,
                                             std::vector<uint8_t> const& after)
