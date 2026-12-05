@@ -17,7 +17,8 @@
 // walk the bridge asks for at full bags is the walk let through, and a row
 // written for a follower with room is still refused. Every other wall of the
 // gate still applies, and every other walk of a follower (an item vendor walk,
-// a mailbox, a trainer, a spawn) is still refused as before.
+// a mailbox, a trainer, a spawn that is not a banker) is still refused as
+// before. The walk to a banker has its own rule below (wow-overseer#3745).
 //
 // No AzerothCore include: tests/test_follower_sale.cpp compiles this alone.
 
@@ -33,6 +34,33 @@ constexpr uint32_t FOLLOWER_SALE_FREE_SLOT_FLOOR = 1;
 inline bool FollowerSaleWalkPasses(bool anyVendor, uint32_t freeBagSlots)
 {
     return anyVendor && freeBagSlots <= FOLLOWER_SALE_FREE_SLOT_FLOOR;
+}
+
+// THE BANK WALK GOES THROUGH TOO, UNDER THE RAID FLOOR (wow-overseer#3745).
+//
+// A raid seat sits in the head's raid group from FORM until the order ends,
+// and on the dev realm orders stand back to back, so a seat is a grouped
+// follower nearly all day. Its bag loop (the bridge's seat-bank step) asks a
+// `walk-to-spawn` to a banker and `deposit` rows after it; the wall refused
+// that walk, and seats sat at 0 free slots for days with 20 or more stacks the
+// item plan would bank. Selling alone does not clear them: on 2026-12-05 the
+// plan's sales reached the raid floor for 21 of 127 seats, its deposits for
+// 123.
+//
+// THE RULE. A grouped follower's walk to a spawn that is a banker passes the
+// follower wall when the module itself reads FOLLOWER_BANK_FREE_SLOT_FLOOR or
+// fewer free bag slots: one under the raid's free-slot floor
+// (RAID_FREE_SLOT_FLOOR_DEFAULT, 6), the room a seat needs before the pull.
+// Every other wall still applies; in particular a seat inside an instance is
+// refused, so nobody leaves Molten Core to bank. A roster character never
+// reaches this rule (the gate refuses it as OnRoster first).
+constexpr uint32_t FOLLOWER_BANK_FREE_SLOT_FLOOR = 5;
+
+// Whether a grouped follower's spawn walk passes the follower wall: only to a
+// banker, and only under the raid floor.
+inline bool FollowerBankWalkPasses(bool toBanker, uint32_t freeBagSlots)
+{
+    return toBanker && freeBagSlots <= FOLLOWER_BANK_FREE_SLOT_FLOOR;
 }
 
 }  // namespace OverseerDecisions

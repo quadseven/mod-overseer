@@ -90283,6 +90283,28 @@ private:
                          id, ev.character, freeSlots);
             }
         }
+        // AND A RAID SEAT'S WALK TO A BANKER UNDER THE RAID FLOOR
+        // (wow-overseer#3745): a seat is grouped in the head's raid while an
+        // order stands, which on the dev realm is most of the day, and its
+        // deposits are what free its bags. The spawn's own flags win where
+        // it has them, as at the counter reads. See overseer_follower_sale.h.
+        if (gate.groupedFollower && goal == D::WalkGoal::Spawn && !ev.spawnIsObject)
+        {
+            bool toBanker = false;
+            if (CreatureData const* data = sObjectMgr->GetCreatureData(ev.spawnId))
+                if (CreatureTemplate const* tmpl = sObjectMgr->GetCreatureTemplate(data->id))
+                    toBanker = ((data->npcflag ? data->npcflag : tmpl->npcflag) &
+                                UNIT_NPC_FLAG_BANKER) != 0;
+            uint32 const freeSlots = who->GetFreeInventorySpace();
+            if (OverseerDecisions::FollowerBankWalkPasses(toBanker, freeSlots))
+            {
+                gate.groupedFollower = false;
+                LOG_INFO("module.overseer",
+                         "overseer: spawn walk {} for '{}' goes to a banker with {} free bag "
+                         "slot(s) - the follower wall lets it through (wow-overseer#3745)",
+                         id, ev.character, freeSlots);
+            }
+        }
         for (MailWalkCheck const& check : walking)
             if (check.targetName == ev.character)
                 gate.alreadyWalking = true;
