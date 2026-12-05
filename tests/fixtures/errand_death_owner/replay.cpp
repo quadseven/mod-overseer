@@ -37,6 +37,9 @@ struct Player
 
 struct Book;
 Book* activeBook = nullptr;
+// The adapter's one run query, which TravelAimBook::Claim asks too (#1573).
+bool anyActiveRun = false;
+bool AnyActiveDungeonRun() { return anyActiveRun; }
 OverseerMovement::MovementOwnership& MovementOwner();
 void LogLeaderAsk(std::string const&, LeaderIntentKind, std::string const&,
                   std::string const&, std::string const&,
@@ -52,6 +55,7 @@ struct Book
     // BOOK_TYPES
     struct State { std::string target; };
     std::map<std::string, Refusal> _refused;
+    std::map<std::string, LethalStrike> _lethal;
     std::map<std::string, LastWrite> _lastWrite;
     std::map<std::string, State> _state;
     std::map<std::string, ErrandEnd> _lastEnd;
@@ -115,6 +119,7 @@ int main()
         {
             Adapter a;
             a.active = active;
+            anyActiveRun = active;
             a.catching = owner == TravelOwner::CatchUp;
             a.home = owner == TravelOwner::HomeErrand;
             auto& book = a._travelAims;
@@ -161,8 +166,17 @@ int main()
                   "release clears claim and column", owner, active);
             Check(book.persisted == 1 && book.SecondsSinceRefused("Leader", "vendor") >= 0,
                   "release retains persisted refusal", owner, active);
-            // Simulate another writer claiming the same aim on the next poll.
-            claim();
+            // The book itself no longer claims an aim its drive refuses
+            // (#1573): the claim is not written and the leader is not taken.
+            book.column.columns["Leader"].clear();
+            Check(!book.Claim("Leader", "vendor", owner) &&
+                      book.column.columns["Leader"].empty(),
+                  "the book does not claim a refused aim again", owner, active);
+            // Simulate another writer claiming the same aim on the next poll,
+            // through the module's own lease.
+            book.column.columns["Leader"].clear();
+            MovementOwner().Claim("Leader", "vendor", owner, false, std::time(nullptr));
+            book._state["Leader"] = {"vendor"};
             auto reissued = a.Assemble("Leader", "vendor", false);
             reissued.sinceRefused = book.SecondsSinceRefused("Leader", "vendor");
             reissued.strikes = 1;
