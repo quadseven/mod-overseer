@@ -27543,7 +27543,6 @@ TownRetry BattlegroundQueueRetry(std::string const& detail)
         "no such battleground",
         "no bracket of that battleground holds this level",
         "level is not allowed into that battleground",
-        "a group member is queued by its leader",
     };
     for (char const* literal : NEVER)
         if (detail == literal)
