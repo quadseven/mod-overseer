@@ -13922,6 +13922,18 @@ std::uint32_t LowestPartyLevel(std::vector<std::uint32_t> const& partyLevels)
     return lowest;
 }
 
+std::vector<std::uint32_t> PartyLevelsWalkingWith(std::uint32_t walkerLevel,
+                                                  std::vector<PartyMemberReach> const& members,
+                                                  bool raid, float togetherYards)
+{
+    std::vector<std::uint32_t> levels;
+    levels.push_back(walkerLevel);
+    for (PartyMemberReach const& member : members)
+        if (!raid || (member.sameMap && member.yards <= togetherYards))
+            levels.push_back(member.level);
+    return levels;
+}
+
 namespace
 {
 bool CountsAgainstParty(ZoneDeath const& death, std::uint32_t partyLevel, std::time_t now,
