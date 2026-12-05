@@ -6582,6 +6582,16 @@ OverseerMovement::MovementOwnership& MovementOwner()
     return movement;
 }
 
+// IS ANY DUNGEON RUN OPEN AT ALL, on any map? OverseerWorldScript::AnyActiveRun
+// asks this, and so does TravelAimBook::Claim, which is defined before that
+// class and has to know whether the death breaker would defer to a run (#1573).
+static bool AnyActiveDungeonRun()
+{
+    QueryResult result = CharacterDatabase.Query(
+        "SELECT 1 FROM overseer_dungeon_run WHERE state = 'active' LIMIT 1");
+    return result != nullptr;
+}
+
 class TravelAimBook
 {
 public:
@@ -6942,6 +6952,14 @@ public:
         // module asks only after the column fences pass; the returned record
         // lets this adapter keep the existing decision logs.
         time_t const now = std::time(nullptr);
+        // AN AIM THE DRIVE IS STILL REFUSING IS NOT WRITTEN, AND THE LEADER IS
+        // NOT TAKEN FOR IT (#1573, #1788). Written, the drive calls it off on
+        // its next poll and the leader intent fails; the intent's flap cool-off
+        // then let the raid run claim it again, 65 times in two hours on the dev
+        // realm with no yard walked. The breaker answers, as the drive will see
+        // the claim once it is written.
+        if (ClaimReArmsRefusal(name, target, owner))
+            return false;
         OverseerMovement::ClaimResult const claim =
             MovementOwner().Claim(name, target, owner, cachedDrive, now,
                                   ErrandLetGo(name, owner));
@@ -7059,6 +7077,44 @@ public:
         // apart: one this module wrote and lost the claim on, or one a writer
         // outside it put there. One entry per roster character, overwritten.
         _lastWrite[name] = LastWrite{target, owner, std::time(nullptr)};
+        return true;
+    }
+
+    // WOULD THE DRIVE CALL THIS CLAIM OFF ON ITS NEXT POLL (#1573)? The toll is
+    // the one DriveTravel builds for the errand once the claim stands: this
+    // target's refusal and strikes, an operator's guard, and the run deference
+    // the breaker gives a live run's, a catch-up walk's or a home walk's claim
+    // while a run is open. A refusal scoped to one map (#1711) is left to the
+    // drive, which knows where the character stands. Said once per aim.
+    bool ClaimReArmsRefusal(std::string const& name, std::string const& target,
+                            OverseerDecisions::TravelOwner owner)
+    {
+        auto const refused = _refused.find(name);
+        if (refused == _refused.end() || refused->second.target != target ||
+            refused->second.fromMap)
+            return false;
+        OverseerDecisions::ErrandDeathToll toll;
+        toll.sinceRefused = SecondsSinceRefused(name, target);
+        toll.strikes = LethalStrikes(name, target);
+        toll.guard = OverseerDecisions::IsTravelGuardAim(target);
+        bool const answeredFor = OverseerDecisions::TravelOwnerIsALiveRun(owner) ||
+                                 owner == OverseerDecisions::TravelOwner::CatchUp ||
+                                 owner == OverseerDecisions::TravelOwner::HomeErrand;
+        toll.runOwned = answeredFor && AnyActiveDungeonRun();
+        OverseerDecisions::RefusedAimClaim const verdict =
+            OverseerDecisions::ReadRefusedAimClaim(toll, ERRAND_DEATH_LIMITS);
+        if (!verdict.refuse)
+            return false;
+        std::string const why = "the drive's refusal of '" + target + "'";
+        auto const said = _claimRefusalSaid.find(name);
+        if (said == _claimRefusalSaid.end() || said->second != why)
+        {
+            _claimRefusalSaid[name] = why;
+            LOG_INFO("module.overseer", "{}",
+                     OverseerDecisions::RefusedAimClaimLine(name, target,
+                                                            refused->second.reason,
+                                                            verdict.coolOffRemaining));
+        }
         return true;
     }
 
@@ -14397,12 +14453,7 @@ private:
     // Asking `ActiveRunOnMap(bot->GetMapId(), bot->GetName())` there returns false for a run
     // that is perfectly real, and asking nothing at all returns true for a run
     // that ended ten days ago.
-    static bool AnyActiveRun()
-    {
-        QueryResult result = CharacterDatabase.Query(
-            "SELECT 1 FROM overseer_dungeon_run WHERE state = 'active' LIMIT 1");
-        return result != nullptr;
-    }
+    static bool AnyActiveRun() { return AnyActiveDungeonRun(); }
 
     // The family's active run on this map, or 0 when there is none. The
     // arming drive keys "has `dc on` been issued" on it (#140) and the run
@@ -90297,6 +90348,28 @@ private:
                 LOG_INFO("module.overseer",
                          "overseer: vendor walk {} for '{}' is a sale with {} free bag slot(s) - "
                          "the follower wall lets it through (#1395)",
+                         id, ev.character, freeSlots);
+            }
+        }
+        // AND A RAID SEAT'S WALK TO A BANKER UNDER THE RAID FLOOR
+        // (wow-overseer#3745): a seat is grouped in the head's raid while an
+        // order stands, which on the dev realm is most of the day, and its
+        // deposits are what free its bags. The spawn's own flags win where
+        // it has them, as at the counter reads. See overseer_follower_sale.h.
+        if (gate.groupedFollower && goal == D::WalkGoal::Spawn && !ev.spawnIsObject)
+        {
+            bool toBanker = false;
+            if (CreatureData const* data = sObjectMgr->GetCreatureData(ev.spawnId))
+                if (CreatureTemplate const* tmpl = sObjectMgr->GetCreatureTemplate(data->id))
+                    toBanker = ((data->npcflag ? data->npcflag : tmpl->npcflag) &
+                                UNIT_NPC_FLAG_BANKER) != 0;
+            uint32 const freeSlots = who->GetFreeInventorySpace();
+            if (OverseerDecisions::FollowerBankWalkPasses(toBanker, freeSlots))
+            {
+                gate.groupedFollower = false;
+                LOG_INFO("module.overseer",
+                         "overseer: spawn walk {} for '{}' goes to a banker with {} free bag "
+                         "slot(s) - the follower wall lets it through (wow-overseer#3745)",
                          id, ev.character, freeSlots);
             }
         }

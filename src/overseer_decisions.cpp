@@ -11597,6 +11597,30 @@ ErrandDeathVerdict ErrandDeathBreaker(ErrandDeathToll const& toll,
     return verdict;
 }
 
+RefusedAimClaim ReadRefusedAimClaim(ErrandDeathToll const& toll,
+                                    ErrandDeathLimits const& limits)
+{
+    RefusedAimClaim claim;
+    ErrandDeathVerdict const verdict = ErrandDeathBreaker(toll, limits);
+    if (verdict.remedy != ErrandDeathRemedy::RefuseReissue)
+        return claim;
+    claim.refuse = true;
+    claim.coolOffRemaining = verdict.coolOffRemaining;
+    return claim;
+}
+
+std::string RefusedAimClaimLine(std::string const& name, std::string const& target,
+                                std::string const& reason, int64_t coolOffRemaining)
+{
+    return "overseer: '" + name + "' is not given '" + target +
+           "' - the travel drive called that errand off because " +
+           (reason.empty() ? std::string("of an earlier refusal") : reason) +
+           " and would call it off again on its next poll, so the claim is not written "
+           "and the leader is not taken for it for another " +
+           std::to_string(coolOffRemaining) +
+           "s (#1573). Said once until the refusal or the aim changes";
+}
+
 int64_t ErrandCooloffSeconds(uint32_t strikes, ErrandDeathLimits const& limits)
 {
     int64_t cooloff = limits.cooloffSeconds;

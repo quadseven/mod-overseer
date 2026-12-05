@@ -13546,6 +13546,35 @@ struct ErrandDeathVerdict
 ErrandDeathVerdict ErrandDeathBreaker(ErrandDeathToll const& toll,
                                       ErrandDeathLimits const& limits);
 
+// A CLAIM OF AN AIM THE DRIVE IS STILL REFUSING IS NOT WRITTEN (#1573, #1788).
+//
+// Measured on the dev realm, 2026-12-05: the drive refused the Molten Core door
+// aim for fifteen minutes, and the raid run claimed it again every 90 seconds.
+// Each claim took the leader intent, the drive called the aim off on its next
+// poll (RefuseReissue), and the intent's flap cool-off let the run claim it
+// again. Two raid heads granted and failed 65 door walks in two hours without
+// walking a yard, and every other intent waited behind each one.
+//
+// The question is the breaker's own, asked before the write instead of after
+// it: `refuse` is true exactly when ErrandDeathBreaker would answer
+// RefuseReissue for `toll` on the drive's next poll. The caller fills the toll
+// as the drive would see it once the claim is written (its own deaths need not
+// be counted: a re-issue is answered before them). A live run that answers for
+// its aim, a catch-up walk and an operator's guard keep their own paths.
+struct RefusedAimClaim
+{
+    bool refuse{false};
+    // Seconds of the refusal still to run, when `refuse`.
+    int64_t coolOffRemaining{0};
+};
+
+RefusedAimClaim ReadRefusedAimClaim(ErrandDeathToll const& toll,
+                                    ErrandDeathLimits const& limits);
+
+// The adapter's one line for a refused claim.
+std::string RefusedAimClaimLine(std::string const& name, std::string const& target,
+                                std::string const& reason, int64_t coolOffRemaining);
+
 // ------------------------------------- a refusal that outlives a roll --
 //
 // THE TRAVEL BOOK'S REFUSAL MEMORY, AS IT IS KEPT ACROSS A WORLDSERVER ROLL

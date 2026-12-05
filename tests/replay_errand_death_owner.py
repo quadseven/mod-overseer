@@ -14,6 +14,8 @@ start = source.index("                OverseerDecisions::ErrandDeathToll toll;")
 end = source.index("                // THE SECOND REASON", start)
 methods = [
     "    bool Claim(std::string const& name,",
+    "    bool ClaimReArmsRefusal(std::string const& name,",
+    "    uint32_t LethalStrikes(std::string const& name,",
     "    bool RunOwns(std::string const& name,",
     "    bool ErrandLetGo(std::string const& name,",
     "    bool HoldsLanding(std::string const& name,",
@@ -25,7 +27,7 @@ methods = [
     "    void ReleaseImpl(std::string const& name,",
     "    void Release(std::string const& name,",
 ]
-types = ["    struct Refusal\n", "    struct ErrandEnd\n", "    struct Landing\n",
+types = ["    struct Refusal\n", "    struct LethalStrike\n","    struct ErrandEnd\n", "    struct Landing\n",
          "    struct RememberedCounterArrival\n", "    struct LastWrite\n"]
 harness = (ROOT / "tests/fixtures/errand_death_owner/replay.cpp").read_text()
 harness = harness.replace("// BOOK_TYPES", "\n".join(function(source, t) + ";" for t in types))
