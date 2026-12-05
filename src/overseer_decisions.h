@@ -12138,6 +12138,17 @@ SameMapRideSelection SelectSameMapRideStops(std::vector<SameMapRideStop> const& 
                                             float goalX, float goalY);
 std::string SameMapRideReason(SameMapRideSelection const& selection, std::uint32_t mapId);
 
+// A same-map area-trigger teleport does not change the map, so it is
+// recognised by position: the character now stands at the trigger's target.
+// True when within the arrival tolerance of that target position.
+bool SameMapTriggerLanded(float nowX, float nowY, float targetX, float targetY);
+
+// True when a same-map ride's first leg should be the area trigger that
+// carries the member down from the Teldrassil/Darnassus canopy to the
+// sea-level stop: Darnassus (zone 1657) is all canopy, and Teldrassil (zone
+// 141) counts when the member stands well above the stop's own level.
+bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ);
+
 // ------------------------ a member stranded on another continent (#274) --
 //
 // THE CROSSING ABOVE ONLY EVER MOVED A DUNGEON RUN'S LEADER, so a follower on

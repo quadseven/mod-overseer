@@ -10558,6 +10558,32 @@ std::string SameMapRideReason(SameMapRideSelection const& selection, std::uint32
     return "same-map ride route is unreadable";
 }
 
+// A same-map area-trigger teleport does not change the map, so it is
+// recognised by position: the character now stands at the trigger's target.
+// True when within the arrival tolerance of that target position.
+bool SameMapTriggerLanded(float nowX, float nowY, float targetX, float targetY)
+{
+    // A teleport lands the character on the target; any small drift is still
+    // "at" it. Use the same arrival tolerance every other aim uses.
+    constexpr float landedYards = 5.0f;
+    float const dx = nowX - targetX;
+    float const dy = nowY - targetY;
+    return dx * dx + dy * dy <= landedYards * landedYards;
+}
+
+// True when a same-map ride's first leg should be the area trigger that
+// carries the member down from the Teldrassil/Darnassus canopy to the
+// sea-level stop: Darnassus (zone 1657) is all canopy, and Teldrassil (zone
+// 141) counts when the member stands well above the stop's own level.
+bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ)
+{
+    if (zoneId == 1657)
+        return true;  // Darnassus: the whole zone is the canopy.
+    if (zoneId == 141 && z > berthZ + 200.0f)
+        return true;  // Teldrassil above the Rut'theran (sea) level.
+    return false;
+}
+
 char const* StrandedWayName(StrandedWay way)
 {
     switch (way)
