@@ -53,6 +53,8 @@ int main()
     if (holds.find("_raidRunPhaseByMember") == std::string::npos ||
         holds.find("RaidRunPhase::Assemble") == std::string::npos)
         return Fail("RaidAssembleHolds must read the member's raid phase and ask for Assemble");
+    if (holds.find("RaidRunPhase::Restage") != std::string::npos)
+        return Fail("RaidAssembleHolds must not hold in Restage");
 
     std::string const catchUp = Body(text, "    bool CatchUpToward(");
     if (catchUp.empty())

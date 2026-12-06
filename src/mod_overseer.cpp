@@ -28926,8 +28926,7 @@ private:
     {
         auto const phase = _raidRunPhaseByMember.find(name);
         return (phase != _raidRunPhaseByMember.end() &&
-                (phase->second == OverseerDecisions::RaidRunPhase::Assemble ||
-                 phase->second == OverseerDecisions::RaidRunPhase::Restage)) ||
+                phase->second == OverseerDecisions::RaidRunPhase::Assemble) ||
                _raidDoorWalkers.count(name) > 0;
     }
 
