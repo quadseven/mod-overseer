@@ -19004,8 +19004,11 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                 step.releaseHeadAim = true;
                 step.why = facts.headApproachFailures + 1 >=
                                    RAID_HEAD_APPROACH_MAX_FAILURES
-                    ? "the head did not reach staging before the approach wait; "
-                      "automatic door-walk retries are exhausted and the raid order stands"
+                    // The budget is spent: the rest ahead is the longer capped
+                    // one, and the sentence names the cap and when the walk
+                    // fires - here, and on every poll that keeps the hold
+                    // (#1817).
+                    ? RAID_HEAD_RESTAGE_CAP_WHY
                     : "the head did not reach staging before the approach wait; "
                       "the raid holds before trying the door walk again";
                 return step;
@@ -19068,9 +19071,26 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
             if (facts.headApproachFailures >= RAID_HEAD_APPROACH_MAX_FAILURES &&
                 !facts.headAssembled)
             {
-                step.phase = RaidRunPhase::Restage;
-                step.why = "the head missed staging on repeated walks; automatic retries "
-                           "are held while the raid order and lineup stand";
+                // THE BUDGET IS SPENT, BUT THE RUN DOES NOT PARK FOR EVER
+                // (#1817). A run held here used to stand with no travel aim
+                // for the head, no follow for the seats and no town trip for
+                // anybody, for good, since a parked run is never released. It
+                // rests the longer capped wait instead, saying the cap and
+                // when the walk fires in the same words the poll that spent
+                // the budget said, and then retries the same door walk below,
+                // the raid order and lineup unchanged.
+                if (facts.heldSeconds < RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS)
+                {
+                    step.phase = RaidRunPhase::Restage;
+                    step.why = RAID_HEAD_RESTAGE_CAP_WHY;
+                    return step;
+                }
+                step.phase = RaidRunPhase::Assemble;
+                step.aimStaging = true;
+                step.aimSeats = true;
+                step.form = facts.addable > 0;
+                step.why = "the capped door walks have rested; trying staging "
+                           "again with the same raid";
                 return step;
             }
             if (!facts.raidFormed)
