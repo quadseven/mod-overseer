@@ -9012,7 +9012,8 @@ bool FamilyLinked(std::vector<std::string> const& memberJobs)
 
 bool FamilyReLinks(FamilyReLinkFacts const& facts)
 {
-    return facts.anyMemberInRun || facts.summonAsked || FamilyLinked(facts.memberJobs);
+    return facts.anyMemberInRun || facts.summonAsked || facts.runRequested ||
+           FamilyLinked(facts.memberJobs);
 }
 
 bool ReleasesItsOwnErrand(bool wasWalkingOwnErrand, bool familyReLinks,
@@ -26988,6 +26989,14 @@ bool EndLeaderIntent(LeaderIntentState& state, LeaderIntentKind kind,
         state.cooldownUntil[static_cast<std::uint8_t>(kind)] = now + limits.flapCooldownSeconds;
     ClearLeaderIntent(state);
     return true;
+}
+
+bool DungeonRunRequested(std::vector<LeaderIntentRequest> const& onTheTable)
+{
+    for (LeaderIntentRequest const& ask : onTheTable)
+        if (ask.kind == LeaderIntentKind::DungeonRun)
+            return true;
+    return false;
 }
 
 std::vector<LeaderIntentRequest> LeaderIntentsOnTheTable(LeaderIntentState const& state,
