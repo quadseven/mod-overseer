@@ -21695,6 +21695,12 @@ char const* RaidRunPhaseName(RaidRunPhase phase);
 // run's own pre-form bag gate deals with bag room, and IDLE is no run.
 bool RaidRunOwnsTheParty(RaidRunPhase phase);
 
+// MAY A MEMBER LEAVE ITS FAMILY'S RAID FOR A GUILD FINDER RUN? A raid run does
+// not own its party in IDLE, FORM and RESTAGE (#1789), so a member whose group
+// is the family head's raid may leave it for the run then; from ASSEMBLE on the
+// run owns the party and the member may not.
+bool GuildFinderMayLeaveRaid(bool inItsFamilyRaid, RaidRunPhase phase);
+
 // What one poll saw. Counts are of characters, never of seats: a seat whose
 // character is offline is not a member anybody can walk.
 struct RaidRunFacts

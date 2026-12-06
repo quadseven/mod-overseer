@@ -50949,6 +50949,10 @@ private:
         // issue 784): each one the row seats, with its family, leaves its
         // family's party once every member has passed every check below.
         std::vector<std::pair<Player*, std::string>> lent;
+        // A RAID SEAT WHOSE RUN DOES NOT OWN THE PARTY leaves the family head's
+        // raid group for the run, by the same path a lent member uses to leave
+        // its family party.
+        std::vector<std::pair<Player*, std::string>> raid;
         for (std::size_t i = 0; i < names.size(); ++i)
         {
             std::string const& name = names[i];
@@ -51001,8 +51005,19 @@ private:
             if (p->GetMap() && p->GetMap()->Instanceable())
                 return refuse("'" + name + "' is inside an instance or a battleground");
             // A lent member stands in its family's party, which it leaves for
-            // the run below; any other group refuses it as before.
-            if (p->GetGroup() && !(isLent && InItsFamilyParty(p, familyHead)))
+            // the run below; any other group refuses it as before. A raid seat
+            // whose run does not own the party (IDLE, FORM, RESTAGE) may leave
+            // the family head's raid group for the run, by the same path below.
+            std::string const groupLeader = p->GetGroup() ? p->GetGroup()->GetLeaderName() : std::string();
+            bool const inItsFamilyRaid = !groupLeader.empty() &&
+                OnRoster(groupLeader) && FamilyOfCharacter(groupLeader) == familyHead &&
+                _raidRunPhaseByMember.count(groupLeader) > 0;
+            OverseerDecisions::RaidRunPhase phase = OverseerDecisions::RaidRunPhase::Idle;
+            auto const memberPhase = _raidRunPhaseByMember.find(name);
+            if (memberPhase != _raidRunPhaseByMember.end())
+                phase = memberPhase->second;
+            if (p->GetGroup() && !(isLent && InItsFamilyParty(p, familyHead)) &&
+                !OverseerDecisions::GuildFinderMayLeaveRaid(inItsFamilyRaid, phase))
                 return refuse("'" + name + "' is already in a group");
             if (sLFGMgr->GetState(p->GetGUID()) != lfg::LFG_STATE_NONE)
                 return refuse("'" + name + "' is already in the dungeon finder");
@@ -51021,10 +51036,16 @@ private:
             players.push_back(p);
             if (isLent)
                 lent.emplace_back(p, familyHead);
+            else if (inItsFamilyRaid)
+                raid.emplace_back(p, familyHead);
         }
 
         for (std::size_t i = 0; i < players.size(); ++i)
             for (auto const& loan : lent)
+                if (loan.first == players[i] && !SendLentMemberOff(loan.first, loan.second, id, seats[i]))
+                    return refuse("'" + names[i] + "' could not leave its family's party");
+        for (std::size_t i = 0; i < players.size(); ++i)
+            for (auto const& loan : raid)
                 if (loan.first == players[i] && !SendLentMemberOff(loan.first, loan.second, id, seats[i]))
                     return refuse("'" + names[i] + "' could not leave its family's party");
 
