@@ -90369,7 +90369,32 @@ private:
                 LOG_INFO("module.overseer",
                          "overseer: spawn walk {} for '{}' goes to a banker with {} free bag "
                          "slot(s) - the follower wall lets it through (wow-overseer#3745)",
-                         id, ev.character, freeSlots);
+                          id, ev.character, freeSlots);
+            }
+        }
+        // A FAMILY CLASS-STEP WALK TO ITS QUEST GIVER (wow-overseer#2336): a roster
+        // member of an individual-mode family walks to the quest giver to take or
+        // hand in between two runs. The bridge only plans these walks for
+        // individual-mode families and lifts the family-class follower hold for
+        // them, so the module lets both a roster member and a grouped follower
+        // through to a quest-giver creature. Every other wall still applies.
+        if ((gate.onRoster || gate.groupedFollower) && goal == D::WalkGoal::Spawn
+            && !ev.spawnIsObject)
+        {
+            bool isQuestGiver = false;
+            if (CreatureData const* data = sObjectMgr->GetCreatureData(ev.spawnId))
+                if (CreatureTemplate const* tmpl = sObjectMgr->GetCreatureTemplate(data->id))
+                    isQuestGiver = (data->npcflag ? data->npcflag : tmpl->npcflag)
+                                   & UNIT_NPC_FLAG_QUESTGIVER;
+            if (isQuestGiver)
+            {
+                gate.onRoster = false;
+                gate.groupedFollower = false;
+                LOG_INFO("module.overseer",
+                         "overseer: spawn walk {} for '{}' goes to a quest giver - "
+                         "the roster and follower walls let a family class step "
+                         "through (wow-overseer#2336)",
+                         id, ev.character);
             }
         }
         for (MailWalkCheck const& check : walking)
