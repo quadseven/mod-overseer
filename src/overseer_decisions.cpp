@@ -1693,6 +1693,29 @@ unsigned WadeRepeats(bool hadEarlier, long long secondsSinceEarlier, long long w
     return earlierRepeats < cap ? earlierRepeats + 1 : cap;
 }
 
+unsigned ActiveWadeRepeats(bool hadLast, long long secondsSinceLast, long long windowSeconds,
+                           unsigned lastRepeats)
+{
+    if (!hadLast || secondsSinceLast < 0 || secondsSinceLast > windowSeconds)
+        return 0;
+    return lastRepeats;
+}
+
+bool LegCrossesLethalLiquid(std::vector<bool> const& lethalSamples)
+{
+    for (bool const lethal : lethalSamples)
+        if (lethal)
+            return true;
+    return false;
+}
+
+bool MayResumeAfterWade(unsigned repeats, unsigned cap, bool legCrossesLava)
+{
+    if (cap == 0 || repeats < cap)
+        return true;
+    return !legCrossesLava;
+}
+
 bool WaterIsSwimDeep(float depthYards)
 {
     return depthYards > HELD_WATER_SWIM_DEPTH_YARDS;
