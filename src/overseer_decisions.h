@@ -25882,6 +25882,53 @@ struct ExitEffects
 
 ExitEffects ExitStep(ExitReading const& reading);
 
+// -- the Exiting phase's successful exit and finalization (2026-12) ---------
+//
+// The episode is over when every member is observed outside the instance map.
+// The module decides that, and the outcome and reason the adapter records on
+// the run row. The adapter builds the reading (it must touch Player to see who
+// is where) and applies the effect: it ends the run and erases the episode.
+
+// What the adapter observes about one member this poll: its name, and whether
+// it is in the world and on a map other than the episode's.
+struct ExitFinalizedMember
+{
+    std::string name;
+    // True when the member is in the world and not on the instance map: it has
+    // left, and the episode no longer needs to hold for it.
+    bool outside{false};
+};
+
+// The per-poll reading for the successful-exit decision.
+struct ExitFinalizationReading
+{
+    std::vector<ExitFinalizedMember> members;
+    // The run the episode preserves, for the outcome the adapter records.
+    bool provedComplete{false};  // the run proved itself complete (CLEARING)
+    bool stalled{false};         // the run stalled (the clearing watchdog gave up)
+    bool evacuated{false};       // the family's bags ended the run
+    bool leaderClientLost{false}; // the leader client was lost
+    // The run's stalled reason, meaningful only when stalled is true.
+    std::string stalledReason;
+};
+
+// The effect the adapter applies when the episode is over.
+struct ExitFinalizationEffect
+{
+    // Whether the episode is over: every member is outside and the run may be
+    // finalized. False when any member is still inside, or the roster is empty.
+    bool complete{false};
+    // The word to write on the run row, meaningful when complete is true.
+    std::string outcome;
+    // Why the run is ending, meaningful when complete is true.
+    std::string reason;
+};
+
+// The Exiting phase's successful exit and finalization, pure: it reads nothing
+// from the world and writes nothing to it. Given who is outside, it says
+// whether the episode is over, and the outcome and reason the adapter records.
+ExitFinalizationEffect ExitFinalized(ExitFinalizationReading const& reading);
+
 // -- an evacuation the ground cannot finish hearths out (2026-10-08) ---------
 //
 // MEASURED ON THE DEV REALM, 2026-10-08. A family stood at (-118, 2133, 145)

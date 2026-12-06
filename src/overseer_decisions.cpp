@@ -23168,6 +23168,25 @@ ExitEffects ExitStep(ExitReading const& reading)
     return effects;
 }
 
+ExitFinalizationEffect ExitFinalized(ExitFinalizationReading const& reading)
+{
+    ExitFinalizationEffect effect;
+    bool allOutside = !reading.members.empty();
+    for (ExitFinalizedMember const& m : reading.members)
+        allOutside = allOutside && m.outside;
+    effect.complete = allOutside;
+    if (!allOutside)
+        return effect;
+
+    effect.outcome = reading.leaderClientLost
+        ? "client_lost"
+        : OverseerDecisions::DungeonRunExitOutcome(
+              reading.provedComplete, reading.stalled, reading.evacuated);
+    effect.reason = reading.stalled ? reading.stalledReason
+        : "the failed exit recovered by hearth; every member is outside";
+    return effect;
+}
+
 HearthRegroupPlan PlanHearthRegroup(std::vector<HearthRegroupMember> const& family,
                                     uint32_t doorMapId, float innYards)
 {
