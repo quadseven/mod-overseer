@@ -211,7 +211,21 @@ void TestSteps()
           D::DeathLoopHoldStepFor(W::Holds, false, true, true) == S::Nothing);
     Check("left the zone after this rule took it off: hand it back",
           D::DeathLoopHoldStepFor(W::LeftZone, true, false, false) == S::HandBack);
-    Check("bound passed: hand it back", D::DeathLoopHoldStepFor(W::BoundPassed, true, false, false) == S::HandBack);
+    // A bound that passes does NOT end the hold (wow-overseer#2871). The
+    // member still stands in the flagged zone - LeftZone is decided first - so
+    // handing `new rpg` back there is what the health read counted: Vugg got it
+    // back at the bound and died six more times in the zone. The flag, not the
+    // bound, owns the exit, and it is finite.
+    Check("bound passed while carrying: take it off again",
+          D::DeathLoopHoldStepFor(W::BoundPassed, true, true, false) == S::TakeOff);
+    Check("bound passed and already off: nothing, the flag owns the exit",
+          D::DeathLoopHoldStepFor(W::BoundPassed, true, false, false) == S::Nothing);
+    Check("bound passed while another hold owns new rpg: nothing",
+          D::DeathLoopHoldStepFor(W::BoundPassed, true, true, true) == S::Nothing);
+    Check("bound passed and this rule never took it off: nothing",
+          D::DeathLoopHoldStepFor(W::BoundPassed, false, false, false) == S::Nothing);
+    Check("the flag itself still hands it back",
+          D::DeathLoopHoldStepFor(W::NotFlagged, true, false, false) == S::HandBack);
     Check("flag dropped: hand it back", D::DeathLoopHoldStepFor(W::NotFlagged, true, false, false) == S::HandBack);
     Check("switched off: hand it back", D::DeathLoopHoldStepFor(W::SwitchOff, true, false, false) == S::HandBack);
     Check("left the zone mid-walk: wait for the walk's own hold to end",
@@ -247,6 +261,11 @@ void TestWiring()
           src.find("else if (_deathAvoidInside.erase(name))") != std::string::npos &&
               src.find("left its avoided zone and reached zone") != std::string::npos);
     Check("the adapter polls the hold from OnUpdate", src.find("DriveDeathLoopHold();") != std::string::npos);
+    Check("a past bound is held, so it is never reported as not held",
+          src.find("why != D::DeathLoopHoldWhy::Holds && why != D::DeathLoopHoldWhy::BoundPassed")
+              != std::string::npos);
+    Check("the hold's first message does not promise a hand-back at the bound",
+          src.find("after {} minutes at most") == std::string::npos);
 
     std::string const conf = Read("conf/mod_overseer.conf.dist");
     Check("the conf documents the switch, on by default",
