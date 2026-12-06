@@ -27997,15 +27997,20 @@ bool ParseObserveRow(std::string const& command, ObserveRow& out)
     for (std::string& w : words)
         for (char& ch : w)
             ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    if (words.size() == 2 && words[0] == "appear")
+    if (words.size() == 2 && (words[0] == "appear" || words[0] == WATCH_VERB))
     {
         if (name.size() < 2 || name.size() > 12)
             return false;
         for (char ch : name)
             if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')))
                 return false;
-        out.verb = ObserveVerb::Appear;
+        out.verb = words[0] == "appear" ? ObserveVerb::Appear : ObserveVerb::Watch;
         out.name = name;
+        return true;
+    }
+    if (words.size() == 1 && words[0] == UNWATCH_VERB)
+    {
+        out.verb = ObserveVerb::Unwatch;
         return true;
     }
     if (words.size() == 3 && words[0] == "instance" && words[1] == "unbind" && words[2] == "all")
@@ -28031,6 +28036,59 @@ char const* ObserveGate(ObserveFacts const& facts)
 bool ObserveIsBot(bool headlessSession, bool /*hasPlayerbotAI*/)
 {
     return headlessSession;
+}
+
+WatchVerdict DecideWatch(WatchFacts const& facts)
+{
+    WatchVerdict v;
+    if (char const* wall = ObserveGate(facts.watcher); *wall)
+        v.reason = wall;
+    else if (!facts.targetInWorld)
+        v.reason = WatchRefusal::TargetOffline;
+    else if (facts.targetIsWatcher)
+        v.reason = WatchRefusal::TargetIsWatcher;
+    else if (facts.targetInArena)
+        v.reason = WatchRefusal::Arena;
+    else if (facts.watcherMap != facts.targetMap || facts.watcherInstance != facts.targetInstance)
+        v.reason = WatchRefusal::OtherMap;
+    else if (facts.watcherOnVehicle)
+        v.reason = WatchRefusal::OnVehicle;
+    else
+        v.action = WatchAction::Attach;
+    return v;
+}
+
+std::uint64_t WatchBook::Attach(std::uint64_t watcher, std::uint64_t target)
+{
+    std::uint64_t const was = Release(watcher);
+    _watches[watcher] = target;
+    return was;
+}
+
+std::uint64_t WatchBook::Release(std::uint64_t watcher)
+{
+    auto const it = _watches.find(watcher);
+    if (it == _watches.end())
+        return 0;
+    std::uint64_t const target = it->second;
+    _watches.erase(it);
+    return target;
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> WatchBook::Leave(std::uint64_t leaver)
+{
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
+    for (auto it = _watches.begin(); it != _watches.end();)
+    {
+        if (it->first == leaver || it->second == leaver)
+        {
+            out.emplace_back(it->first, it->second);
+            it = _watches.erase(it);
+        }
+        else
+            ++it;
+    }
+    return out;
 }
 
 char const* LeaveGroupGate(LeaveGroupFacts const& facts)
