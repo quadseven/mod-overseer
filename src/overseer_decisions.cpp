@@ -18407,6 +18407,11 @@ bool RaidRunOwnsTheParty(RaidRunPhase phase)
            phase != RaidRunPhase::Restage;
 }
 
+bool GuildFinderMayLeaveRaid(bool inItsFamilyRaid, RaidRunPhase phase)
+{
+    return inItsFamilyRaid && !RaidRunOwnsTheParty(phase);
+}
+
 bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner)
 {
     return !claimHeld || claimOwner == TravelOwner::TownTrip;

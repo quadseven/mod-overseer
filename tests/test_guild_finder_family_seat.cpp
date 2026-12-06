@@ -19,7 +19,9 @@ using OverseerDecisions::GuildFinderFamilyFacts;
 using OverseerDecisions::GuildFinderFamilySeat;
 using OverseerDecisions::GuildFinderFamilySeatOf;
 using OverseerDecisions::GuildFinderFamilySeatWord;
+using OverseerDecisions::GuildFinderMayLeaveRaid;
 using OverseerDecisions::GuildSeat;
+using OverseerDecisions::RaidRunPhase;
 
 namespace
 {
@@ -88,6 +90,32 @@ void NeverADamageSeat()
     Check("with a word", *GuildFinderFamilySeatWord(GuildFinderFamilySeat::DamageSeat) != '\0');
 }
 
+void ARaidSeatMayLeaveWhenTheRunRests()
+{
+    Check("a member in its family raid may leave it in IDLE",
+          GuildFinderMayLeaveRaid(true, RaidRunPhase::Idle));
+    Check("a member in its family raid may leave it in FORM",
+          GuildFinderMayLeaveRaid(true, RaidRunPhase::Form));
+    Check("a member in its family raid may leave it in RESTAGE",
+          GuildFinderMayLeaveRaid(true, RaidRunPhase::Restage));
+    Check("a member in its family raid may not leave it in ASSEMBLE",
+          !GuildFinderMayLeaveRaid(true, RaidRunPhase::Assemble));
+    Check("a member in its family raid may not leave it in ENTER",
+          !GuildFinderMayLeaveRaid(true, RaidRunPhase::Enter));
+    Check("a member in its family raid may not leave it in HOLD",
+          !GuildFinderMayLeaveRaid(true, RaidRunPhase::Hold));
+    Check("a member in its family raid may not leave it in CLEAR",
+          !GuildFinderMayLeaveRaid(true, RaidRunPhase::Clear));
+    Check("a member in its family raid may not leave it in RECOVER",
+          !GuildFinderMayLeaveRaid(true, RaidRunPhase::Recover));
+    Check("a member not in its family raid may not leave it in IDLE",
+          !GuildFinderMayLeaveRaid(false, RaidRunPhase::Idle));
+    Check("a member not in its family raid may not leave it in FORM",
+          !GuildFinderMayLeaveRaid(false, RaidRunPhase::Form));
+    Check("a member not in its family raid may not leave it in ASSEMBLE",
+          !GuildFinderMayLeaveRaid(false, RaidRunPhase::Assemble));
+}
+
 } // namespace
 
 int main()
@@ -97,6 +125,7 @@ int main()
     NeverFromACampaign();
     NeverTheHead();
     NeverADamageSeat();
+    ARaidSeatMayLeaveWhenTheRunRests();
     if (failures)
     {
         std::printf("%d check(s) failed\n", failures);

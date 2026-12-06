@@ -50770,6 +50770,25 @@ private:
         return true;
     }
 
+    // A RAID MEMBER LEAVES THE RAID GROUP FOR THE RUN, the way a player types
+    // /leave. The run seats it again when RESTAGE goes back to ASSEMBLE. False
+    // when the core kept it in the group. The second argument is the raid
+    // group's leader name, used only for the log line; unlike
+    // SendLentMemberOff this does not require a family party.
+    bool SendRaidMemberOff(Player* p, std::string const& groupLeader, uint32 runId,
+                           OverseerDecisions::GuildSeat seat)
+    {
+        if (!p || !p->IsInWorld())
+            return false;
+        p->RemoveFromGroup(GROUP_REMOVEMETHOD_LEAVE);
+        if (p->GetGroup())
+            return false;
+        LOG_INFO("module.overseer",
+                 "overseer: '{}' leaves the raid of '{}' for guild run {} as its {}",
+                 p->GetName(), groupLeader, runId, GuildSeatWord(seat));
+        return true;
+    }
+
     // Groups a restarted worldserver left behind: the finder group persists in
     // the database, its dungeon-clear flag and this module's memory do not.
     struct GuildRunStray
@@ -51010,6 +51029,10 @@ private:
         // issue 784): each one the row seats, with its family, leaves its
         // family's party once every member has passed every check below.
         std::vector<std::pair<Player*, std::string>> lent;
+        // A RAID SEAT WHOSE RUN DOES NOT OWN THE PARTY leaves the raid group it
+        // is in for the run, by the same path a lent member uses to leave its
+        // family party.
+        std::vector<std::pair<Player*, std::string>> raid;
         for (std::size_t i = 0; i < names.size(); ++i)
         {
             std::string const& name = names[i];
@@ -51062,8 +51085,20 @@ private:
             if (p->GetMap() && p->GetMap()->Instanceable())
                 return refuse("'" + name + "' is inside an instance or a battleground");
             // A lent member stands in its family's party, which it leaves for
-            // the run below; any other group refuses it as before.
-            if (p->GetGroup() && !(isLent && InItsFamilyParty(p, familyHead)))
+            // the run below. A raid seat leaves the raid group it is in for the
+            // run, by the same path below, but only when the member holds a seat
+            // of that run (_raidRunPhaseByMember.count(name) > 0). A member with
+            // no known raid phase is refused with "is already in a group".
+            std::string const groupLeader = p->GetGroup() ? p->GetGroup()->GetLeaderName() : std::string();
+            bool const inItsFamilyRaid = p->GetGroup() && p->GetGroup()->isRaidGroup() &&
+                !groupLeader.empty() && _raidRunPhaseByMember.count(groupLeader) > 0 &&
+                _raidRunPhaseByMember.count(name) > 0;
+            OverseerDecisions::RaidRunPhase phase = OverseerDecisions::RaidRunPhase::Idle;
+            auto const memberPhase = _raidRunPhaseByMember.find(name);
+            if (memberPhase != _raidRunPhaseByMember.end())
+                phase = memberPhase->second;
+            if (p->GetGroup() && !(isLent && InItsFamilyParty(p, familyHead)) &&
+                !OverseerDecisions::GuildFinderMayLeaveRaid(inItsFamilyRaid, phase))
                 return refuse("'" + name + "' is already in a group");
             if (sLFGMgr->GetState(p->GetGUID()) != lfg::LFG_STATE_NONE)
                 return refuse("'" + name + "' is already in the dungeon finder");
@@ -51082,12 +51117,18 @@ private:
             players.push_back(p);
             if (isLent)
                 lent.emplace_back(p, familyHead);
+            else if (inItsFamilyRaid)
+                raid.emplace_back(p, groupLeader);
         }
 
         for (std::size_t i = 0; i < players.size(); ++i)
             for (auto const& loan : lent)
                 if (loan.first == players[i] && !SendLentMemberOff(loan.first, loan.second, id, seats[i]))
                     return refuse("'" + names[i] + "' could not leave its family's party");
+        for (std::size_t i = 0; i < players.size(); ++i)
+            for (auto const& loan : raid)
+                if (loan.first == players[i] && !SendRaidMemberOff(loan.first, loan.second, id, seats[i]))
+                    return refuse("'" + names[i] + "' could not leave its raid group");
 
         // THE PARTY, AS AN ACCEPTED INVITE MAKES IT (GroupHandler.cpp,
         // HandleGroupAcceptOpcode: Create the leader's group, then AddMember).
