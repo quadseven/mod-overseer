@@ -2059,6 +2059,62 @@ WadeOutPick PickWadeOutRepeat(float fromX, float fromY, float fromZ, float maxYa
 unsigned WadeRepeats(bool hadEarlier, long long secondsSinceEarlier, long long windowSeconds,
                      unsigned earlierRepeats, unsigned cap);
 
+// HOW MANY REPEATS THE CHARACTER CURRENTLY CARRIES INSIDE THE WINDOW (#1834).
+// Reads `_wadeLast` without incrementing it so the travel drive can see whether
+// the character has reached the repeat cap while on dry ground.
+unsigned ActiveWadeRepeats(bool hadLast, long long secondsSinceLast, long long windowSeconds,
+                           unsigned lastRepeats);
+
+// DOES ANY SAMPLE ALONG A LEG HIT LETHAL LIQUID (#1834)?
+bool LegCrossesLethalLiquid(std::vector<bool> const& lethalSamples);
+
+// DOES THE STRAIGHT LINE OF A TRAVEL LEG CROSS LETHAL LIQUID (#1834)?
+// Samples `(fromX, fromY, fromZ) -> (toX, toY, toZ)` every `sampleYards` up to
+// `maxSpanYards` (when positive) using the adapter's SurfaceAt probe
+// (`surface(x, y, from, out, lethal)`). Unlike RouteCrossesLethalLiquid, no
+// feet-in-lava exemption is applied: after hitting the wade-out repeat cap, a
+// travel leg that enters lava must not be resumed.
+template <class SurfaceFn>
+bool LegLineCrossesLethalLiquid(float fromX, float fromY, float fromZ, float toX, float toY,
+                                float toZ, float sampleYards, float dropYards, float maxSpanYards,
+                                SurfaceFn&& surface)
+{
+    if (!(sampleYards > 0.f))
+        return false;
+    float const dx = toX - fromX;
+    float const dy = toY - fromY;
+    float const span = std::sqrt(dx * dx + dy * dy);
+    if (!(span > 0.f))
+        return false;
+    float const scale = (maxSpanYards > 0.f && span > maxSpanYards) ? (maxSpanYards / span) : 1.f;
+    float const probeSpan = span * scale;
+    float const endX = fromX + dx * scale;
+    float const endY = fromY + dy * scale;
+    float const endZ = fromZ + (toZ - fromZ) * scale;
+    unsigned const samples = static_cast<unsigned>(probeSpan / sampleYards) + 1;
+    std::vector<bool> lethalSamples;
+    lethalSamples.reserve(samples);
+    for (unsigned k = 1; k <= samples; ++k)
+    {
+        float const t = static_cast<float>(k) / static_cast<float>(samples);
+        float const z = fromZ + (endZ - fromZ) * t;
+        float out = 0.f;
+        bool lethal = false;
+        bool const hit = surface(fromX + (endX - fromX) * t, fromY + (endY - fromY) * t,
+                                 z + dropYards, out, lethal) &&
+                         lethal;
+        lethalSamples.push_back(hit);
+        if (hit)
+            break;
+    }
+    return LegCrossesLethalLiquid(lethalSamples);
+}
+
+// MAY THE TRAVEL DRIVE RESUME A LEG AFTER A WADE-OUT (#1834)? Below the repeat
+// cap behaviour is unchanged. At the cap, a leg that crosses lethal liquid is
+// refused while a dry leg is allowed.
+bool MayResumeAfterWade(unsigned repeats, unsigned cap, bool legCrossesLava);
+
 // A MEMBER HELD FAR FROM ITS FAMILY IS NOT HELD IN THE WATER IT DROWNS IN (#1790).
 //
 // The catch-up death guard (#697) holds a member where it stands after three

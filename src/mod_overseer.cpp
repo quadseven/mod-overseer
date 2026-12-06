@@ -6779,6 +6779,10 @@ public:
         // discipline as `flightSaid`, and cleared with the errand for the same
         // reason.
         bool deathSaid{false};
+        // Held on dry ground after reaching WADE_REPEAT_CAP because the travel
+        // leg back toward this aim crosses lethal liquid (#1834). Cleared on a
+        // new errand or once a dry leg is found.
+        bool wadeLavaBlocked{false};
         // THE SURVEYED ROUTE ROUND WHATEVER IS IN THE WAY, AND HOW FAR ALONG
         // IT THIS CHARACTER IS (#316).
         //
@@ -12223,6 +12227,12 @@ private:
         return lethal;
     }
 
+    // A wade that begins this soon after the last one is a repeat (#1638), and
+    // at the cap the travel drive refuses a leg back across lethal liquid
+    // (#1834).
+    static constexpr time_t WADE_REPEAT_WINDOW_SECONDS = 60;
+    static constexpr unsigned WADE_REPEAT_CAP = 3;
+
     // A LIVING CHARACTER IN LAVA WALKS TO THE NEAREST DRY GROUND (wow-overseer#2886).
     // Once a second, on the terrain poll. The walk is straight, with no generated
     // path: the stock filter may route back across the lava, and this is a short
@@ -12233,9 +12243,6 @@ private:
         static constexpr float WADE_STRIDE_YARDS = 4.0f;
         static constexpr unsigned WADE_BEARINGS = 16;
         static constexpr uint32 WADE_POINT_ID = 0;
-        // A wade that begins this soon after the last one is a repeat (#1638).
-        static constexpr time_t WADE_REPEAT_WINDOW_SECONDS = 60;
-        static constexpr unsigned WADE_REPEAT_CAP = 3;
         std::vector<std::string> names;
         if (QueryResult result = CharacterDatabase.Query(
                 "SELECT name FROM overseer_roster WHERE enabled = 1"))
@@ -32100,6 +32107,7 @@ private:
                 // else's - see TravelState::errandSince.
                 state.errandSince = std::time(nullptr);
                 state.deathSaid = false;
+                state.wadeLavaBlocked = false;
                 // A new errand is a new route. The old one was a way round
                 // something on the way to somewhere else (#316).
                 state.routePlanned = false;
@@ -34197,6 +34205,92 @@ private:
                 // the one that gives up.
                 StopRefusedWalk(bot, botAI);
                 continue;
+            }
+            // AFTER REPEATED WADE-OUTS AT THE CAP, DO NOT RESUME A LEG THAT
+            // CROSSES LETHAL LIQUID (#1834). DriveWadeOutOfLava walks a
+            // character out to dry ground; if the travel drive immediately
+            // resumes a leg across the same lava, the character wades in again.
+            // Replan from the dry point first, and if no leg avoids the lava,
+            // hold on the dry point with one line naming the blocked aim.
+            {
+                auto const wadeIt = _wadeLast.find(name);
+                time_t const wadeNow = std::time(nullptr);
+                unsigned const activeWadeRepeats = OverseerDecisions::ActiveWadeRepeats(
+                    wadeIt != _wadeLast.end(),
+                    wadeIt != _wadeLast.end()
+                        ? static_cast<long long>(wadeNow - wadeIt->second.first)
+                        : 0,
+                    static_cast<long long>(WADE_REPEAT_WINDOW_SECONDS),
+                    wadeIt != _wadeLast.end() ? wadeIt->second.second : 0);
+                unsigned const effectiveWadeRepeats =
+                    state.wadeLavaBlocked ? WADE_REPEAT_CAP : activeWadeRepeats;
+                if (!OverseerDecisions::MayResumeAfterWade(effectiveWadeRepeats, WADE_REPEAT_CAP,
+                                                           true))
+                {
+                    auto legCrossesLava = [bot](WorldPosition const& dest) -> bool
+                    {
+                        return OverseerDecisions::LegLineCrossesLethalLiquid(
+                            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                            dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(),
+                            TRAVEL_GROUND_SAMPLE_YARDS, TRAVEL_GROUND_DROP_YARDS,
+                            TRAVEL_ROUTE_LOOKAHEAD_YARDS,
+                            [bot](float x, float y, float from, float& out, bool& lethal)
+                            { return SurfaceAt(bot, x, y, from, out, &lethal); });
+                    };
+                    if (!OverseerDecisions::MayResumeAfterWade(effectiveWadeRepeats,
+                                                               WADE_REPEAT_CAP,
+                                                               legCrossesLava(aimAt)))
+                    {
+                        bool replannedDry = false;
+                        if (!state.wadeLavaBlocked && !moverEntry)
+                        {
+                            // Replan the errand's route from this dry point once.
+                            state.routePlanned = false;
+                            state.route.clear();
+                            state.routeCursor = OverseerDecisions::RouteCursor{};
+                            WorldPosition const replannedLeg =
+                                RouteLeg(bot, pos, state, name, target);
+                            WorldPosition replannedAim = replannedLeg;
+                            if (GroundedStep(bot, replannedLeg, replannedAim) &&
+                                OverseerDecisions::MayResumeAfterWade(
+                                    effectiveWadeRepeats, WADE_REPEAT_CAP,
+                                    legCrossesLava(replannedAim)))
+                            {
+                                aimAt = replannedAim;
+                                replannedDry = true;
+                            }
+                            else if (RetreatAlongRoute(bot, pos, state, replannedAim) &&
+                                     OverseerDecisions::MayResumeAfterWade(
+                                         effectiveWadeRepeats, WADE_REPEAT_CAP,
+                                         legCrossesLava(replannedAim)))
+                            {
+                                aimAt = replannedAim;
+                                replannedDry = true;
+                            }
+                        }
+                        if (!replannedDry)
+                        {
+                            if (!state.wadeLavaBlocked)
+                            {
+                                state.wadeLavaBlocked = true;
+                                LOG_WARN("module.overseer",
+                                         "overseer: '{}' reached the lava wade-out repeat cap "
+                                         "({}) and the leg to '{}' crosses lethal liquid - "
+                                         "holding on dry ground at ({:.1f}, {:.1f}, {:.1f}) "
+                                         "(#1834)",
+                                         name, effectiveWadeRepeats, target,
+                                         bot->GetPositionX(), bot->GetPositionY(),
+                                         bot->GetPositionZ());
+                            }
+                            // Only stop movement once on dry ground; do not
+                            // interrupt an active wade-out from lava.
+                            if (!FeetInLethalLiquid(bot) && !_wadeIssuedAt.count(name))
+                                StopRefusedWalk(bot, botAI);
+                            continue;
+                        }
+                    }
+                    state.wadeLavaBlocked = false;
+                }
             }
             // A poll that found a step ends any refusal episode this character
             // was in, so the bound above counts CONSECUTIVE refusals and never
