@@ -16597,6 +16597,27 @@ using NodeZones = std::map<std::uint32_t, std::uint32_t>;
 // so the youngest is who the zone is judged against.
 std::uint32_t LowestPartyLevel(std::vector<std::uint32_t> const& partyLevels);
 
+// WHO WALKS A LEG WITH THE WALKER (#1573, #1788). In a party of five every
+// member follows the walker, so every level counts, wherever the member is: a
+// member walking back walks the same ground. A RAID IS NOT A PARTY THAT WALKS
+// TOGETHER. The raid run converts the family's party into the guild's raid,
+// whose seats walk to the door on their own from wherever they stand, and the
+// lowest of forty seats judged a level 60 head's road as if a level 36
+// character walked it (dev realm, 2026-12-05: every door route refused). In a
+// raid, only the members on the walker's map within `togetherYards` count.
+struct PartyMemberReach
+{
+    std::uint32_t level{0};
+    bool sameMap{false};
+    // Distance to the walker, read only when `sameMap`.
+    float yards{0.f};
+};
+
+// The walker's own level first, then each member's that walks with it.
+std::vector<std::uint32_t> PartyLevelsWalkingWith(std::uint32_t walkerLevel,
+                                                  std::vector<PartyMemberReach> const& members,
+                                                  bool raid, float togetherYards);
+
 // Deaths in `zoneId` on `mapId` inside the window at `now` to creatures
 // `levelGap` or more levels above `partyLevel`. A party level of 0 scores 0.
 std::uint32_t ZoneDangerScore(std::vector<ZoneDeath> const& deaths, std::uint32_t mapId,
