@@ -243,6 +243,9 @@ void TestWiring()
           src.find("OverseerDecisions::DEATH_AVOID_ZONES_KIND") != std::string::npos);
     Check("the adapter passes avoided zones to native RPG movement",
           src.find("ai->rpgInfo.avoidedZones = std::move(nativeZones)") != std::string::npos);
+    Check("leaving an avoided zone is logged only after the zone changes",
+          src.find("else if (_deathAvoidInside.erase(name))") != std::string::npos &&
+              src.find("left its avoided zone and reached zone") != std::string::npos);
     Check("the adapter polls the hold from OnUpdate", src.find("DriveDeathLoopHold();") != std::string::npos);
 
     std::string const conf = Read("conf/mod_overseer.conf.dist");

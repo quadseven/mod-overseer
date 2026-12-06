@@ -93446,6 +93446,7 @@ private:
                 _deathLoopHeld.erase(name);
                 _deathLoopSaid.erase(name);
                 _deathAvoidApplied.erase(name);
+                _deathAvoidInside.erase(name);
                 continue;
             }
             // Between maps: asked again next poll, the record kept.
@@ -93456,6 +93457,7 @@ private:
             {
                 _deathLoopHeld.erase(name);
                 _deathAvoidApplied.erase(name);
+                _deathAvoidInside.erase(name);
                 continue;
             }
             std::set<uint32> const empty;
@@ -93470,9 +93472,19 @@ private:
                          name, zones.size());
             }
             if (zones.empty())
+            {
                 _deathAvoidApplied.erase(name);
+                _deathAvoidInside.erase(name);
+            }
             else
+            {
                 _deathAvoidApplied.insert(name);
+                if (zones.count(p->GetZoneId()))
+                    _deathAvoidInside.insert(name);
+                else if (_deathAvoidInside.erase(name))
+                    LOG_INFO("module.overseer", "overseer: death avoidance: '{}' left its avoided zone and reached zone {}",
+                             name, p->GetZoneId());
+            }
             D::DeathLoopHoldFacts facts;
             facts.enabled = enabled && zones.empty();
             auto const flag = _deathLoopFlags.find(name);
@@ -93563,6 +93575,7 @@ private:
     std::map<std::string, DeathLoopFlagRow> _deathLoopFlags;
     std::map<std::string, std::set<uint32>> _deathAvoided;
     std::set<std::string> _deathAvoidApplied;
+    std::set<std::string> _deathAvoidInside;
     // The characters this rule took `new rpg` off, and so the only ones it
     // ever hands it back to.
     std::set<std::string> _deathLoopHeld;
