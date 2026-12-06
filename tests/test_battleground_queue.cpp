@@ -170,11 +170,11 @@ void TheLevelAndTheGrammarNeverChangeByWaiting()
     for (char const* detail :
          {"malformed bg-queue request", "no such battleground",
           "no bracket of that battleground holds this level",
-          "level is not allowed into that battleground",
-          "a group member is queued by its leader"})
+          "level is not allowed into that battleground"})
         Check(detail, BattlegroundQueueRetry(detail) == TownRetry::Never, true);
     for (char const* detail : {"no free battleground queue slot", "deserter",
                                "in the dungeon finder", "the core did not queue the character",
+                               "a group member is queued by its leader",
                                "something nobody wrote down"})
         Check(detail, BattlegroundQueueRetry(detail) == TownRetry::Later, true);
 }
