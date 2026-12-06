@@ -30775,7 +30775,11 @@ DeathLoopHoldStep DeathLoopHoldStepFor(DeathLoopHoldWhy why, bool tookItOff, boo
         return tookItOff ? DeathLoopHoldStep::Forget : DeathLoopHoldStep::Nothing;
     if (otherHoldInForce)
         return DeathLoopHoldStep::Nothing;
-    if (why == DeathLoopHoldWhy::Holds)
+    // A bound that passes does NOT end the hold (wow-overseer#2871). The
+    // member still stands in the flagged zone - LeftZone is decided before the
+    // bound - so handing `new rpg` back here is what walks it back into the
+    // deaths that were counted. The flag owns the exit, and it is finite.
+    if (why == DeathLoopHoldWhy::Holds || why == DeathLoopHoldWhy::BoundPassed)
         return carriesNewRpg ? DeathLoopHoldStep::TakeOff : DeathLoopHoldStep::Nothing;
     if (!tookItOff)
         return DeathLoopHoldStep::Nothing;

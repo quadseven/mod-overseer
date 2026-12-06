@@ -93527,9 +93527,8 @@ private:
                                  "overseer: death loop hold: '{}' is flagged as dying over and over "
                                  "in zone {} and stands in it - taking `new rpg` off so its own AI "
                                  "does not walk it back to what keeps killing it; handed back when "
-                                 "it leaves the zone or after {} minutes at most",
-                                 name, facts.zoneId,
-                                 (facts.flaggedAt + bound - now + 59) / 60);
+                                 "it leaves the zone or its flag drops",
+                                 name, facts.zoneId);
                     break;
                 case D::DeathLoopHoldStep::HandBack:
                     if (!carries)
@@ -93553,8 +93552,23 @@ private:
                 case D::DeathLoopHoldStep::Nothing:
                     break;
             }
+            // A passed bound is said once too: the member is still held, and
+            // somebody reading the log needs to know who owns its exit now.
+            if (facts.flagged && why == D::DeathLoopHoldWhy::BoundPassed)
+            {
+                auto const said = _deathLoopSaid.find(name);
+                if (said == _deathLoopSaid.end() || said->second != why)
+                    LOG_INFO("module.overseer",
+                             "overseer: death loop hold: '{}' passed its bound in zone {} and is "
+                             "still held - the flag owns the exit now: it hands back when the "
+                             "member leaves the zone or the flag expires",
+                             name, facts.flagZoneId);
+            }
             // Said once per change of reason, for a flagged character only.
-            if (facts.flagged && why != D::DeathLoopHoldWhy::Holds)
+            // A bound that passed is still a hold: the flag owns the exit.
+            bool const stillHeld = why == D::DeathLoopHoldWhy::Holds ||
+                                   why == D::DeathLoopHoldWhy::BoundPassed;
+            if (facts.flagged && !stillHeld)
             {
                 auto const said = _deathLoopSaid.find(name);
                 if (said == _deathLoopSaid.end() || said->second != why)

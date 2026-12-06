@@ -2,8 +2,9 @@
  * A death loop holds the idle AI off its zone (wow-overseer#2152).
  *
  * A character the bridge has flagged as dying over and over in one zone is
- * held off its own wandering there until it leaves the zone or a bounded time
- * passes. The rule, the flag the bridge writes, each refusal, the bound and
+ * held off its own wandering there until it leaves the zone or its flag
+ * expires. A bound that passes keeps the hold (wow-overseer#2871): the flag,
+ * not the bound, owns the exit. The rule, the flag the bridge writes, each refusal, the bound and
  * the step a poll takes are pinned here one case at a time, so a case that
  * stops holding (or starts) fails by name.
  *
@@ -136,10 +137,10 @@ void TestBound()
     f.flaggedAt = NOW - D::DEATH_LOOP_HOLD_DEFAULT_SECONDS + 1;
     Check("one second inside the bound still holds", D::DeathLoopHolds(f));
     f.flaggedAt = NOW - D::DEATH_LOOP_HOLD_DEFAULT_SECONDS;
-    Check("the hold ends at the bound",
+    Check("the bound is reported at the bound",
           D::DeathLoopHoldReason(f) == D::DeathLoopHoldWhy::BoundPassed);
     f.flaggedAt = NOW - 30 * 24 * HOUR;
-    Check("a month-old flag holds nobody",
+    Check("a flag that has passed the bound reports the bound",
           D::DeathLoopHoldReason(f) == D::DeathLoopHoldWhy::BoundPassed);
 
     Check("the bound defaults to a few hours",
@@ -262,10 +263,12 @@ void TestWiring()
               src.find("left its avoided zone and reached zone") != std::string::npos);
     Check("the adapter polls the hold from OnUpdate", src.find("DriveDeathLoopHold();") != std::string::npos);
     Check("a past bound is held, so it is never reported as not held",
-          src.find("why != D::DeathLoopHoldWhy::Holds && why != D::DeathLoopHoldWhy::BoundPassed")
-              != std::string::npos);
+          src.find("bool const stillHeld") != std::string::npos &&
+              src.find("why == D::DeathLoopHoldWhy::BoundPassed") != std::string::npos);
     Check("the hold's first message does not promise a hand-back at the bound",
           src.find("after {} minutes at most") == std::string::npos);
+    Check("a passed bound says who owns the exit now",
+          src.find("passed its bound in zone") != std::string::npos);
 
     std::string const conf = Read("conf/mod_overseer.conf.dist");
     Check("the conf documents the switch, on by default",
@@ -273,6 +276,8 @@ void TestWiring()
     Check("the conf documents the bound",
           conf.find("#Overseer.DeathLoopHold.Seconds = 10800") != std::string::npos);
     Check("the conf default matches the decisions default", D::DEATH_LOOP_HOLD_DEFAULT_SECONDS == 10800);
+    Check("the conf no longer ends the hold at the bound",
+          conf.find("a bound that\n#                     passes keeps the hold") != std::string::npos);
 }
 
 }  // namespace
