@@ -55,6 +55,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <optional>
 #include <vector>
 
@@ -31159,12 +31160,19 @@ enum class ObserveVerb : std::uint8_t
     Hop,        // `.tele stormwind`: out of any instance, to a fixed city
     GmOn,       // `.gm on`: the observer state the entry checks key on
     GmHidden,   // `.gm visible off`: unseen by players
+    Watch,      // `watch <name>`: point the camera's view at a character
+    Unwatch,    // `unwatch`: give the camera its own view back
 };
+
+// The words the bridge writes for the two viewpoint lines. Its allow-list
+// (director.observer_allows) holds the same two words, pinned by its tests.
+constexpr char WATCH_VERB[] = "watch";
+constexpr char UNWATCH_VERB[] = "unwatch";
 
 struct ObserveRow
 {
     ObserveVerb verb = ObserveVerb::None;
-    std::string name;  // only for Appear
+    std::string name;  // only for Appear and Watch
 };
 
 // True when the line is one of the observer's. Leading dot, case and runs of
@@ -31191,6 +31199,71 @@ char const* ObserveGate(ObserveFacts const& facts);
 // socket. Only a session with no socket behind it is a bot, so the AI does not
 // decide this, the socket does.
 bool ObserveIsBot(bool headlessSession, bool hasPlayerbotAI);
+
+// THE CAMERA ATTACHED BY VIEWPOINT (wow-overseer#3807, a spike).
+//
+// `watch <name>` points the camera's view at a character with the mechanism
+// Mind Vision and Far Sight use (Player::SetViewpoint): the client draws the
+// world from the target's position and follows it as it moves, and the
+// camera's own body does not move. The core sets that view only on an object
+// it can find on the camera's own map (Player::GetViewpoint looks the guid up
+// in the camera's map), and holds a raw pointer to it, so the target must stand
+// on the camera's map AND instance, and the view must be released before
+// either of them leaves it. Placing the camera on another map is not this
+// line's job; it refuses, naming why.
+struct WatchFacts
+{
+    ObserveFacts watcher;
+    bool targetInWorld = false;
+    bool targetIsWatcher = false;
+    bool targetInArena = false;
+    bool watcherOnVehicle = false;  // the core does not share a target's vision with a passenger
+    std::uint32_t watcherMap = 0;
+    std::uint32_t watcherInstance = 0;
+    std::uint32_t targetMap = 0;
+    std::uint32_t targetInstance = 0;
+};
+
+enum class WatchAction : std::uint8_t
+{
+    Attach,
+    Refuse,
+};
+
+struct WatchVerdict
+{
+    WatchAction action = WatchAction::Refuse;
+    char const* reason = "";  // "" for Attach
+};
+
+namespace WatchRefusal
+{
+constexpr char TargetOffline[] = "the target is not in the world";
+constexpr char TargetIsWatcher[] = "the target is the camera itself";
+constexpr char Arena[] = "the target is in an arena; the camera does not watch a match";
+constexpr char OtherMap[] =
+    "the target is on another map or instance; the camera must be placed there first";
+constexpr char OnVehicle[] = "the camera is on a vehicle, which takes no shared vision";
+}  // namespace WatchRefusal
+
+// Attach, or refuse naming the reason. The observer gate speaks first.
+WatchVerdict DecideWatch(WatchFacts const& facts);
+
+// Who watches whom, by raw character guid, so a watch can be released when
+// either side of it leaves the map. The adapter holds one under a lock.
+class WatchBook
+{
+public:
+    // Records the camera's target; returns the target it replaced, or 0.
+    std::uint64_t Attach(std::uint64_t watcher, std::uint64_t target);
+    // Forgets the camera's watch; returns the target it had, or 0.
+    std::uint64_t Release(std::uint64_t watcher);
+    // Every (camera, target) watch the leaver is either side of, forgotten.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> Leave(std::uint64_t leaver);
+
+private:
+    std::map<std::uint64_t, std::uint64_t> _watches;
+};
 
 struct LeaveGroupFacts
 {
