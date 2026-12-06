@@ -10175,6 +10175,11 @@ struct FamilyReLinkFacts
     std::vector<std::string> memberJobs;
     bool anyMemberInRun{false};
     bool summonAsked{false};
+    // A dungeon run on the leader's intent table that is not a job yet
+    // (#1805): the family is staging, so followers stop steering their own
+    // errands. Read through LeaderIntentsOnTheTable, which drops an ask once
+    // it goes stale, so a withdrawn request holds nobody for long.
+    bool runRequested{false};
 };
 bool FamilyReLinks(FamilyReLinkFacts const& facts);
 
@@ -30153,6 +30158,10 @@ struct LeaderIntentState
 
 // The requests asked within `staleSeconds` of `now`, highest rank first (ties
 // by kind, then owner). The current intent is among them while it is live.
+// Whether a leader's live requests (LeaderIntentsOnTheTable) hold a dungeon
+// run (#1805): the campaign's run asked for, not yet granted as a job.
+bool DungeonRunRequested(std::vector<LeaderIntentRequest> const& onTheTable);
+
 std::vector<LeaderIntentRequest> LeaderIntentsOnTheTable(LeaderIntentState const& state,
                                                          std::time_t now,
                                                          LeaderIntentLimits const& limits,

@@ -31507,6 +31507,9 @@ private:
                 if (f != families.end())
                     familiesSummoning.insert(f->second);
             }
+            // A RUN ASKED FOR BUT NOT YET A JOB (#1805): the leader's intent
+            // table holds the campaign's dungeon run, so the family is staging.
+            std::set<std::string> const familiesRequestingARun = FamiliesRequestingARun();
             for (auto const& [name, aim] : aims)
             {
                 Player* const bot = ObjectAccessor::FindPlayerByName(name);
@@ -31530,6 +31533,7 @@ private:
                 relink.memberJobs = jobsByFamily[family];
                 relink.anyMemberInRun = familiesInARun.count(family) != 0;
                 relink.summonAsked = familiesSummoning.count(family) != 0;
+                relink.runRequested = familiesRequestingARun.count(family) != 0;
                 bool const reLinks = OverseerDecisions::FamilyReLinks(relink);
                 facts.familyLinked = !jobsRead || family.empty() || reLinks;
                 facts.inARun = InAnyDungeonRun(bot);
@@ -31617,6 +31621,22 @@ private:
         }
     };
 
+    // THE FAMILIES WHOSE LEADER HAS A DUNGEON RUN ON ITS INTENT TABLE (#1805),
+    // asked for by the campaign but not yet a job. Each family is read from its
+    // own leader, so one family's request never links another, and the table
+    // drops a stale ask, so a withdrawn request releases the family.
+    static std::set<std::string> FamiliesRequestingARun()
+    {
+        std::set<std::string> out;
+        time_t const now = std::time(nullptr);
+        for (OverseerDecisions::FamilyRoster const& roster : LoadFamilyRosters())
+            if (!roster.family.empty() && !roster.leader.empty() &&
+                OverseerDecisions::DungeonRunRequested(
+                    MovementOwner().LeaderIntentsOnTheTable(roster.leader, now)))
+                out.insert(roster.family);
+        return out;
+    }
+
     FamilyLinkRead ReadFamilyLinks() const
     {
         FamilyLinkRead read;
@@ -31641,6 +31661,9 @@ private:
             if (family != read.familyOf.end())
                 facts[family->second].summonAsked = true;
         }
+        for (std::string const& family : FamiliesRequestingARun())
+            if (facts.count(family) != 0)
+                facts[family].runRequested = true;
         for (auto const& [family, relink] : facts)
             if (OverseerDecisions::FamilyReLinks(relink))
                 read.reLinked.insert(family);
