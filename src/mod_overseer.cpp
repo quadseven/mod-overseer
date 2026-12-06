@@ -31055,7 +31055,8 @@ private:
         // A trigger with no teleport attached is a place, not a doorway. There
         // is nothing to step through and the walk was the whole errand, so this
         // says so rather than claiming a crossing that did not happen.
-        if (!sObjectMgr->GetAreaTriggerTeleport(id))
+        AreaTriggerTeleport const* const teleport = sObjectMgr->GetAreaTriggerTeleport(id);
+        if (!teleport)
             return false;
 
         uint32 const before = bot->GetMapId();
@@ -31065,22 +31066,37 @@ private:
         packet.rpos(0);
         bot->GetSession()->HandleAreaTriggerOpcode(packet);
 
-        if (bot->GetMapId() == before)
-            // Refused, and the ordinary reason is the last few yards. The
-            // handler's own IsInAreaTriggerRadius is the authority and it is
-            // stricter than arrival: a `trigger:` aim carries no creature, so
-            // it arrives on TRAVEL_ARRIVED_POSITION_YARDS (5) against the
-            // Deadmines portal's radius of 7 - inside it, but a trigger may be
-            // tighter still, and a path may stop short of where it aimed. Not
-            // an error, and NOT the end of the errand. The caller keeps walking
-            // and knocks again next poll.
-            return false;
+        // A CROSS-MAP teleport changes the map: that is the crossing.
+        if (bot->GetMapId() != before)
+        {
+            LOG_INFO("module.overseer",
+                     "overseer: '{}' walked into area trigger {} and is now on map {}",
+                     name, id, static_cast<uint32>(bot->GetMapId()));
+            return true;
+        }
 
-        LOG_INFO("module.overseer",
-                 "overseer: '{}' walked into area trigger {} and is now on map {}",
-                 name, id, static_cast<uint32>(bot->GetMapId()));
-        return true;
-    }
+        // A SAME-MAP teleport (Darnassus canopy -> Rut'theran, trigger 527) does
+        // not change the map, so recognise it by position: the member now stands
+        // at the trigger's target, not still on the far side of the source.
+        if (OverseerDecisions::SameMapTriggerLanded(bot->GetPositionX(), bot->GetPositionY(),
+                                                    teleport->target_X, teleport->target_Y))
+        {
+            LOG_INFO("module.overseer",
+                     "overseer: '{}' walked into area trigger {} and is now at its target on "
+                     "map {}",
+                     name, id, static_cast<uint32>(bot->GetMapId()));
+            return true;
+        }
+
+        // Refused, and the ordinary reason is the last few yards. The handler's
+        // own IsInAreaTriggerRadius is the authority and it is stricter than
+        // arrival: a `trigger:` aim carries no creature, so it arrives on
+        // TRAVEL_ARRIVED_POSITION_YARDS (5) against the Deadmines portal's radius
+        // of 7 - inside it, but a trigger may be tighter still, and a path may
+        // stop short of where it aimed. Not an error, and NOT the end of the
+        // errand. The caller keeps walking and knocks again next poll.
+        return false;
+}
 
     // The release path, the prune and the errand memory all live on
     // TravelAimBook now - `_travelAims.Release()`, `_travelAims.PruneVanished()`
@@ -56384,6 +56400,43 @@ private:
         }
         memo.jobSaidForeignWalk = false;
 
+        // A SAME-MAP RIDE FROM THE CANOPY first goes through the area trigger
+        // 527 that carries the member down to the sea-level stop: the navmesh
+        // has no route from the canopy to the berth, so the berth walk would
+        // stall. Walk to the trigger source, then step through it
+        // (mod-overseer#1787).
+        if (memo.rideSameMap &&
+            OverseerDecisions::RideFirstLegIsCanopyTrigger(p->GetZoneId(),
+                                                           p->GetPositionZ(),
+                                                           route.berthZ))
+        {
+            AreaTrigger const* const trigger = sObjectMgr->GetAreaTrigger(527);
+            if (trigger)
+            {
+                float const dist = p->GetExactDist2d(trigger->x, trigger->y);
+                if (dist <= TRAVEL_ARRIVED_POSITION_YARDS)
+                {
+                    // At the trigger source: step through it down to Rut'theran.
+                    if (StepThroughAreaTrigger(name, p, "trigger:527"))
+                    {
+                        // crossed: fall through to the berth walk below.
+                    }
+                    else
+                    {
+                        holdIt();
+                        return;
+                    }
+                }
+                else
+                {
+                    // Walk to the trigger source.
+                    holdIt();
+                    StepTowardBerth(p, origin, trigger->x, trigger->y, trigger->z);
+                    return;
+                }
+            }
+        }
+
         bool const nearBerth =
             route.world.berthKnown && p->GetMapId() == origin &&
             p->GetExactDist2d(route.berthX, route.berthY) <= D::SPAWN_WALK_ARRIVE_YARDS + 5.f;
@@ -56742,11 +56795,27 @@ private:
                     break;
                 }
                 releaseIt("it is walking to the berth again");
-                std::ostringstream aim;
-                aim << std::fixed << std::setprecision(1);
-                aim << "at:" << origin << ':' << route.berthX << ',' << route.berthY << ','
-                    << route.berthZ;
-                std::string const aimText = aim.str();
+                std::string aimText;
+                if (memo.rideSameMap &&
+                    OverseerDecisions::RideFirstLegIsCanopyTrigger(p->GetZoneId(),
+                                                                   p->GetPositionZ(),
+                                                                   route.berthZ))
+                {
+                    // THE TELDRASSIL CANOPY: the navmesh has no route from the
+                    // canopy down to the sea-level berth, so the first leg is
+                    // the area trigger 527 that carries the member down to
+                    // Rut'theran. The travel drive walks to the trigger source
+                    // and knocks on arrival (mod-overseer#1787).
+                    aimText = "trigger:527";
+                }
+                else
+                {
+                    std::ostringstream aim;
+                    aim << std::fixed << std::setprecision(1);
+                    aim << "at:" << origin << ':' << route.berthX << ',' << route.berthY << ','
+                        << route.berthZ;
+                    aimText = aim.str();
+                }
                 if (aimText.size() > TRAVEL_AIM_COLUMN_CHARS)
                 {
                     if (fresh)
