@@ -93456,7 +93456,9 @@ private:
             if (!ai || ClientAttached(p))
             {
                 _deathLoopHeld.erase(name);
-                _deathAvoidApplied.erase(name);
+                // Keep the applied name until bot control returns. A memo can
+                // expire while a client is attached, and the next poll must
+                // clear its old native avoidance set.
                 _deathAvoidInside.erase(name);
                 continue;
             }
