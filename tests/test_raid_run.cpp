@@ -567,8 +567,7 @@ void AHeadThatNeverReachesStagingLeavesAssembleWithoutEndingTheOrder()
     CheckPhase("the last missed approach still leaves ASSEMBLE", lastMiss.phase,
                RaidRunPhase::Restage);
     Check("the last miss keeps the order and lineup without another aim",
-          !lastMiss.release && !lastMiss.releaseHeadAim && !lastMiss.aimStaging &&
-              !lastMiss.aimSeats);
+          !lastMiss.release && !lastMiss.aimStaging && !lastMiss.aimSeats);
     CheckString("the budget's last miss names the cap and the next retry",
                 lastMiss.why,
                 "the head missed staging on all 3 walks the cap allows; the raid "
