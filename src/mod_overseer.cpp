@@ -51024,12 +51024,14 @@ private:
             if (p->GetMap() && p->GetMap()->Instanceable())
                 return refuse("'" + name + "' is inside an instance or a battleground");
             // A lent member stands in its family's party, which it leaves for
-            // the run below; any other group refuses it as before. A raid seat
-            // whose run does not own the party (IDLE, FORM, RESTAGE) may leave
-            // the raid group it is in for the run, by the same path below.
+            // the run below. A raid seat leaves the raid group it is in for the
+            // run, by the same path below, but only when the member holds a seat
+            // of that run (_raidRunPhaseByMember.count(name) > 0). A member with
+            // no known raid phase is refused with "is already in a group".
             std::string const groupLeader = p->GetGroup() ? p->GetGroup()->GetLeaderName() : std::string();
             bool const inItsFamilyRaid = p->GetGroup() && p->GetGroup()->isRaidGroup() &&
-                !groupLeader.empty() && _raidRunPhaseByMember.count(groupLeader) > 0;
+                !groupLeader.empty() && _raidRunPhaseByMember.count(groupLeader) > 0 &&
+                _raidRunPhaseByMember.count(name) > 0;
             OverseerDecisions::RaidRunPhase phase = OverseerDecisions::RaidRunPhase::Idle;
             auto const memberPhase = _raidRunPhaseByMember.find(name);
             if (memberPhase != _raidRunPhaseByMember.end())
