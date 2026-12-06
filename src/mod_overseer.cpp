@@ -72163,14 +72163,17 @@ private:
                     return "";
                 }
                 OverseerWatch::ReleaseView(who);
-                who->SetViewpoint(target, true);
-                // Read back: SetViewpoint returns nothing and refuses silently.
-                bool const took = who->GetGuidValue(PLAYER_FARSIGHT) == target->GetGUID();
-                if (took)
+                bool took = false;
                 {
+                    // The set and the record are one act under the book's lock,
+                    // so a release hook never runs between them and misses it.
                     std::lock_guard<std::mutex> guard(OverseerWatch::Lock());
-                    OverseerWatch::Book().Attach(who->GetGUID().GetRawValue(),
-                                                 target->GetGUID().GetRawValue());
+                    who->SetViewpoint(target, true);
+                    // Read back: SetViewpoint returns nothing and refuses silently.
+                    took = who->GetGuidValue(PLAYER_FARSIGHT) == target->GetGUID();
+                    if (took)
+                        OverseerWatch::Book().Attach(who->GetGUID().GetRawValue(),
+                                                     target->GetGUID().GetRawValue());
                 }
                 {
                     std::ostringstream o;

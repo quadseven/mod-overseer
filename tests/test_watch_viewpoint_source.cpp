@@ -67,6 +67,12 @@ int main()
                          "GetGuidValue(PLAYER_FARSIGHT) == target->GetGUID()", "OverseerWatch::Book().Attach("}))
         return Fail("an attach must decide, leave a view already on the target alone, release the "
                     "old view, set, read back, then record");
+    std::size_t const setAt = watch.find("who->SetViewpoint(target, true)");
+    std::size_t const lockAt = watch.rfind("std::lock_guard<std::mutex> guard(OverseerWatch::Lock());", setAt);
+    std::size_t const recordAt = watch.find("OverseerWatch::Book().Attach(", setAt);
+    if (lockAt == std::string::npos || lockAt < watch.find("OverseerWatch::ReleaseView(who)") ||
+        watch.find('}', lockAt) < recordAt)
+        return Fail("the set and the record must sit under one hold of the book's lock");
     if (watch.find("status = \"error\";\n                    return verdict.reason;") == std::string::npos)
         return Fail("a refused attach must answer error with the decision's reason");
     std::size_t const unwatchAt = gm.find("case D::ObserveVerb::Unwatch:");
