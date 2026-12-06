@@ -9425,7 +9425,7 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
             // its own walk.
             if (member.stalledWalkingBack)
             {
-                if (member.yards <= limits.footLimitYards)
+                if (member.yards <= limits.gatheredYards)
                     continue;
             }
             else
@@ -9435,13 +9435,16 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
                 continue;
             }
         }
-        // A held member inside the line is one whose hold lifts this poll. For
-        // one held off a lethal leg (#697) the line is beside the leader.
-        float const lifts = member.heldOffLethalLeg && limits.lethalArrivalYards > 0.f
-                                ? limits.lethalArrivalYards
-                                : limits.footLimitYards;
-        if (member.stoodDown || member.yards <= lifts)
-            continue;
+        else
+        {
+            // A held member inside the line is one whose hold lifts this poll. For
+            // one held off a lethal leg (#697) the line is beside the leader.
+            float const lifts = member.heldOffLethalLeg && limits.lethalArrivalYards > 0.f
+                                    ? limits.lethalArrivalYards
+                                    : limits.footLimitYards;
+            if (member.stoodDown || member.yards <= lifts)
+                continue;
+        }
         if (!pick.empty() &&
             (member.yards > pickYards || (member.yards == pickYards && member.name > pick)))
             continue;

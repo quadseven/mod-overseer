@@ -101,6 +101,23 @@ int main()
               !WalkBackNotClosing(state, true, 400.f, 9000, WALK));
     }
 
+    // A stalled walk back in the blind band - past the gathered line
+    // (FOLLOW_CATCH_UP_YARDS = 500), inside the foot limit
+    // (CATCH_UP_FOOT_LIMIT_YARDS = 1500) - is fetched, not skipped.
+    {
+        WalkBackState state;
+        bool stalled = false;
+        for (int i = 0; i <= 2 * 120 + 5; ++i)
+        {
+            time_t const now = 1000 + i * 5;
+            stalled = WalkBackNotClosing(state, true, 1400.f, now, WALK);
+        }
+        Check("a stalled walk back past the gathered line is fetched",
+              stalled && Pick(1400.f, stalled) == "a");
+        Check("a stalled walk back inside the gathered line is not fetched",
+              stalled && Pick(400.f, stalled).empty());
+    }
+
     if (failures)
         return 1;
     std::printf("ok\n");
