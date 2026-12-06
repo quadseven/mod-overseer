@@ -1,0 +1,144 @@
+Subject: [PATCH] playerbots: idle RPG avoids zones supplied by the death-loop planner
+
+The bridge writes the formed loop's avoided zones to a short-lived memo. The
+overseer module loads that memo and sets NewRpgInfo::avoidedZones for each bot.
+Empty is the default for every other bot.
+
+When the bot stands inside an avoided zone, the native grind and camp pickers
+search neighboring zones on the same map immediately. They never relax the
+explicit zone exclusion when death-memory fallback runs. Random wandering,
+gathering, local questing and outdoor PvP cannot keep the bot in that zone.
+The existing MoveFarTo path walks to the selected destination. If none is in
+range, the picker returns no destination and the overseer's escape can still
+hearth or start its own level walk.
+
+The contract is only an in-memory set on the bot. The module refreshes it from
+the bridge every 30 seconds and clears it when the memo disappears. This keeps
+the expensive database read off the playerbot map thread.
+
+Applies after patches 0001 through 0030 in this directory, at the
+40884e9c135c1daf27ffd894a6047502a5701130 module pin.
+
+diff --git a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+index eff60a8e..84c4097f 100644
+--- a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
++++ b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+@@ -1214,8 +1214,12 @@ WorldPosition NewRpgBaseAction::SelectRandomGrindPos(Player* bot)
+     // Only when that leaves no spot at all is the rule dropped, so the memory
+     // can never leave a bot with nothing to pick.
+     NewRpgDeathMemory const* deaths = nullptr;
++    NewRpgInfo const* info = nullptr;
+     if (PlayerbotAI* ownAI = GET_PLAYERBOT_AI(bot))
++    {
+         deaths = &ownAI->rpgInfo.deaths;
++        info = &ownAI->rpgInfo;
++    }
+     time_t const now = time(nullptr);
+ 
+     // A bot standing in a zone that caches no grind spot (open sea, a strait)
+@@ -1226,7 +1230,8 @@ WorldPosition NewRpgBaseAction::SelectRandomGrindPos(Player* bot)
+     {
+         for (int pass = 0; pass < 2 && lo_prepared_locs.empty(); ++pass)
+         {
+-            bool const sameZoneOnly = !inCity && pass == 0;
++            bool const sameZoneOnly = !inCity && pass == 0 &&
++                (!info || info->AllowsZone(bot->GetZoneId()));
+             for (auto& loc : locs)
+             {
+                 if (bot->GetMapId() != loc.GetMapId())
+@@ -1235,13 +1240,21 @@ WorldPosition NewRpgBaseAction::SelectRandomGrindPos(Player* bot)
+                 if (bot->GetExactDist(loc) > 2500.0f)
+                     continue;
+ 
++                uint32 zoneId = 0;
++                if (sameZoneOnly || (info && !info->avoidedZones.empty()))
++                {
++                    zoneId = bot->GetMap()->GetZoneId(bot->GetPhaseMask(), loc.GetPositionX(), loc.GetPositionY(),
++                                                       loc.GetPositionZ());
++                    if (info && !info->AllowsZone(zoneId))
++                        continue;
++                }
++
+                 if (avoidPass == 0 && deaths &&
+                     deaths->Avoids(bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), loc.GetPositionX(),
+                                    loc.GetPositionY(), now))
+                     continue;
+ 
+-                if (sameZoneOnly && bot->GetMap()->GetZoneId(bot->GetPhaseMask(), loc.GetPositionX(),
+-                                                             loc.GetPositionY(), loc.GetPositionZ()) != bot->GetZoneId())
++                if (sameZoneOnly && zoneId != bot->GetZoneId())
+                     continue;
+ 
+                 if (bot->GetExactDist(loc) < hiRange)
+@@ -1286,11 +1299,15 @@ WorldPosition NewRpgBaseAction::SelectRandomCampPos(Player* bot)
+     }
+ 
+     std::vector<WorldLocation> prepared_locs;
++    NewRpgInfo const* info = nullptr;
++    if (PlayerbotAI* ownAI = GET_PLAYERBOT_AI(bot))
++        info = &ownAI->rpgInfo;
+     // Same two passes as SelectRandomGrindPos: a bot in a zone with no hub of
+     // its own may pick one in any zone of its map.
+     for (int pass = 0; pass < 2 && prepared_locs.empty(); ++pass)
+     {
+-        bool const sameZoneOnly = !inCity && pass == 0;
++        bool const sameZoneOnly = !inCity && pass == 0 &&
++            (!info || info->AllowsZone(bot->GetZoneId()));
+         for (auto& loc : locs)
+         {
+             if (bot->GetMapId() != loc.GetMapId())
+@@ -1303,8 +1320,16 @@ WorldPosition NewRpgBaseAction::SelectRandomCampPos(Player* bot)
+             if (bot->GetExactDist(loc) < 50.0f)
+                 continue;
+ 
+-            if (sameZoneOnly && bot->GetMap()->GetZoneId(bot->GetPhaseMask(), loc.GetPositionX(),
+-                                                         loc.GetPositionY(), loc.GetPositionZ()) != bot->GetZoneId())
++            uint32 zoneId = 0;
++            if (sameZoneOnly || (info && !info->avoidedZones.empty()))
++            {
++                zoneId = bot->GetMap()->GetZoneId(bot->GetPhaseMask(), loc.GetPositionX(), loc.GetPositionY(),
++                                                   loc.GetPositionZ());
++                if (info && !info->AllowsZone(zoneId))
++                    continue;
++            }
++
++            if (sameZoneOnly && zoneId != bot->GetZoneId())
+                 continue;
+ 
+             prepared_locs.push_back(loc);
+@@ -1479,6 +1504,20 @@ bool NewRpgBaseAction::RandomChangeStatus(std::vector<NewRpgStatus> candidateSta
+ 
+ bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
+ {
++    if (botAI->rpgInfo.avoidedZones.count(bot->GetZoneId()))
++    {
++        switch (status)
++        {
++            case RPG_WANDER_RANDOM:
++            case RPG_WANDER_NPC:
++            case RPG_DO_QUEST:
++            case RPG_DO_GATHER:
++            case RPG_OUTDOOR_PVP:
++                return false;
++            default:
++                break;
++        }
++    }
+     switch (status)
+     {
+         case RPG_IDLE:
+diff --git a/src/Ai/World/Rpg/NewRpgInfo.h b/src/Ai/World/Rpg/NewRpgInfo.h
+index 34cbeea1..5451a97e 100644
+--- a/src/Ai/World/Rpg/NewRpgInfo.h
++++ b/src/Ai/World/Rpg/NewRpgInfo.h
+@@ -196,6 +196,10 @@ struct NewRpgInfo
+     WorldPosition moveFarPos;
+     // END MOVE_FAR
+ 
++    // Supplied by an external planner. Empty for ordinary playerbots.
++    std::unordered_set<uint32> avoidedZones;
++    bool AllowsZone(uint32 zoneId) const { return avoidedZones.count(zoneId) == 0; }
++
+     using RpgData = std::variant<
+         Idle,
+         GoGrind,

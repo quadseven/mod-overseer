@@ -189,6 +189,16 @@ void TestParseFlag()
           !D::ParseDeathLoopFlag("{\"map\": 1000000000000000000000001, \"zone\": 1377}").ok);
 }
 
+void TestNativeAvoidance()
+{
+    Check("bridge avoidance reaches native movement",
+          D::ParseDeathAvoidZones("{\"zones\": [28, 51]}") == std::set<uint32_t>({28, 51}));
+    Check("empty avoidance clears native movement", D::ParseDeathAvoidZones("{\"zones\": []}").empty());
+    Check("invalid zones fail closed", D::ParseDeathAvoidZones("{\"zones\": [51, -2]}").empty());
+    Check("zone zero is refused", D::ParseDeathAvoidZones("{\"zones\": [0]}").empty());
+    Check("overflow is refused", D::ParseDeathAvoidZones("{\"zones\": [18446744073709552993]}").empty());
+}
+
 void TestSteps()
 {
     using S = D::DeathLoopHoldStep;
@@ -229,6 +239,10 @@ void TestWiring()
     Check("the adapter asks the step", src.find("D::DeathLoopHoldStepFor(") != std::string::npos);
     Check("the adapter reads the bridge's flag kind",
           src.find("OverseerDecisions::DEATH_LOOP_FLAG_KIND") != std::string::npos);
+    Check("the adapter reads the bridge's avoided zones",
+          src.find("OverseerDecisions::DEATH_AVOID_ZONES_KIND") != std::string::npos);
+    Check("the adapter passes avoided zones to native RPG movement",
+          src.find("ai->rpgInfo.avoidedZones = std::move(nativeZones)") != std::string::npos);
     Check("the adapter polls the hold from OnUpdate", src.find("DriveDeathLoopHold();") != std::string::npos);
 
     std::string const conf = Read("conf/mod_overseer.conf.dist");
@@ -252,6 +266,7 @@ int main()
     TestBound();
     TestReasonNames();
     TestParseFlag();
+    TestNativeAvoidance();
     TestSteps();
     TestWiring();
     if (failures)

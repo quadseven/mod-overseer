@@ -33377,6 +33377,7 @@ bool FlightLegStrayed(float yardsNow, float yardsAtIssue);
 // leave the zone alone for a while after the hold ends; the module asks only
 // that the row is unexpired and reads its bound off `since`.
 constexpr char const* DEATH_LOOP_FLAG_KIND = "death_loop_zone";
+constexpr char const* DEATH_AVOID_ZONES_KIND = "death_avoid_zones";
 constexpr int64_t DEATH_LOOP_HOLD_DEFAULT_SECONDS = 3 * 3600;
 constexpr int64_t DEATH_LOOP_HOLD_MAX_SECONDS = 12 * 3600;
 
@@ -33393,6 +33394,7 @@ struct DeathLoopFlag
     uint32_t zoneId{0};
 };
 DeathLoopFlag ParseDeathLoopFlag(std::string const& value);
+std::set<uint32_t> ParseDeathAvoidZones(std::string const& value);
 
 // Everything the hold turns on. The defaults are the safe reading of "nothing
 // is known": switched off, unflagged, with a job and a follower, which holds

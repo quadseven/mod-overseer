@@ -93354,13 +93354,6 @@ private:
     {
         if (_deathLoopBusy)
             return;
-        if (!DeathLoopHoldEnabled())
-        {
-            // Off: nothing is read, and every hold this rule placed is handed back.
-            _deathLoopFlags.clear();
-            ApplyDeathLoopHolds();
-            return;
-        }
         if (!_deathLoopTablePresent)
         {
             QueryResult present = CharacterDatabase.Query(
@@ -93375,6 +93368,7 @@ private:
                              "no death loop is flagged and nobody is held; asked again each poll");
                 _deathLoopTableSaid = true;
                 _deathLoopFlags.clear();
+                _deathAvoided.clear();
                 ApplyDeathLoopHolds();
                 return;
             }
@@ -93382,8 +93376,9 @@ private:
         _deathLoopBusy = true;
         _deathLoopQuery.AddCallback(
             CharacterDatabase.AsyncQuery(
-                std::string("SELECT subject, value, since FROM overseer_bridge_memo WHERE kind = '") +
-                OverseerDecisions::DEATH_LOOP_FLAG_KIND + "' AND expires > UNIX_TIMESTAMP()")
+                std::string("SELECT kind, subject, value, since FROM overseer_bridge_memo WHERE kind IN ('") +
+                OverseerDecisions::DEATH_LOOP_FLAG_KIND + "', '" +
+                OverseerDecisions::DEATH_AVOID_ZONES_KIND + "') AND expires > UNIX_TIMESTAMP()")
                 .WithCallback([this](QueryResult result) { ReadDeathLoopFlags(std::move(result)); }));
     }
 
@@ -93391,23 +93386,32 @@ private:
     {
         _deathLoopBusy = false;
         std::map<std::string, DeathLoopFlagRow> flags;
+        std::map<std::string, std::set<uint32>> avoided;
         if (result)
         {
             do
             {
                 Field* f = result->Fetch();
+                if (f[0].Get<std::string>() == OverseerDecisions::DEATH_AVOID_ZONES_KIND)
+                {
+                    auto zones = OverseerDecisions::ParseDeathAvoidZones(f[2].Get<std::string>());
+                    if (!zones.empty())
+                        avoided[f[1].Get<std::string>()] = std::move(zones);
+                    continue;
+                }
                 OverseerDecisions::DeathLoopFlag const flag =
-                    OverseerDecisions::ParseDeathLoopFlag(f[1].Get<std::string>());
+                    OverseerDecisions::ParseDeathLoopFlag(f[2].Get<std::string>());
                 if (!flag.ok)
                     continue;
                 DeathLoopFlagRow row;
                 row.mapId = flag.mapId;
                 row.zoneId = flag.zoneId;
-                row.since = static_cast<int64>(f[2].Get<double>());
-                flags[f[0].Get<std::string>()] = row;
+                row.since = static_cast<int64>(f[3].Get<double>());
+                flags[f[1].Get<std::string>()] = row;
             } while (result->NextRow());
         }
         _deathLoopFlags.swap(flags);
+        _deathAvoided.swap(avoided);
         ApplyDeathLoopHolds();
     }
 
@@ -93425,6 +93429,9 @@ private:
         std::set<std::string> names(_deathLoopHeld.begin(), _deathLoopHeld.end());
         for (auto const& flag : _deathLoopFlags)
             names.insert(flag.first);
+        for (auto const& item : _deathAvoided)
+            names.insert(item.first);
+        names.insert(_deathAvoidApplied.begin(), _deathAvoidApplied.end());
         bool const enabled = DeathLoopHoldEnabled();
         int64 const bound = D::DeathLoopHoldBound(sConfigMgr->GetOption<int64>(
             "Overseer.DeathLoopHold.Seconds", D::DEATH_LOOP_HOLD_DEFAULT_SECONDS, false));
@@ -93438,6 +93445,7 @@ private:
                 // Logged out: the next login starts from the default strategies.
                 _deathLoopHeld.erase(name);
                 _deathLoopSaid.erase(name);
+                _deathAvoidApplied.erase(name);
                 continue;
             }
             // Between maps: asked again next poll, the record kept.
@@ -93447,10 +93455,26 @@ private:
             if (!ai || ClientAttached(p))
             {
                 _deathLoopHeld.erase(name);
+                _deathAvoidApplied.erase(name);
                 continue;
             }
+            std::set<uint32> const empty;
+            auto const avoid = _deathAvoided.find(name);
+            std::set<uint32> const& zones = avoid == _deathAvoided.end() ? empty : avoid->second;
+            std::unordered_set<uint32> nativeZones(zones.begin(), zones.end());
+            if (ai->rpgInfo.avoidedZones != nativeZones)
+            {
+                ai->rpgInfo.avoidedZones = std::move(nativeZones);
+                ai->rpgInfo.ChangeToIdle();
+                LOG_INFO("module.overseer", "overseer: death avoidance: '{}' now avoids {} zone(s)",
+                         name, zones.size());
+            }
+            if (zones.empty())
+                _deathAvoidApplied.erase(name);
+            else
+                _deathAvoidApplied.insert(name);
             D::DeathLoopHoldFacts facts;
-            facts.enabled = enabled;
+            facts.enabled = enabled && zones.empty();
             auto const flag = _deathLoopFlags.find(name);
             facts.flagged = flag != _deathLoopFlags.end();
             if (facts.flagged)
@@ -93537,6 +93561,8 @@ private:
     bool _deathLoopTablePresent = false;
     bool _deathLoopTableSaid = false;
     std::map<std::string, DeathLoopFlagRow> _deathLoopFlags;
+    std::map<std::string, std::set<uint32>> _deathAvoided;
+    std::set<std::string> _deathAvoidApplied;
     // The characters this rule took `new rpg` off, and so the only ones it
     // ever hands it back to.
     std::set<std::string> _deathLoopHeld;
