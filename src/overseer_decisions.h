@@ -21560,16 +21560,17 @@ constexpr unsigned RAID_HEAD_APPROACH_MAX_FAILURES = 3;
 // against the five minutes between the budget's own walks - and then retries
 // the same door walk, the raid order and lineup unchanged.
 constexpr long RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS = 2 * 60 * 60;
-// A WALL-CLOCK NAME for when a hold ends, e.g. "Friday 01:59": a log that
-// says when a wait is over names the hour, not an epoch nobody can place.
-// The same arithmetic as WeekdayName - UTC, and 1970-01-01 was a Thursday.
-std::string RaidWallClockName(std::time_t when);
-// THE ONE SENTENCE A CAPPED RESTAGE SAYS: it names the cap and when the next
-// door walk fires (#1817). Built in one place so the poll that spends the
-// budget and every poll that keeps the hold say exactly the same words - the
-// adapter logs a why once per change, and a sentence that moved would be
-// logged again every time it moved.
-std::string RaidHeadRestageCapWhy(std::time_t retryAt);
+// THE ONE SENTENCE A CAPPED RESTAGE SAYS: it names the cap, the order, the
+// lineup and the rest after the budget is spent (#1817). One literal so the
+// poll that spends the budget and every poll that keeps the hold say the same
+// words.
+constexpr char const* RAID_HEAD_RESTAGE_CAP_WHY =
+    "the head missed staging on all 3 walks the cap allows; the raid order and "
+    "lineup stand and the door walk retries after a two-hour rest";
+static_assert(RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS == 2 * 60 * 60,
+              "the capped rest is the two-hour rest");
+static_assert(RAID_HEAD_APPROACH_MAX_FAILURES == 3,
+              "the budget is the three walks the cap allows");
 // A raider still on another continent is on a boat or a zeppelin with a long
 // road behind it, so ASSEMBLE waits this much longer while any raid member in
 // the world stands on a map that is neither the door's outside map nor its

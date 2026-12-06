@@ -572,7 +572,7 @@ void AHeadThatNeverReachesStagingLeavesAssembleWithoutEndingTheOrder()
     CheckString("the budget's last miss names the cap and the next retry",
                 lastMiss.why,
                 "the head missed staging on all 3 walks the cap allows; the raid "
-                "order and lineup stand and the door walk retries at Friday 01:59");
+                "order and lineup stand and the door walk retries after a two-hour rest");
 
     facts.headApproachFailures =
         OverseerDecisions::RAID_HEAD_APPROACH_MAX_FAILURES;
