@@ -9249,6 +9249,116 @@ private:
     std::string _heard;
 };
 
+// THE CAMERA'S VIEWPOINT (wow-overseer#3807, a spike).
+//
+// `watch <name>` points the camera's view at a character with
+// Player::SetViewpoint, the call the Mind Vision aura makes
+// (AuraEffect::HandleBindSight). The core leaves four things to the caller,
+// read at the pinned core:
+//
+//   - SetViewpoint(target, true) does nothing when PLAYER_FARSIGHT already
+//     holds a guid (AddGuidValue refuses) and returns nothing, so the camera's
+//     own earlier view is released first and the new one is read back from
+//     the field. A view a spell set is left to its aura: the attach then
+//     fails its read-back and says so.
+//   - The camera's m_seer is a raw pointer to the target, and its sight
+//     position is read from it on every visibility pass. Mind Vision is safe
+//     because the target's Unit::RemoveFromWorld removes the aura, which
+//     releases the view. A view set without an aura has no such release, so
+//     a target that logs out or leaves the map would leave the camera reading
+//     a freed or foreign object. OverseerWatchScript releases it before either
+//     side leaves: on a teleport to another map and at logout.
+//   - SetViewpoint(target, false) needs the target object; GetViewpoint()
+//     finds it only on the camera's own map.
+//   - SetViewpoint skips the target's shared-vision list when the camera is
+//     on a vehicle, both ways, so a release made on a vehicle takes the camera
+//     off that list itself.
+//
+// The book is touched from the command poll, from map threads (a teleport)
+// and from logout, so it sits behind a lock. Each release touches only
+// characters on the leaver's map: a watch is only ever made between two
+// characters on one map and instance, and released before either leaves.
+namespace OverseerWatch
+{
+inline std::mutex& Lock()
+{
+    static std::mutex lock;
+    return lock;
+}
+
+inline OverseerDecisions::WatchBook& Book()
+{
+    static OverseerDecisions::WatchBook book;
+    return book;
+}
+
+// Gives the camera its own view back from `view`, which is on its map.
+inline void DropView(Player* watcher, WorldObject* view)
+{
+    watcher->SetViewpoint(view, false);
+    if (watcher->GetVehicle() && view->IsUnit())
+        view->ToUnit()->RemovePlayerFromVision(watcher);
+}
+
+// Releases the view this module set for the camera. True when it held one.
+inline bool ReleaseView(Player* watcher)
+{
+    std::uint64_t target = 0;
+    {
+        std::lock_guard<std::mutex> guard(Lock());
+        target = Book().Release(watcher->GetGUID().GetRawValue());
+    }
+    if (!target)
+        return false;
+    if (WorldObject* const view = watcher->GetViewpoint(); view && view->GetGUID().GetRawValue() == target)
+    {
+        DropView(watcher, view);
+        return true;
+    }
+    if (watcher->GetGuidValue(PLAYER_FARSIGHT).GetRawValue() == target)
+    {
+        // The view's object is not on the camera's map: the hooks exist so
+        // this is never reached. Never leave m_seer pointing at it.
+        LOG_WARN("module.overseer",
+                 "overseer: the observer '{}' held a viewpoint that is not on its map; cleared",
+                 watcher->GetName());
+        watcher->SetSeer(watcher);
+        watcher->SetGuidValue(PLAYER_FARSIGHT, ObjectGuid::Empty);
+        return true;
+    }
+    return false;
+}
+
+// Every watch the leaver is either side of, released while both are still on
+// the leaver's map.
+inline void ReleaseAround(Player* leaver, char const* why)
+{
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> watches;
+    {
+        std::lock_guard<std::mutex> guard(Lock());
+        watches = Book().Leave(leaver->GetGUID().GetRawValue());
+    }
+    for (auto const& [watcherRaw, targetRaw] : watches)
+    {
+        ObjectGuid const watcherGuid(watcherRaw);
+        Player* const watcher =
+            watcherGuid == leaver->GetGUID() ? leaver : ObjectAccessor::GetPlayer(*leaver, watcherGuid);
+        if (!watcher)
+        {
+            LOG_ERROR("module.overseer",
+                      "overseer: '{}' {} while watched, and the observer is not on its map",
+                      leaver->GetName(), why);
+            continue;
+        }
+        WorldObject* const view = watcher->GetViewpoint();
+        if (view && view->GetGUID().GetRawValue() == targetRaw)
+            DropView(watcher, view);
+        LOG_INFO("module.overseer", "overseer: the observer '{}' released its viewpoint - '{}' {}",
+                 watcher->GetName(), leaver->GetName(), why);
+    }
+}
+}  // namespace OverseerWatch
+
 class OverseerWorldScript : public WorldScript
 {
     // The level-up and login hooks spend a guild raider's points with the same
@@ -71899,6 +72009,10 @@ private:
     // is not a bot, on a game master account, the observer lines below run
     // (see ParseObserveRow), and for anyone else the answer is the one above,
     // unchanged.
+    //
+    // `watch <name>` and `unwatch` (wow-overseer#3807, a spike) point the
+    // camera's view at a character on its own map and give it back, without
+    // moving the camera's body (see OverseerWatch).
     char const* DoGmCommand(Player* who, std::string const& command, char const*& status,
                             std::string& out)
     {
@@ -72010,6 +72124,75 @@ private:
                          sent ? "sent" : "refused");
                 status = sent ? "applied" : "error";
                 return sent ? "" : "the teleport was refused";
+            }
+            case D::ObserveVerb::Watch:
+            {
+                // natural-only: changes only what the camera's own client
+                // draws; the target is read, never touched.
+                Player* const target = ObjectAccessor::FindPlayerByName(row.name);
+                D::WatchFacts w;
+                w.watcher = facts;
+                w.targetInWorld = target && target->IsInWorld() && target->GetMap();
+                if (w.targetInWorld)
+                {
+                    w.targetIsWatcher = target == who;
+                    w.targetInArena = target->InArena() || target->GetMap()->IsBattleArena();
+                    w.targetMap = target->GetMapId();
+                    w.targetInstance = target->GetInstanceId();
+                }
+                w.watcherOnVehicle = who->GetVehicle() != nullptr;
+                w.watcherMap = who->GetMapId();
+                w.watcherInstance = who->GetInstanceId();
+                D::WatchVerdict const verdict = D::DecideWatch(w);
+                if (verdict.action != D::WatchAction::Attach)
+                {
+                    LOG_INFO("module.overseer", "overseer: the observer '{}' will not watch '{}' - {}",
+                             who->GetName(), row.name, verdict.reason);
+                    status = "error";
+                    return verdict.reason;
+                }
+                if (who->GetViewpoint() == target)
+                {
+                    // Already on it: the director writes the line again now
+                    // and then, and a release and set would flicker the stream.
+                    std::lock_guard<std::mutex> guard(OverseerWatch::Lock());
+                    OverseerWatch::Book().Attach(who->GetGUID().GetRawValue(),
+                                                 target->GetGUID().GetRawValue());
+                    out = "{\"target\":\"" + row.name + "\",\"already\":true}";
+                    status = "applied";
+                    return "";
+                }
+                OverseerWatch::ReleaseView(who);
+                who->SetViewpoint(target, true);
+                // Read back: SetViewpoint returns nothing and refuses silently.
+                bool const took = who->GetGuidValue(PLAYER_FARSIGHT) == target->GetGUID();
+                if (took)
+                {
+                    std::lock_guard<std::mutex> guard(OverseerWatch::Lock());
+                    OverseerWatch::Book().Attach(who->GetGUID().GetRawValue(),
+                                                 target->GetGUID().GetRawValue());
+                }
+                {
+                    std::ostringstream o;
+                    o << "{\"target\":\"" << row.name << "\",\"map\":" << target->GetMapId()
+                      << ",\"instance\":" << target->GetInstanceId() << '}';
+                    out = o.str();
+                }
+                LOG_INFO("module.overseer",
+                         "overseer: the observer '{}' watches '{}' on map {} instance {}: {}",
+                         who->GetName(), row.name, target->GetMapId(), target->GetInstanceId(),
+                         took ? "attached" : "the viewpoint did not take");
+                status = took ? "applied" : "error";
+                return took ? "" : "the viewpoint did not take; the camera may hold a spell's view";
+            }
+            case D::ObserveVerb::Unwatch:
+            {
+                bool const held = OverseerWatch::ReleaseView(who);
+                out = held ? "{\"released\":true}" : "{\"released\":false}";
+                LOG_INFO("module.overseer", "overseer: the observer '{}' unwatches: {}", who->GetName(),
+                         held ? "released" : "held no viewpoint");
+                status = "applied";
+                return "";
             }
             case D::ObserveVerb::None:
                 break;
@@ -94998,6 +95181,35 @@ public:
     }
 };
 
+// THE CAMERA'S VIEW IS RELEASED BEFORE EITHER SIDE LEAVES THE MAP (wow-overseer#3807).
+// See OverseerWatch: a view set by `watch` has no aura to take it down, so a
+// target or a camera that logs out or teleports to another map releases it
+// here, while both are still on the map the view was made on. A teleport
+// within one map is a near teleport and keeps the view. Never refuses.
+class OverseerWatchScript : public PlayerScript
+{
+public:
+    OverseerWatchScript() : PlayerScript("OverseerWatchScript", {
+        PLAYERHOOK_ON_BEFORE_TELEPORT,
+        PLAYERHOOK_ON_BEFORE_LOGOUT,
+    }) {}
+
+    bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float /*x*/, float /*y*/,
+                                float /*z*/, float /*orientation*/, uint32 /*options*/,
+                                Unit* /*target*/) override
+    {
+        if (player && mapid != player->GetMapId())
+            OverseerWatch::ReleaseAround(player, "is leaving the map");
+        return true;
+    }
+
+    void OnPlayerBeforeLogout(Player* player) override
+    {
+        if (player)
+            OverseerWatch::ReleaseAround(player, "is logging out");
+    }
+};
+
 void Addmod_overseerScripts()
 {
     // Install the crash trace before constructing scripts or starting module work.
@@ -95011,6 +95223,7 @@ void Addmod_overseerScripts()
     new OverseerEventScript();
     new OverseerCastFailureScript();
     new OverseerDoorScript();
+    new OverseerWatchScript();
     new OverseerChestScript();
     new OverseerFinderScript();
     new OverseerKeepScript();
