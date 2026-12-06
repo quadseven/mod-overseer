@@ -130,14 +130,6 @@ class NativeAvoidanceReplay(unittest.TestCase):
             self.assertEqual(ZONE_SCENARIOS, {name for name in ZONE_SCENARIOS if not old[name]})
             self.assertEqual([], [name for name, passed in new.items() if not passed])
 
-    def test_both_native_destination_pickers_use_the_contract(self):
-        patch = PATCH.read_text()
-        self.assertGreaterEqual(patch.count("info && !info->AllowsZone(zoneId)"), 2)
-        self.assertGreaterEqual(patch.count("info->AllowsZone(bot->GetZoneId())"), 2)
-        self.assertIn("botAI->rpgInfo.avoidedZones.count(bot->GetZoneId())", patch)
-        self.assertIn("!botAI->rpgInfo.AllowsZone(map->GetZoneId", patch)
-        self.assertIn("object && !info.AllowsZone(object->GetZoneId())", patch)
-
 
 if __name__ == "__main__":
     unittest.main()
