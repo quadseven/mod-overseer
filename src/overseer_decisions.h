@@ -1843,18 +1843,25 @@ bool ProvenBelowTheWorld(TerrainReading const& reading,
 //   - FALLING: the leader is in the air. The aim waits for it to land.
 //   - NOT FALLING, POLYGON AT ITS FEET: it is standing on navmesh the height
 //     query did not see. Its own position is the aim.
-//   - NOT FALLING, NO POLYGON: it is somewhere neither instrument can
-//     measure. Not below the world, and not a point to send anybody to
-//     either; the aim waits (#188's crater point is exactly such a point).
+//   - NOT FALLING, NO POLYGON AT ITS FEET, BUT A POLYGON WITHIN A FEW YARDS:
+//     the leader is standing on solid ground the single-point probe stepped
+//     over (Undercity's WMO floor, a cave roof). The follower is aimed at the
+//     nearest such polygon point.
+//   - NOT FALLING, NO POLYGON: it is somewhere neither instrument can measure,
+//     even within the wider extent. Not below the world, and not a point to
+//     send anybody to either; the aim waits (#188's crater point is exactly
+//     such a point).
 enum class UnmeasuredLeaderGround
 {
     WaitForLanding,
     AimAtLeader,
+    AimAtNearestGround,
     Unmeasurable,
 };
 
 UnmeasuredLeaderGround ClassifyUnmeasuredLeaderGround(bool leaderFalling,
-                                                      bool polygonAtItsFeet);
+                                                      bool polygonAtItsFeet,
+                                                      bool polygonInWiderExtent);
 
 // A VERTICAL GAP IS A STEP'S BUSINESS, NOT AN ERRAND'S.
 //
