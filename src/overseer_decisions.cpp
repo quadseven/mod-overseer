@@ -1019,12 +1019,16 @@ std::string TerrainMismatchReadings(TerrainReading const& reading,
 }
 
 UnmeasuredLeaderGround ClassifyUnmeasuredLeaderGround(bool leaderFalling,
-                                                      bool polygonAtItsFeet)
+                                                      bool polygonAtItsFeet,
+                                                      bool polygonInWiderExtent)
 {
     if (leaderFalling)
         return UnmeasuredLeaderGround::WaitForLanding;
-    return polygonAtItsFeet ? UnmeasuredLeaderGround::AimAtLeader
-                            : UnmeasuredLeaderGround::Unmeasurable;
+    if (polygonAtItsFeet)
+        return UnmeasuredLeaderGround::AimAtLeader;
+    if (polygonInWiderExtent)
+        return UnmeasuredLeaderGround::AimAtNearestGround;
+    return UnmeasuredLeaderGround::Unmeasurable;
 }
 
 namespace

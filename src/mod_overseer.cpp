@@ -1958,6 +1958,12 @@ constexpr OverseerDecisions::StallRecoveryLimits STALL_RECOVERY_LIMITS{};
 // far above and below. Detour's extents are half-sizes.
 constexpr float STALL_MESH_SEARCH_YARDS = 20.0f;
 constexpr float STALL_MESH_SEARCH_HEIGHT_YARDS = 20.0f;
+// How far around a leader whose ground the height query missed the wider probe
+// looks for a navmesh polygon: a few yards horizontally and twice as far
+// vertically, enough to reach the solid floor the single probe steps over.
+// Detour's extents are half-sizes.
+constexpr float UNMEASURED_LEADER_MESH_YARDS = 5.0f;
+constexpr float UNMEASURED_LEADER_MESH_HEIGHT_YARDS = 10.0f;
 constexpr time_t TRAVEL_STUCK_BACKOFF_SECONDS =
     static_cast<time_t>(ERRAND_DEATH_LIMITS.cooloffSeconds);
 
@@ -24663,6 +24669,41 @@ private:
             actualEnd.z, z, TRAVEL_ROUTE_ENDPOINT_YARDS);
     }
 
+    // THE NEAREST NAVMESH POLYGON TO A LEADER'S FEET WITHIN A FEW YARDS, when
+    // the exact-feet probe finds nothing (#3581). The same Detour
+    // nearest-polygon query ReadStalledFooting uses: findNearestPoly over a
+    // small box around the feet, independent of pathfinding from the leader, so
+    // a solid floor the single probe steps over (Undercity's WMO floor) is still
+    // found. Detour's axes are (y, z, x) of the world's. Returns true and names
+    // the polygon point when one is found.
+    static bool NearestNavmeshPolygon(Player* bot, float x, float y, float z,
+                                      float& nearestX, float& nearestY,
+                                      float& nearestZ)
+    {
+        Map* const map = bot->GetMap();
+        if (!map || map->Instanceable())
+            return false;
+        dtNavMeshQuery const* const query =
+            map->GetMapCollisionData().GetMMapData().GetNavMeshQuery();
+        if (!query)
+            return false;
+        float const feet[3] = {y, z, x};
+        float const extents[3] = {UNMEASURED_LEADER_MESH_YARDS,
+                                  UNMEASURED_LEADER_MESH_HEIGHT_YARDS,
+                                  UNMEASURED_LEADER_MESH_YARDS};
+        dtQueryFilter filter;
+        dtPolyRef polygon = 0;
+        float nearest[3] = {};
+        if (dtStatusFailed(query->findNearestPoly(feet, extents, &filter,
+                                                  &polygon, nearest)) ||
+            !polygon)
+            return false;
+        nearestX = nearest[2];
+        nearestY = nearest[0];
+        nearestZ = nearest[1];
+        return true;
+    }
+
     // Corners describe the route without exhausting the mover's smoothed-point
     // buffer. They are a plan, never a spline handed directly to the mover.
     static bool PlanNavmeshRoute(
@@ -28526,19 +28567,39 @@ private:
             // is plainly not falling. So the leader's own movement state and
             // the navmesh at its own feet decide, not the missing reading:
             // see OverseerDecisions::ClassifyUnmeasuredLeaderGround.
+            float const lx = leader->GetPositionX();
+            float const ly = leader->GetPositionY();
+            float const lz = leader->GetPositionZ();
+            bool const polygonAtItsFeet = NavmeshRoutes(leader, lx, ly, lz);
+            // When the exact-feet probe finds no polygon, look again within a
+            // few yards: Undercity's solid WMO floor has a navmesh the single
+            // probe steps over. The same Detour nearest-polygon query
+            // ReadStalledFooting uses. If one is found and the leader is not
+            // falling, aim the follower at that nearest polygon point.
+            float nearestX = lx, nearestY = ly, nearestZ = lz;
+            bool const polygonInWiderExtent =
+                NearestNavmeshPolygon(leader, lx, ly, lz,
+                                      nearestX, nearestY, nearestZ);
             OverseerDecisions::UnmeasuredLeaderGround const unmeasured =
                 OverseerDecisions::ClassifyUnmeasuredLeaderGround(
-                    leader->IsFalling(),
-                    NavmeshRoutes(leader, leader->GetPositionX(),
-                                  leader->GetPositionY(),
-                                  leader->GetPositionZ()));
+                    leader->IsFalling(), polygonAtItsFeet, polygonInWiderExtent);
             if (unmeasured == OverseerDecisions::UnmeasuredLeaderGround::AimAtLeader)
             {
                 // STANDING ON NAVMESH THE HEIGHT QUERY DID NOT SEE. Its own
                 // position is ground a follower can be routed to.
-                ax = leader->GetPositionX();
-                ay = leader->GetPositionY();
-                az = leader->GetPositionZ();
+                ax = lx;
+                ay = ly;
+                az = lz;
+            }
+            else if (unmeasured ==
+                     OverseerDecisions::UnmeasuredLeaderGround::AimAtNearestGround)
+            {
+                // THE NEAREST POLYGON THE HEIGHT QUERY MISSED. The follower is
+                // routed to the ground the leader is actually standing on, not
+                // to a point nobody can stand on.
+                ax = nearestX;
+                ay = nearestY;
+                az = nearestZ;
             }
             else
             {
