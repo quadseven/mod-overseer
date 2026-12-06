@@ -30676,6 +30676,51 @@ DeathLoopFlag ParseDeathLoopFlag(std::string const& value)
     return flag;
 }
 
+std::set<uint32_t> ParseDeathAvoidZones(std::string const& value)
+{
+    std::set<uint32_t> zones;
+    std::size_t const key = value.find("\"zones\"");
+    if (value.empty() || value.front() != '{' || key == std::string::npos)
+        return zones;
+    std::size_t at = key + 7;
+    while (at < value.size() && (value[at] == ' ' || value[at] == '\t'))
+        ++at;
+    if (at >= value.size() || value[at++] != ':')
+        return {};
+    while (at < value.size() && (value[at] == ' ' || value[at] == '\t'))
+        ++at;
+    if (at >= value.size() || value[at++] != '[')
+        return {};
+    while (at < value.size())
+    {
+        while (at < value.size() && (value[at] == ' ' || value[at] == '\t'))
+            ++at;
+        if (at < value.size() && value[at] == ']')
+            return zones;
+        uint64_t number = 0;
+        std::size_t digits = 0;
+        while (at < value.size() && value[at] >= '0' && value[at] <= '9')
+        {
+            number = number * 10 + uint64_t(value[at++] - '0');
+            if (number > 0xFFFFFFFFull)
+                return {};
+            ++digits;
+        }
+        if (!digits || !number || zones.size() >= 32)
+            return {};
+        zones.insert(uint32_t(number));
+        while (at < value.size() && (value[at] == ' ' || value[at] == '\t'))
+            ++at;
+        if (at >= value.size())
+            return {};
+        if (value[at] == ']')
+            return zones;
+        if (value[at++] != ',')
+            return {};
+    }
+    return {};
+}
+
 DeathLoopHoldWhy DeathLoopHoldReason(DeathLoopHoldFacts const& facts)
 {
     if (!facts.enabled || facts.boundSeconds <= 0)
