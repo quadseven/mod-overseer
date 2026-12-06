@@ -18399,7 +18399,8 @@ char const* RaidRunPhaseName(RaidRunPhase phase)
 
 bool RaidRunOwnsTheParty(RaidRunPhase phase)
 {
-    return phase != RaidRunPhase::Idle && phase != RaidRunPhase::Form;
+    return phase != RaidRunPhase::Idle && phase != RaidRunPhase::Form &&
+           phase != RaidRunPhase::Restage;
 }
 
 bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner)

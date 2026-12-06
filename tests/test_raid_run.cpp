@@ -547,8 +547,8 @@ void AHeadThatNeverReachesStagingLeavesAssembleWithoutEndingTheOrder()
     Check("the quiet recovery has no repeated aim or raid release",
           !resting.aimStaging && !resting.aimSeats && !resting.releaseHeadAim &&
               !resting.release);
-    Check("the raid still owns its party while it rests",
-          OverseerDecisions::RaidRunOwnsTheParty(RaidRunPhase::Restage));
+    Check("the raid does not own its party while it rests",
+          !OverseerDecisions::RaidRunOwnsTheParty(RaidRunPhase::Restage));
     CheckString("the timeline names the recovery phase",
                 OverseerDecisions::RaidRunPhaseName(RaidRunPhase::Restage), "RESTAGE");
 
@@ -1176,6 +1176,22 @@ void TheAdapterArmsTheRunsWing()
           Has(text, "RaidClearProgress(*door, slots)"));
 }
 
+// RaidRunOwnsTheParty: false for IDLE, FORM and RESTAGE, true for every
+// phase past FORM. This must fail on current main, where RESTAGE still owns
+// the party.
+void RaidRunOwnsThePartyIsFalseInRestage()
+{
+    Check("IDLE does not own the party", !RaidRunOwnsTheParty(RaidRunPhase::Idle));
+    Check("FORM does not own the party", !RaidRunOwnsTheParty(RaidRunPhase::Form));
+    Check("RESTAGE does not own the party",
+          !RaidRunOwnsTheParty(RaidRunPhase::Restage));
+    Check("ASSEMBLE owns the party", RaidRunOwnsTheParty(RaidRunPhase::Assemble));
+    Check("ENTER owns the party", RaidRunOwnsTheParty(RaidRunPhase::Enter));
+    Check("HOLD owns the party", RaidRunOwnsTheParty(RaidRunPhase::Hold));
+    Check("CLEAR owns the party", RaidRunOwnsTheParty(RaidRunPhase::Clear));
+    Check("RECOVER owns the party", RaidRunOwnsTheParty(RaidRunPhase::Recover));
+}
+
 int main()
 {
     TheRepairFloorIsStrictAndConfigurable();
@@ -1213,6 +1229,7 @@ int main()
     TheAdapterArmsTheRunsWing();
     TheFreeSlotFloorDecidesWhoIsSentToFreeRoom();
     TheAdapterLogsAndWalksTheBagGate();
+    RaidRunOwnsThePartyIsFalseInRestage();
 
     if (failures)
     {
