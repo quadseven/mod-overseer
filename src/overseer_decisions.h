@@ -21549,9 +21549,27 @@ constexpr long RAID_ASSEMBLE_WAIT_SECONDS = 15 * 60;
 // aim and let the existing raid rest before trying that door walk again.
 constexpr long RAID_HEAD_RESTAGE_WAIT_SECONDS = 5 * 60;
 // The first walk plus two retries are enough to distinguish a slow approach
-// from a route that cannot be walked; keep the raid and order, but stop
-// reissuing the same aim after the third miss.
+// from a route that cannot be walked; keep the raid and order, and after the
+// third miss reissue the same walk on the longer rest below.
 constexpr unsigned RAID_HEAD_APPROACH_MAX_FAILURES = 3;
+// A ROUTE THAT SPENDS THE WHOLE BUDGET STILL DOES NOT PARK THE RAID (#1817).
+// A run past the cap above used to hold RESTAGE for good: no travel aim for
+// the head, no follow for the seats, no town trip for anybody, and a parked
+// run is never released, so the order stood still until an operator noticed.
+// After the budget is spent the raid rests this much longer - two hours,
+// against the five minutes between the budget's own walks - and then retries
+// the same door walk, the raid order and lineup unchanged.
+constexpr long RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS = 2 * 60 * 60;
+// A WALL-CLOCK NAME for when a hold ends, e.g. "Friday 01:59": a log that
+// says when a wait is over names the hour, not an epoch nobody can place.
+// The same arithmetic as WeekdayName - UTC, and 1970-01-01 was a Thursday.
+std::string RaidWallClockName(std::time_t when);
+// THE ONE SENTENCE A CAPPED RESTAGE SAYS: it names the cap and when the next
+// door walk fires (#1817). Built in one place so the poll that spends the
+// budget and every poll that keeps the hold say exactly the same words - the
+// adapter logs a why once per change, and a sentence that moved would be
+// logged again every time it moved.
+std::string RaidHeadRestageCapWhy(std::time_t retryAt);
 // A raider still on another continent is on a boat or a zeppelin with a long
 // road behind it, so ASSEMBLE waits this much longer while any raid member in
 // the world stands on a map that is neither the door's outside map nor its

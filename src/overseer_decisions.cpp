@@ -18824,6 +18824,29 @@ long RaidAssembleWaitSeconds(unsigned awayOnOtherMap)
            (awayOnOtherMap > 0 ? RAID_ASSEMBLE_CROSSING_EXTRA_SECONDS : 0);
 }
 
+std::string RaidWallClockName(std::time_t when)
+{
+    // Seconds into the UTC day, kept in range for a negative epoch too: a
+    // poll can carry `now` unset while `heldSeconds` is set, and the sentence
+    // still has to build rather than read a wild clock.
+    std::int64_t const intoDay =
+        ((static_cast<std::int64_t>(when) % 86400) + 86400) % 86400;
+    auto const padded = [](std::uint64_t const value) {
+        return (value < 10 ? "0" : "") + std::to_string(value);
+    };
+    return WeekdayName(when) + " " + padded(static_cast<std::uint64_t>(intoDay / 3600)) +
+           ":" + padded(static_cast<std::uint64_t>((intoDay % 3600) / 60));
+}
+
+std::string RaidHeadRestageCapWhy(std::time_t retryAt)
+{
+    return "the head missed staging on all " +
+           std::to_string(RAID_HEAD_APPROACH_MAX_FAILURES) +
+           " walks the cap allows; the raid order and lineup stand and the door "
+           "walk retries at " +
+           RaidWallClockName(retryAt);
+}
+
 bool RaidQuorumMet(RaidRunFacts const& facts)
 {
     return facts.assembled >= facts.quorumSeats && facts.assembledTanks >= facts.quorumTanks &&
@@ -18991,8 +19014,12 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                 step.releaseHeadAim = true;
                 step.why = facts.headApproachFailures + 1 >=
                                    RAID_HEAD_APPROACH_MAX_FAILURES
-                    ? "the head did not reach staging before the approach wait; "
-                      "automatic door-walk retries are exhausted and the raid order stands"
+                    // The budget is spent: the rest ahead is the longer capped
+                    // one, and the sentence names the cap and when the walk
+                    // fires - here, and on every poll that keeps the hold
+                    // (#1817).
+                    ? RaidHeadRestageCapWhy(facts.now +
+                                            RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS)
                     : "the head did not reach staging before the approach wait; "
                       "the raid holds before trying the door walk again";
                 return step;
@@ -19055,9 +19082,28 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
             if (facts.headApproachFailures >= RAID_HEAD_APPROACH_MAX_FAILURES &&
                 !facts.headAssembled)
             {
-                step.phase = RaidRunPhase::Restage;
-                step.why = "the head missed staging on repeated walks; automatic retries "
-                           "are held while the raid order and lineup stand";
+                // THE BUDGET IS SPENT, BUT THE RUN DOES NOT PARK FOR EVER
+                // (#1817). A run held here used to stand with no travel aim
+                // for the head, no follow for the seats and no town trip for
+                // anybody, for good, since a parked run is never released. It
+                // rests the longer capped wait instead, saying the cap and
+                // when the walk fires in the same words the poll that spent
+                // the budget said, and then retries the same door walk below,
+                // the raid order and lineup unchanged.
+                if (facts.heldSeconds < RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS)
+                {
+                    step.phase = RaidRunPhase::Restage;
+                    step.why = RaidHeadRestageCapWhy(
+                        facts.now - facts.heldSeconds +
+                        RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS);
+                    return step;
+                }
+                step.phase = RaidRunPhase::Assemble;
+                step.aimStaging = true;
+                step.aimSeats = true;
+                step.form = facts.addable > 0;
+                step.why = "the capped door walks have rested; trying staging "
+                           "again with the same raid";
                 return step;
             }
             if (!facts.raidFormed)

@@ -561,26 +561,54 @@ void AHeadThatNeverReachesStagingLeavesAssembleWithoutEndingTheOrder()
 
     facts.headApproachFailures =
         OverseerDecisions::RAID_HEAD_APPROACH_MAX_FAILURES - 1;
+    facts.now = 86340; // 23:59 UTC: the capped retry is named on the next day
     facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS;
     RaidRunStep const lastMiss = StepRaidRun(RaidRunPhase::Assemble, facts);
     CheckPhase("the last missed approach still leaves ASSEMBLE", lastMiss.phase,
                RaidRunPhase::Restage);
-    Check("the last miss says automatic retries are exhausted",
-          std::string(lastMiss.why).find("exhausted") != std::string::npos);
+    Check("the last miss keeps the order and lineup without another aim",
+          !lastMiss.release && !lastMiss.releaseHeadAim && !lastMiss.aimStaging &&
+              !lastMiss.aimSeats);
+    CheckString("the budget's last miss names the cap and the next retry",
+                lastMiss.why,
+                "the head missed staging on all 3 walks the cap allows; the raid "
+                "order and lineup stand and the door walk retries at Friday 01:59");
+
     facts.headApproachFailures =
         OverseerDecisions::RAID_HEAD_APPROACH_MAX_FAILURES;
-    facts.heldSeconds = 12 * 60 * 60;
-    RaidRunStep const exhausted = StepRaidRun(RaidRunPhase::Restage, facts);
-    CheckPhase("the bad route stops automatic reissues after its retry budget",
-               exhausted.phase, RaidRunPhase::Restage);
-    Check("the exhausted hold keeps the order and raid without another aim",
-          !exhausted.release && !exhausted.releaseHeadAim && !exhausted.aimStaging &&
-              !exhausted.aimSeats);
+    facts.now = 86640; // entered RESTAGE when the budget was spent at 86340
+    facts.heldSeconds = 5 * 60;
+    RaidRunStep const held = StepRaidRun(RaidRunPhase::Restage, facts);
+    CheckPhase("the capped hold still rests before it retries", held.phase,
+               RaidRunPhase::Restage);
+    Check("the capped hold keeps the order and raid without another aim",
+          !held.release && !held.releaseHeadAim && !held.aimStaging &&
+              !held.aimSeats);
+    CheckString("the capped hold says the entry poll's words, so the log says it once",
+                held.why, std::string(lastMiss.why));
+
+    facts.now = 93540;
+    facts.heldSeconds = OverseerDecisions::RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS;
+    RaidRunStep const cappedRetry = StepRaidRun(RaidRunPhase::Restage, facts);
+    CheckPhase("the capped rest ends and the door walk retries", cappedRetry.phase,
+               RaidRunPhase::Assemble);
+    Check("the capped retry walks the same raid and keeps the order",
+          cappedRetry.aimStaging && cappedRetry.aimSeats && !cappedRetry.release &&
+              !cappedRetry.releaseHeadAim && !cappedRetry.quorumEnds);
+
+    facts.now = 129540;
+    facts.heldSeconds = 12 * 60 * 60; // hours past the capped rest
+    RaidRunStep const retried = StepRaidRun(RaidRunPhase::Restage, facts);
+    CheckPhase("a bad route still retries on a longer rest after its retry budget",
+               retried.phase, RaidRunPhase::Assemble);
+    Check("the retry after the long rest aims the same walk with the order kept",
+          retried.aimStaging && retried.aimSeats && !retried.release &&
+              !retried.releaseHeadAim);
 
     facts.headAssembled = true;
     facts.assembled = facts.inWorld;
     facts.heldSeconds = 12 * 60 * 60;
-    CheckPhase("a head manually reaching staging resumes the exhausted raid",
+    CheckPhase("a head manually reaching staging resumes the capped raid",
                StepRaidRun(RaidRunPhase::Restage, facts).phase,
                RaidRunPhase::Assemble);
     facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS - 1;
