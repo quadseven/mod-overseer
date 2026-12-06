@@ -61,6 +61,8 @@ class NativeAvoidanceReplay(unittest.TestCase):
         self.assertGreaterEqual(patch.count("info && !info->AllowsZone(zoneId)"), 2)
         self.assertGreaterEqual(patch.count("info->AllowsZone(bot->GetZoneId())"), 2)
         self.assertIn("botAI->rpgInfo.avoidedZones.count(bot->GetZoneId())", patch)
+        self.assertIn("!botAI->rpgInfo.AllowsZone(map->GetZoneId", patch)
+        self.assertIn("object && !info.AllowsZone(object->GetZoneId())", patch)
 
 
 if __name__ == "__main__":
