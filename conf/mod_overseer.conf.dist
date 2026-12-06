@@ -823,8 +823,9 @@
 #                     stands in that zone, its `new rpg` strategy is off, so its
 #                     idle AI does not pick a grind spot, camp or wander that
 #                     walks it back to what keeps killing it. Ends when it leaves
-#                     the zone, when Overseer.DeathLoopHold.Seconds pass from the
-#                     flag, or when the bridge drops the flag. Grants, teleports
+#                     the zone or when the bridge's flag expires; a bound that
+#                     passes keeps the hold and the rule logs who owns the exit
+#                     (wow-overseer#2871). Grants, teleports
 #                     and writes nothing; walks and hearths still run. Never holds
 #                     a roster character (each has a job), a follower in a group,
 #                     or a family stand-in. The flag is the bridge's
@@ -837,8 +838,11 @@
 
 #
 #    Overseer.DeathLoopHold.Seconds
-#        Description: The longest one flag holds a character, counted from the
-#                     time the bridge flagged the loop. 0 or less holds nobody;
+#        Description: How long a flag is held off its own wandering before the
+#                     rule reports its bound, counted from the time the bridge
+#                     flagged the loop. The bound does not end the hold: the
+#                     member stays held until it leaves the zone or the flag's
+#                     own expires, which is the cap. 0 or less holds nobody;
 #                     anything over 43200 (12 hours) is read as 43200.
 #
 #        Default:     10800 (3 hours)
