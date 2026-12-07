@@ -28470,10 +28470,28 @@ struct GuildFinderFamilyFacts
     bool onRoster{false};
     bool head{false};
     bool familyCampaign{false};
+    bool familyCarry{false};
     GuildSeat seat{GuildSeat::Damage};
 };
 
 GuildFinderFamilySeat GuildFinderFamilySeatOf(GuildFinderFamilyFacts const& facts);
+
+struct GuildFinderFamilyCarryMember
+{
+    std::string name;
+    std::string family; // empty for the guildmate outside the roster
+    std::string job;
+    std::uint32_t guildId{0};
+    std::uint8_t level{0};
+    bool head{false};
+    GuildSeat seat{GuildSeat::Damage};
+};
+
+// The command source is a bridge-owned family carry, four capped members
+// including their head and one guildmate below 50. Ordinary finder rows never
+// gain this exception.
+bool GuildFinderFamilyCarryReady(bool source, std::vector<GuildFinderFamilyCarryMember> const& members,
+                                 std::string const& passiveCarrier);
 
 // Why the run is refused over this member, or "" for NotFamily and Lent.
 char const* GuildFinderFamilySeatWord(GuildFinderFamilySeat seat);

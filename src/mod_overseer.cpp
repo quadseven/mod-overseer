@@ -51245,6 +51245,31 @@ private:
             names.push_back(name);
             seats.push_back(GuildSeat::Damage);
         }
+        bool familyCarrySource = false;
+        if (QueryResult source = CharacterDatabase.Query(
+                "SELECT source FROM overseer_command WHERE id = {}", id))
+            familyCarrySource = source->Fetch()[0].Get<std::string>() == "overseer:family-carry";
+        bool familyCarry = false;
+        if (familyCarrySource)
+        {
+            std::map<std::string, std::string> const jobs = LoadJobs();
+            std::vector<OverseerDecisions::GuildFinderFamilyCarryMember> shape;
+            for (std::size_t i = 0; i < names.size(); ++i)
+            {
+                std::string const& name = names[i];
+                Player* const p = ObjectAccessor::FindPlayerByName(name);
+                std::string const family = OnRoster(name) ? FamilyOfCharacter(name) : "";
+                auto const job = jobs.find(name);
+                shape.push_back({name, family, job == jobs.end() ? "" : job->second,
+                                 p ? p->GetGuildId() : 0u,
+                                 static_cast<std::uint8_t>(p ? p->GetLevel() : 0),
+                                 !family.empty() && family == name, seats[i]});
+            }
+            familyCarry = OverseerDecisions::GuildFinderFamilyCarryReady(
+                true, shape, request.carried);
+            if (!familyCarry)
+                return refuse("the explicit family carry has no valid four-seat family and under-level guildmate");
+        }
         for (GuildRun const& run : _guildRuns)
             for (std::string const& name : names)
                 if (std::find(run.names.begin(), run.names.end(), name) != run.names.end())
@@ -51289,6 +51314,7 @@ private:
                 // nobody of it is lent.
                 family.head = familyHead.empty() || familyHead == name;
                 family.familyCampaign = InAFamilyCampaign(name);
+                family.familyCarry = familyCarry;
                 family.seat = seats[i];
             }
             OverseerDecisions::GuildFinderFamilySeat const familySeat =
@@ -51361,10 +51387,16 @@ private:
                 raid.emplace_back(p, groupLeader);
         }
 
-        for (std::size_t i = 0; i < players.size(); ++i)
-            for (auto const& loan : lent)
-                if (loan.first == players[i] && !SendLentMemberOff(loan.first, loan.second, id, seats[i]))
-                    return refuse("'" + names[i] + "' could not leave its family's party");
+        // Release followers before the head: removing the head first changes
+        // the old party's leader, so later followers would no longer satisfy
+        // InItsFamilyParty and the transfer would stop halfway through.
+        for (int headPass = 0; headPass != 2; ++headPass)
+            for (std::size_t i = 0; i < players.size(); ++i)
+                for (auto const& loan : lent)
+                    if (loan.first == players[i] &&
+                        (loan.first->GetName() == loan.second) == (headPass == 1) &&
+                        !SendLentMemberOff(loan.first, loan.second, id, seats[i]))
+                        return refuse("'" + names[i] + "' could not leave its family's party");
         for (std::size_t i = 0; i < players.size(); ++i)
             for (auto const& loan : raid)
                 if (loan.first == players[i] && !SendRaidMemberOff(loan.first, loan.second, id, seats[i]))
@@ -72016,6 +72048,7 @@ private:
         static std::vector<std::string> const modes = {
             "quest", "farm", "dungeon", "grind", "gear hunt", "craft", "fish",
             "town run", "train", "raid prep", "rest", "bank", "reputation", "guild business",
+            "guild carry",
         };
         return modes;
     }
