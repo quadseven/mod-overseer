@@ -1,0 +1,22 @@
+name: Guard · live-check proof
+
+# Thin caller of wow-overseer's live-check proof guard (wow-overseer#3890).
+# When an issue here gains `awaiting-live-check`, the label stays only if the
+# body names a runnable proof: `Proof: decree <id>` (a decree in wow-overseer
+# data/decrees/ whose `proves` names this ticket, on main or in an open pull
+# request) or `Proof: read <check>`. Otherwise the label comes off with one
+# marker comment saying what to add. The guard code runs from wow-overseer
+# main; this file pins the workflow definition.
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  guard:
+    if: github.event.label.name == 'awaiting-live-check'
+    uses: quadseven/wow-overseer/.github/workflows/guard.live-check-proof.yml@b0f959bc0dcadcbd5c1782ba589065c297bde88b
