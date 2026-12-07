@@ -349,6 +349,7 @@
 // header so that something other than this translation unit can reach them -
 // see overseer_decisions.h for why that was worth a file.
 #include "overseer_decisions.h"
+#include "overseer_loot_council.h"
 #include "overseer_disenchant.h"
 #include "overseer_faction_home.h"
 #include "overseer_disenchant_store.h"
@@ -23893,21 +23894,9 @@ private:
         } while (result->NextRow());
     }
 
-    // Step 4: the heuristic decides a row nobody answered in time. The row
-    // itself is updated, only while still open, so a site answer that landed
-    // first wins and the next read carries whichever did.
-    void LapseCouncil(time_t now)
+    struct SqlCouncilStore final : OverseerLootCouncil::CouncilStore
     {
-        std::vector<std::string> lapsed;
-        for (auto const& [rollKey, open] : _councilOpenRolls)
-            if (!open.decided &&
-                now - open.openedAt >= OverseerDecisions::LOOT_COUNCIL_ROLL_WAIT_SECONDS)
-                lapsed.push_back(OverseerDecisions::LootCouncilRollKey(rollKey));
-        for (auto const& [key, drop] : _councilDrops)
-            if (!drop.decided &&
-                now - drop.openedAt >= OverseerDecisions::LOOT_COUNCIL_MASTER_WAIT_SECONDS)
-                lapsed.push_back(key);
-        for (std::string const& key : lapsed)
+        void TryDecideWithHeuristic(std::string const& key) override
         {
             CharacterDatabase.DirectExecute(
                 "UPDATE overseer_loot_council SET status = 'decided', recipient = heuristic, "
@@ -23918,6 +23907,13 @@ private:
                      "overseer: loot council heard nothing on {} in time, so the heuristic "
                      "decides it", key);
         }
+    };
+
+    // Step 4: allow the heuristic to decide rows still open at their deadline.
+    void LapseCouncil(time_t now)
+    {
+        SqlCouncilStore store;
+        OverseerLootCouncil::LapseCouncil(now, _councilOpenRolls, _councilDrops, store);
     }
 
     // A decided drop's corpse, reached through any raid member on its map:
