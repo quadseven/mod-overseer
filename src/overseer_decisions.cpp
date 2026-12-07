@@ -28457,7 +28457,12 @@ char const* CrossGate(CrossFacts const& f)
     if (f.busy)
         return R::Busy;
     if (!f.routeKnown)
+    {
+        if (!f.rideRequest && f.originMap == DEATH_KNIGHT_START_MAP_ID)
+            return "no transport is known that serves both maps. "
+                   "Finish the death knight starting quests to leave the Scarlet Enclave.";
         return R::NoRoute;
+    }
     if (f.campaignArmed)
         return R::Campaign;
     if (f.crossingsUnderWay >= f.atOnce)

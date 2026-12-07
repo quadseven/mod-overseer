@@ -150,6 +150,23 @@ void TheGateReadsItsRowsInOrder()
     Check("already there before route", Is(D::CrossGate(f), R::AlreadyThere));
 }
 
+void ADeathKnightStartingZoneExitNeedsQuests()
+{
+    D::CrossFacts facts = Fine();
+    facts.originMap = D::DEATH_KNIGHT_START_MAP_ID;
+    facts.routeKnown = false;
+
+    char const* reason = D::CrossGate(facts);
+    Check("leaving the enclave names the quest exit",
+          Is(reason, "no transport is known that serves both maps. "
+                     "Finish the death knight starting quests to leave the Scarlet Enclave."));
+    Check("the quest exit refusal is permanent", !D::CrossRefusalRetryable(reason));
+
+    facts.rideRequest = true;
+    Check("a ride inside the enclave keeps the ordinary no-route refusal",
+          Is(D::CrossGate(facts), D::CrossRefusal::NoRoute));
+}
+
 void ARefusalSaysWhetherAskingAgainCanHelp()
 {
     namespace R = D::CrossRefusal;
@@ -266,6 +283,7 @@ int main()
     TheRowNamesOneMap();
     EachGateRowRefusesByName();
     TheGateReadsItsRowsInOrder();
+    ADeathKnightStartingZoneExitNeedsQuests();
     ARefusalSaysWhetherAskingAgainCanHelp();
     TheResultCarriesFiveFields();
     EachTransportInTheCatalogueIsARouteForItsOwnFactionOnly();

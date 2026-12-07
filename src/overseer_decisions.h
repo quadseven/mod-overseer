@@ -31577,6 +31577,7 @@ struct CrossFacts
     bool busy{false};
     // PriceCrossings found a transport for this walker from its map to the target.
     bool routeKnown{true};
+    std::uint32_t originMap{0};
     // A roster member whose family has a campaign armed or running, or a
     // stand-in guest working for one.
     bool campaignArmed{false};
