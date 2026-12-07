@@ -67,6 +67,7 @@ run_decisions() {
   python3 -B tests/replay_buy_bag.py
   python3 -B tests/replay_run_family.py
   python3 -B tests/replay_life_tap_floor.py
+  python3 -B tests/replay_warlock_retreat.py
   python3 -B tests/replay_zone_fallback.py
   python3 -B tests/replay_death_memory.py
   python3 -B tests/replay_death_avoid.py
@@ -219,7 +220,10 @@ run_adapter() {
       Ai/Base/Actions/NonCombatActions.cpp \
       Ai/Base/Strategy/GrindingStrategy.cpp \
       Ai/Base/Trigger/GenericTriggers.cpp \
-      Ai/Base/Value/GrindTargetValue.cpp; do
+      Ai/Base/Value/GrindTargetValue.cpp \
+      Ai/Class/Warlock/WarlockTriggers.cpp \
+      Ai/Class/Warlock/WarlockAiObjectContext.cpp \
+      Ai/Class/Warlock/Strategy/GenericWarlockStrategy.cpp; do
     bot_src="$work/acore/modules/mod-playerbots/src/$relative"
     bot_cmd="$(jq -r --arg f "$bot_src" '[.[] | select(.file == $f)][0].command // empty' "$db")"
     test -n "$bot_cmd" || {
