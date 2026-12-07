@@ -10567,7 +10567,10 @@ private:
             return "on an errand of its own";
         if (leader && p->GetMapId() == leader->GetMapId() && p->IsInCombat())
             return "fighting";
-        return "following";
+        bool const leaderSeen = leader && leader->IsInWorld();
+        bool const sameMap = leaderSeen && p->GetMap() == leader->GetMap();
+        return OverseerDecisions::PassiveFollowWord(leaderSeen, sameMap,
+            sameMap ? p->GetDistance2d(leader) : -1.f, FOLLOW_CATCH_UP_YARDS);
     }
 
     static std::string MemberYardsWord(std::string const& name, Player* leader)
@@ -10575,7 +10578,7 @@ private:
         Player* const p = ObjectAccessor::FindPlayerByName(name, false);
         if (!p || !p->IsInWorld() || !leader || !leader->IsInWorld())
             return "unknown";
-        if (p->GetMapId() != leader->GetMapId())
+        if (p->GetMap() != leader->GetMap())
             return "another map";
         return std::to_string(static_cast<uint32>(p->GetDistance2d(leader)));
     }
@@ -30103,6 +30106,7 @@ private:
         // another owner's walk still has him (BARRIER's escort until the run
         // lets go of it, or a home errand).
         bool aimed{false};
+        unsigned endedAims{0};
         // The fence that refused the aim, when one did. See ReadFetch.
         std::string refusal;
     };
@@ -30252,6 +30256,14 @@ private:
                                     target->GetMapId() == leader->GetMapId();
             if (facts.targetFetchable)
                 facts.targetYards = target->GetDistance2d(leader);
+            auto const walk = _dungeonEscorts.find(leaderName);
+            bool const hasAim = walk != _dungeonEscorts.end() && walk->second.catchUp;
+            if (fetch.aimed && !hasAim)
+            {
+                ++fetch.endedAims;
+                fetch.aimed = false;
+            }
+            facts.endedAims = fetch.endedAims;
             facts.aimRefused = !fetch.refusal.empty();
             facts.fetchingForSeconds = std::time(nullptr) - fetch.since;
             facts.targetHeldOffLethalLeg = HeldOffLethalLeg(fetch.target);
@@ -30276,7 +30288,9 @@ private:
                     return;
                 case OverseerDecisions::FetchStep::GiveUp:
                     EndFetch(leaderName,
-                             "the fetch ran " +
+                             facts.endedAims >= OverseerDecisions::FETCH_ENDED_AIM_LIMIT
+                                 ? std::string("the fetch aim ended three times")
+                                 : "the fetch ran " +
                                  std::to_string(static_cast<uint32>(FETCH_CEILING_SECONDS / 60)) +
                                  " minutes without getting within " +
                                  std::to_string(static_cast<uint32>(CATCH_UP_FOOT_LIMIT_YARDS)) +
@@ -30308,8 +30322,7 @@ private:
                 return;
             }
             fetch.lastMarked = std::time(nullptr);
-            auto const walk = _dungeonEscorts.find(leaderName);
-            if (!fetch.aimed || walk == _dungeonEscorts.end() || !walk->second.catchUp)
+            if (!fetch.aimed || !hasAim)
             {
                 // Not aimed yet, or the walk was ended under it (the travel
                 // backstop, a sweep): aimed again from where he stands now.
