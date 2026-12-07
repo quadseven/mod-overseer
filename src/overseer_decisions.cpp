@@ -9449,7 +9449,7 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
             // the leader gathers it at gatheredYards before returning to follow.
             if (member.stalledWalkingBack)
             {
-                if (member.yards <= limits.gatheredYards)
+                if (!member.heldOffLethalLeg && member.yards <= limits.gatheredYards)
                     continue;
             }
             else
@@ -9462,9 +9462,10 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
         // A held member inside the line is one whose hold lifts this poll. An
         // unheld stalled member is gathered at the follow line. For one held
         // off a lethal leg (#697) the line is beside the leader.
-        float const lifts = !member.heldTooFar ? limits.gatheredYards
-                            : member.heldOffLethalLeg && limits.lethalArrivalYards > 0.f
+        float const lifts = member.heldOffLethalLeg && limits.lethalArrivalYards > 0.f
                                 ? limits.lethalArrivalYards
+                            : !member.heldTooFar && member.stalledWalkingBack
+                                ? limits.gatheredYards
                                 : limits.footLimitYards;
         if (member.stoodDown || member.yards <= lifts)
             continue;
@@ -9490,9 +9491,9 @@ FetchStep ReadFetch(FetchFacts const& facts, FetchLimits const& limits)
 {
     if (!facts.leaderFree || !facts.targetFetchable || facts.aimRefused)
         return FetchStep::Abandon;
-    float const arrives = facts.targetNeedsGathering ? limits.gatheredYards
-                          : facts.targetHeldOffLethalLeg && limits.lethalArrivalYards > 0.f
+    float const arrives = facts.targetHeldOffLethalLeg && limits.lethalArrivalYards > 0.f
                               ? limits.lethalArrivalYards
+                          : facts.targetNeedsGathering ? limits.gatheredYards
                               : limits.footLimitYards;
     if (facts.targetYards >= 0.f && facts.targetYards <= arrives)
         return FetchStep::Arrived;

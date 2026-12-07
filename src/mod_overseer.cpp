@@ -29901,9 +29901,12 @@ private:
             auto const refused = _catchUpRefused.find(member.name);
             if (refused != _catchUpRefused.end())
                 member.aimRefusedBecause = refused->second;
-            // THE LEADER IS GOING BACK FOR IT (2026-09-23). DriveFetch ran
-            // earlier in this poll, so this is this poll's answer.
-            member.beingFetched = member.name == FetchTargetOf(leaderName);
+            // THE LEADER IS ACTUALLY GOING BACK FOR IT (2026-09-23).
+            // DriveFetch ran earlier in this poll. A pending recovery behind
+            // another travel owner is recorded but is not a walk the regroup
+            // may count as fetching this member.
+            member.beingFetched = LeaderIsFetching(leaderName) &&
+                                  member.name == FetchTargetOf(leaderName);
             // ITS OWN ERRAND (#1517): the leader is never held for it.
             member.onItsOwnErrand = WalksItsOwnErrand(member.name);
             // NOR FOR A MEMBER ROAMING ALONE INSIDE ITS BAND (#1518).
@@ -30121,7 +30124,10 @@ private:
 
     bool LeaderIsFetching(std::string const& leaderName) const
     {
-        return _fetches.find(leaderName) != _fetches.end();
+        auto const fetch = _fetches.find(leaderName);
+        // A pending recovery behind an errand has no claim on the travel
+        // column. The run and catch-up drives may keep their own aims.
+        return fetch != _fetches.end() && fetch->second.aimed;
     }
 
     // Who this leader is going back for, or empty.

@@ -96,6 +96,19 @@ int main()
         }
         facts.fetchingForSeconds = FETCH.ceilingSeconds;
         Check("an unclosed gap ends at its ceiling", ReadFetch(facts, FETCH) == FetchStep::GiveUp);
+
+        // A lethal-leg hold still requires the leader beside the follower,
+        // even if its distance is already inside the ordinary gathered line.
+        FetchLimits const lethal{1500.f, 500.f, 20 * 60, 100.f};
+        FetchCandidate hazardous{"hazardous", true, true, true, false, true,
+                                 false, 400.f, false, false, true};
+        Check("lethal leg keeps its beside-leader arrival",
+              PickFetchTarget({hazardous}, lethal, false) == "hazardous");
+        facts.fetchingForSeconds = 0;
+        facts.targetYards = 400.f;
+        facts.targetHeldOffLethalLeg = true;
+        Check("lethal leg does not arrive at the gathered line",
+              ReadFetch(facts, lethal) == FetchStep::Continue);
     }
     // The gap wanders with the leader's errands and never beats its nearest by
     // the margin. Within the window the walk is trusted; after it, fetched.
