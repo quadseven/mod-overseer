@@ -10944,6 +10944,11 @@ enum class FetchStep : std::uint8_t
     GiveUp,    // the ceiling ran out before the leader got there
 };
 
+constexpr unsigned FETCH_ENDED_AIM_LIMIT = 3;
+
+// The passive reading used only when no movement or hold owns the member.
+char const* PassiveFollowWord(bool leaderSeen, bool sameMap, float yards, float gatheredYards);
+
 struct FetchFacts
 {
     // The member is in the world, in this party, alive and on the leader's map.
@@ -10957,6 +10962,7 @@ struct FetchFacts
     // issue, so no aim at the member can be written.
     bool aimRefused{false};
     time_t fetchingForSeconds{0};
+    unsigned endedAims{0};
     // The member is held off a lethal leg (#697): see
     // FetchLimits::lethalArrivalYards.
     bool targetHeldOffLethalLeg{false};

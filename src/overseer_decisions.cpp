@@ -9475,6 +9475,15 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
     return pick;
 }
 
+char const* PassiveFollowWord(bool leaderSeen, bool sameMap, float yards, float gatheredYards)
+{
+    if (!leaderSeen)
+        return "leader position unknown";
+    if (!sameMap || yards > gatheredYards)
+        return "separated from the leader";
+    return "following";
+}
+
 FetchStep ReadFetch(FetchFacts const& facts, FetchLimits const& limits)
 {
     if (!facts.leaderFree || !facts.targetFetchable || facts.aimRefused)
@@ -9484,7 +9493,8 @@ FetchStep ReadFetch(FetchFacts const& facts, FetchLimits const& limits)
                               : limits.footLimitYards;
     if (facts.targetYards >= 0.f && facts.targetYards <= arrives)
         return FetchStep::Arrived;
-    if (facts.fetchingForSeconds >= limits.ceilingSeconds)
+    if (facts.endedAims >= FETCH_ENDED_AIM_LIMIT ||
+        facts.fetchingForSeconds >= limits.ceilingSeconds)
         return FetchStep::GiveUp;
     return FetchStep::Continue;
 }
