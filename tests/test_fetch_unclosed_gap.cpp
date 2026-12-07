@@ -56,10 +56,9 @@ std::string Pick(float yards, bool notClosing)
 
 int main()
 {
-    // The leader alternates a short errand with a regroup poll while this
-    // eligible follower remains 1400 yards back. Neither turn closes the gap.
-    // After two stall windows the fetch owns it until the gathered line, not
-    // merely the foot limit which it is already inside.
+    // The follower stays 1400 yards back for two stall windows. Regroup polls
+    // suppress fetch selection. Once eligible, the follower is selected and
+    // the fetch continues until it reaches the gathered line or its ceiling.
     {
         WalkBackState state;
         bool stalled = false;
@@ -86,13 +85,12 @@ int main()
         facts.targetYards = 500.f;
         Check("the owner hands off at the gathered line", ReadFetch(facts, FETCH) == FetchStep::Arrived);
         facts.targetYards = 1400.f;
-        // The leader's own short errand alternates with regroup. Neither
-        // changes this recovery's start time or makes 1400 count as arrival.
-        time_t const elapsedTurns[] = {120, 300, 420, 780, 900};
-        for (time_t elapsed : elapsedTurns)
+        // An unclosed gap continues at sampled times below the fetch ceiling.
+        time_t const elapsedSamples[] = {120, 300, 420, 780, 900};
+        for (time_t elapsed : elapsedSamples)
         {
             facts.fetchingForSeconds = elapsed;
-            Check("short errands keep one bounded recovery", ReadFetch(facts, FETCH) == FetchStep::Continue);
+            Check("an unclosed gap continues below the ceiling", ReadFetch(facts, FETCH) == FetchStep::Continue);
         }
         facts.fetchingForSeconds = FETCH.ceilingSeconds;
         Check("an unclosed gap ends at its ceiling", ReadFetch(facts, FETCH) == FetchStep::GiveUp);
