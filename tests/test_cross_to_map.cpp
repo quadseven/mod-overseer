@@ -167,6 +167,18 @@ void ADeathKnightStartingZoneExitNeedsQuests()
           Is(D::CrossGate(facts), D::CrossRefusal::NoRoute));
 }
 
+void AFailedBoatCrossingNamesTheDarkPortalLevel()
+{
+    std::string const priced = "no transport's path names both maps";
+    Check("a level 53 character gets the Dark Portal requirement after a failed boat search",
+          D::CrossNoRouteReason(priced, 530, 53) ==
+              priced + ". For Outland, the Dark Portal requires level 58.");
+    Check("a character at level 58 keeps the boat diagnostic",
+          D::CrossNoRouteReason(priced, 530, 58) == priced);
+    Check("other maps keep the boat diagnostic",
+          D::CrossNoRouteReason(priced, 0, 53) == priced);
+}
+
 void ARefusalSaysWhetherAskingAgainCanHelp()
 {
     namespace R = D::CrossRefusal;
@@ -284,6 +296,7 @@ int main()
     EachGateRowRefusesByName();
     TheGateReadsItsRowsInOrder();
     ADeathKnightStartingZoneExitNeedsQuests();
+    AFailedBoatCrossingNamesTheDarkPortalLevel();
     ARefusalSaysWhetherAskingAgainCanHelp();
     TheResultCarriesFiveFields();
     EachTransportInTheCatalogueIsARouteForItsOwnFactionOnly();

@@ -31678,6 +31678,10 @@ IslandFirstLeg CrossIslandFirst(std::uint32_t mapId, std::uint32_t zoneId,
 // wall in the order the fields above are declared, the realm's cap last.
 char const* CrossGate(CrossFacts const& facts);
 
+// Add Outland guidance to a failed boat search. Map 530 also has valid boat destinations.
+std::string CrossNoRouteReason(std::string const& detail, std::uint32_t destinationMap,
+                               unsigned level);
+
 // Whether asking again later can succeed: a fight, a flight, a death, a campaign
 // that ends, a full realm and a walk that gave up on the ground can all pass.
 bool CrossRefusalRetryable(std::string const& reason);
