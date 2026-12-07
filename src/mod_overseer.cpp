@@ -358,6 +358,10 @@
 // Who holds a character's wheel: the travel column's claim, release and
 // hand-back rules behind one interface (#1312). See RosterAimColumn below.
 #include "overseer_movement_ownership.h"
+// Travel refusal and circuit-breaker ledger: refusals, lethal strikes, route
+// ratios, no-progress backoff, poison aims and economy spend behind one
+// interface (#1839). See DatabaseRefusalStore below.
+#include "overseer_travel_refusal.h"
 // A combat flag with nothing behind it is released after ten minutes (#1390).
 #include "overseer_stale_combat.h"
 // The #1426 teleport probe says one line per character per ten seconds.
@@ -6598,6 +6602,61 @@ static bool AnyActiveDungeonRun()
     return result != nullptr;
 }
 
+// THE PRODUCTION REFUSAL ADAPTER (#1839): the sole code in this module that
+// reads or writes `overseer_travel_refusal`. Writes stay synchronous so a
+// lethal strike and the refusal that follows it on the same poll land in
+// order; when the table has not been migrated yet, both calls degrade to
+// no-ops and the book keeps its memory in-process only.
+class DatabaseRefusalStore final : public OverseerTravelRefusal::RefusalStore
+{
+public:
+    void SetTablePresent(bool present) { _tablePresent = present; }
+
+    std::vector<OverseerTravelRefusal::StoredRefusalRow> LoadAll() override
+    {
+        if (!_tablePresent)
+            return {};
+        QueryResult result = CharacterDatabase.Query(
+            "SELECT name, refused_target, reason, refused_at, strike_target, strikes, struck_at "
+            "FROM overseer_travel_refusal");
+        if (!result)
+            return {};
+        std::vector<OverseerTravelRefusal::StoredRefusalRow> rows;
+        do
+        {
+            Field* fields = result->Fetch();
+            OverseerTravelRefusal::StoredRefusalRow row;
+            row.name = fields[0].Get<std::string>();
+            row.refusedTarget = fields[1].Get<std::string>();
+            row.reason = fields[2].Get<std::string>();
+            row.refusedAt = static_cast<std::int64_t>(fields[3].Get<int64>());
+            row.strikeTarget = fields[4].Get<std::string>();
+            row.strikes = static_cast<std::uint32_t>(fields[5].Get<uint32>());
+            row.struckAt = static_cast<std::int64_t>(fields[6].Get<int64>());
+            rows.push_back(std::move(row));
+        } while (result->NextRow());
+        return rows;
+    }
+
+    void Save(OverseerTravelRefusal::StoredRefusalRow const& row) override
+    {
+        if (!_tablePresent)
+            return;
+        CharacterDatabase.DirectExecute(
+            "REPLACE INTO overseer_travel_refusal "
+            "(name, refused_target, reason, refused_at, refused_until, strike_target, strikes, "
+            "struck_at, route_ratio, route_ratio_target) "
+            "VALUES ('{}', '{}', '{}', {}, {}, '{}', {}, {}, {:.2f}, '{}')",
+            Esc(row.name), Esc(row.refusedTarget), Esc(row.reason),
+            static_cast<int64>(row.refusedAt), static_cast<int64>(row.refusedUntil),
+            Esc(row.strikeTarget), static_cast<uint32>(row.strikes),
+            static_cast<int64>(row.struckAt), row.routeRatio, Esc(row.routeRatioTarget));
+    }
+
+private:
+    bool _tablePresent{false};
+};
+
 class TravelAimBook
 {
 public:
@@ -7099,20 +7158,9 @@ public:
     bool ClaimReArmsRefusal(std::string const& name, std::string const& target,
                             OverseerDecisions::TravelOwner owner)
     {
-        auto const refused = _refused.find(name);
-        if (refused == _refused.end() || refused->second.target != target ||
-            refused->second.fromMap)
-            return false;
-        OverseerDecisions::ErrandDeathToll toll;
-        toll.sinceRefused = SecondsSinceRefused(name, target);
-        toll.strikes = LethalStrikes(name, target);
-        toll.guard = OverseerDecisions::IsTravelGuardAim(target);
-        bool const answeredFor = OverseerDecisions::TravelOwnerIsALiveRun(owner) ||
-                                 owner == OverseerDecisions::TravelOwner::CatchUp ||
-                                 owner == OverseerDecisions::TravelOwner::HomeErrand;
-        toll.runOwned = answeredFor && AnyActiveDungeonRun();
-        OverseerDecisions::RefusedAimClaim const verdict =
-            OverseerDecisions::ReadRefusedAimClaim(toll, ERRAND_DEATH_LIMITS);
+        OverseerTravelRefusal::ClaimRefusalCheck const verdict = _refusals.CheckClaim(
+            name, target, owner, AnyActiveDungeonRun,
+            static_cast<std::int64_t>(std::time(nullptr)));
         if (!verdict.refuse)
             return false;
         std::string const why = "the drive's refusal of '" + target + "'";
@@ -7121,8 +7169,7 @@ public:
         {
             _claimRefusalSaid[name] = why;
             LOG_INFO("module.overseer", "{}",
-                     OverseerDecisions::RefusedAimClaimLine(name, target,
-                                                            refused->second.reason,
+                     OverseerDecisions::RefusedAimClaimLine(name, target, verdict.reason,
                                                             verdict.coolOffRemaining));
         }
         return true;
@@ -7139,7 +7186,7 @@ public:
     {
         if (owner != OverseerDecisions::TravelOwner::CatchUp)
             return false;
-        if (!_landed.count(name) && !_refused.count(name))
+        if (!_landed.count(name) && !_refusals.HasRefusal(name))
             return false;
         std::string const column = CurrentTravelNpc(name);
         if (column.empty())
@@ -7330,7 +7377,7 @@ public:
         // twenty-minute backstop, and a state entry outliving its errand is
         // inherited by the NEXT errand at the same target - which is then
         // released as unreachable on its first poll, having walked nowhere.
-        // `_refused` is deliberately NOT swept here: a refusal that died with
+        // `_refusals` is deliberately NOT swept here: a refusal that died with
         // the errand it ended would be forgotten before whatever re-arms this
         // column next writes to it, which is the entire failure it exists to
         // answer.
@@ -7629,8 +7676,9 @@ public:
     // OverseerDecisions::PoisonAimStep for the rule and its numbers.
     bool NoteUnresolvedAim(std::string const& name, std::string const& target, uint32 mapId)
     {
-        return OverseerDecisions::PoisonAimStep(_poisonAims[name], target, RunOwns(name, target),
-                                                mapId, static_cast<int64_t>(std::time(nullptr)));
+        return _refusals.NoteUnresolvedAim(name, target, RunOwns(name, target),
+                                           static_cast<std::uint32_t>(mapId),
+                                           static_cast<std::int64_t>(std::time(nullptr)));
     }
 
     // WHO WROTE A POISONED AIM, as far as this book can tell (#824). The
@@ -7665,31 +7713,15 @@ public:
     }
 
     // THIS TARGET KILLED THIS CHARACTER AND THE ERRAND WAS CALLED OFF FOR IT.
-    // Recorded rather than merely released because this module is not the only
-    // writer of the column: a release with no memory is undone by the next
-    // thing that re-aims the family, and measurably was.
-    //
-    // ONE REFUSAL PER CHARACTER, not a growing list. The case this answers is
-    // an errand being re-armed within minutes of being called off, so the last
-    // one is the one that matters; a second lethal target simply replaces the
-    // first, and by then the first has stopped being what anybody is walking
-    // to. That also bounds this map at the size of the roster forever.
-    // AND IT CARRIES WHY. There are two rules that refuse an errand now - it is
-    // killing this character, or economy errands have had more than their share
-    // of it - and they end at the same cool-off and the same log line. A line
-    // that named only the older of the two would be a mechanism reporting
-    // something it did not observe, which is the one thing this drive's comments
-    // have been unanimous about since the backstop.
+    // Recorded in `_refusals` (OverseerTravelRefusal::TravelRefusalBook, #1839)
+    // so refusals, lethal strikes, route ratios, no-progress backoff, poison
+    // aims, and economy spend live behind one testable interface and persist
+    // through DatabaseRefusalStore.
     void Refuse(std::string const& name, std::string const& target,
                 std::string const& reason, std::optional<std::uint32_t> fromMap = std::nullopt)
     {
-        Refusal& refusal = _refused[name];
-        refusal.target = target;
-        refusal.reason = reason;
-        refusal.at = std::time(nullptr);
-        refusal.said = 0;
-        refusal.fromMap = fromMap;
-        KeepRefusal(name);
+        _refusals.Refuse(name, target, reason, static_cast<std::int64_t>(std::time(nullptr)),
+                         fromMap);
     }
 
     // The planned walk's length over the straight line to its aim, refused or not
@@ -7697,12 +7729,7 @@ public:
     // plans nothing new writes nothing.
     void NoteRouteRatio(std::string const& name, std::string const& target, float ratio)
     {
-        RouteRatio& kept = _routeRatio[name];
-        if (kept.target == target && kept.ratio == ratio)
-            return;
-        kept.target = target;
-        kept.ratio = ratio;
-        KeepRefusal(name);
+        _refusals.NoteRouteRatio(name, target, ratio);
     }
 
     // Record one more lethal release of `target` for `name` and return the
@@ -7711,121 +7738,55 @@ public:
     uint32_t NoteLethal(std::string const& name, std::string const& target,
                         OverseerDecisions::ErrandDeathLimits const& limits)
     {
-        time_t const now = std::time(nullptr);
-        LethalStrike& strike = _lethal[name];
-        bool const again = strike.target == target && strike.at &&
-                           now - strike.at < limits.strikeMemorySeconds;
-        strike.count = again ? strike.count + 1 : 1;
-        strike.target = target;
-        strike.at = now;
-        uint32_t const count = strike.count;
-        KeepRefusal(name);
-        return count;
+        return _refusals.NoteLethal(name, target, static_cast<std::int64_t>(std::time(nullptr)),
+                                    limits);
     }
 
-    // THE REFUSAL MEMORY OUTLIVES A ROLL (wow-overseer#1193). `_refused` and
-    // `_lethal` used to die with the process, so an aim still in the column, or
-    // one the bridge wrote again a minute later, was walked from zero strikes:
-    // a target the drive had called off because it was killing the character
-    // was walked straight back to. Each Refuse and NoteLethal now writes the
-    // character's one row in overseer_travel_refusal, and RestoreRefusals reads
-    // back what OverseerDecisions::RestoreTravelRefusal says is still live.
+    // THE REFUSAL MEMORY OUTLIVES A ROLL (wow-overseer#1193). DatabaseRefusalStore
+    // reads overseer_travel_refusal and TravelRefusalBook::Restore keeps what
+    // OverseerDecisions::RestoreTravelRefusal says is still live.
     //
-    // SYNCHRONOUS ON PURPOSE, like ForgetLeftover. A release writes the strike
-    // and then the refusal on the same poll, and two queued writes of the same
-    // row may land in either order; the later one has to win. These are rare
-    // events (a release, a refusal), not a per-poll write.
-    //
-    // Absent table (2026_10_18_00_overseer_travel_refusal.sql not applied): the
-    // book keeps its memory in the process only, as before, and says so once
-    // at start-up. See OverseerWorldScript::OnStartup.
+    // Absent table (2026_10_18_00_overseer_travel_refusal.sql not applied):
+    // DatabaseRefusalStore degrades to a no-op and the book keeps its memory in
+    // the process only. See OverseerWorldScript::OnStartup.
     std::size_t RestoreRefusals(bool tablePresent)
     {
-        _keepRefusals = tablePresent;
+        _refusalStore.SetTablePresent(tablePresent);
         if (!tablePresent)
             return 0;
-        QueryResult result = CharacterDatabase.Query(
-            "SELECT name, refused_target, reason, refused_at, strike_target, strikes, struck_at "
-            "FROM overseer_travel_refusal");
-        if (!result)
-            return 0;
-        int64_t const now = static_cast<int64_t>(std::time(nullptr));
-        std::size_t restored = 0;
-        do
+        std::vector<OverseerTravelRefusal::RestoredNotice> const restored =
+            _refusals.Restore(static_cast<std::int64_t>(std::time(nullptr)));
+        for (OverseerTravelRefusal::RestoredNotice const& notice : restored)
         {
-            Field* fields = result->Fetch();
-            std::string const name = fields[0].Get<std::string>();
-            OverseerDecisions::KeptTravelRefusal row;
-            row.refusedTarget = fields[1].Get<std::string>();
-            row.reason = fields[2].Get<std::string>();
-            row.refusedAt = fields[3].Get<int64>();
-            row.strikeTarget = fields[4].Get<std::string>();
-            row.strikes = fields[5].Get<uint32>();
-            row.struckAt = fields[6].Get<int64>();
-            OverseerDecisions::RestoredTravelRefusal const kept =
-                OverseerDecisions::RestoreTravelRefusal(row, now, ERRAND_DEATH_LIMITS);
-            if (kept.strike)
-            {
-                LethalStrike& strike = _lethal[name];
-                strike.target = row.strikeTarget;
-                strike.count = row.strikes;
-                strike.at = static_cast<time_t>(row.struckAt);
-            }
-            if (kept.refusal)
-            {
-                // `said` starts at 0, so the first re-issue after the roll is
-                // said again ("an errand called off because ...").
-                Refusal& refusal = _refused[name];
-                refusal.target = row.refusedTarget;
-                refusal.reason = row.reason;
-                refusal.at = static_cast<time_t>(row.refusedAt);
-                refusal.said = 0;
-                ++restored;
-                LOG_INFO("module.overseer",
-                         "overseer: '{}' still refuses '{}' after this worldserver started, "
-                         "an errand called off {}s before now because {} (wow-overseer#1193)",
-                         name, row.refusedTarget, now - row.refusedAt, row.reason);
-            }
-        } while (result->NextRow());
-        return restored;
+            LOG_INFO("module.overseer",
+                     "overseer: '{}' still refuses '{}' after this worldserver started, "
+                     "an errand called off {}s before now because {} (wow-overseer#1193)",
+                     notice.name, notice.target, notice.ageSeconds, notice.reason);
+        }
+        return restored.size();
     }
 
     // The strike count for this target, 0 when its last lethal release was
     // another target or has aged out of memory (#776).
     uint32_t LethalStrikes(std::string const& name, std::string const& target) const
     {
-        auto const it = _lethal.find(name);
-        if (it == _lethal.end() || it->second.target != target)
-            return 0;
-        if (std::time(nullptr) - it->second.at >= ERRAND_DEATH_LIMITS.strikeMemorySeconds)
-            return 0;
-        return it->second.count;
+        return _refusals.LethalStrikes(name, target,
+                                       static_cast<std::int64_t>(std::time(nullptr)));
     }
 
     // Why this target was called off for this character. Empty when another
     // target was refused, or when nothing is refused.
     std::string RefusedReason(std::string const& name, std::string const& target) const
     {
-        auto const it = _refused.find(name);
-        return it == _refused.end() || it->second.target != target ? std::string()
-                                                                 : it->second.reason;
+        return _refusals.RefusedReason(name, target);
     }
 
     // CHARGE ONE POLL OF ECONOMY ERRAND TO THIS CHARACTER, and say whether it
     // has now had its share. See OverseerDecisions::ErrandBudgetLimits.
-    //
-    // THE DRAIN NEEDS NO POLL OF ITS OWN, which is why this is called only while
-    // an errand is outstanding and is still correct for the time in between:
-    // ErrandSpendAfter drains from the last mark to now, so a character that
-    // spent twenty minutes questing arrives at its next errand poll with those
-    // twenty minutes already credited. A sweep over idle characters would buy
-    // nothing and would be one more thing to keep in step with the roster.
     bool NoteEconomySpend(std::string const& name, int64_t heldSeconds)
     {
-        OverseerDecisions::ErrandSpend& spend = _spend[name];
-        spend = OverseerDecisions::ErrandSpendAfter(spend, std::time(nullptr),
-                                                    heldSeconds, ERRAND_BUDGET_LIMITS);
-        return OverseerDecisions::ErrandOverspent(spend, ERRAND_BUDGET_LIMITS);
+        return _refusals.NoteEconomySpend(name, heldSeconds,
+                                          static_cast<std::int64_t>(std::time(nullptr)));
     }
 
     // Seconds since Refuse last named THIS target for this character, or -1
@@ -7835,143 +7796,45 @@ public:
     int64_t SecondsSinceRefused(std::string const& name, std::string const& target,
                                 std::optional<std::uint32_t> map = std::nullopt) const
     {
-        auto const it = _refused.find(name);
-        if (it == _refused.end() || it->second.target != target ||
-            (map && it->second.fromMap && map != it->second.fromMap))
-            return -1;
-        return static_cast<int64_t>(std::time(nullptr) - it->second.at);
+        return _refusals.SecondsSinceRefused(name, target,
+                                             static_cast<std::int64_t>(std::time(nullptr)), map);
     }
 
     // Is the refused re-issue worth a log line again yet? The refusal ACTS on
     // every poll whatever this answers; this is only about the saying.
     bool SayRefusalAgain(std::string const& name)
     {
-        auto const it = _refused.find(name);
-        if (it == _refused.end())
-            return false;
-        time_t const now = std::time(nullptr);
-        if (it->second.said && now - it->second.said < ERRAND_DEATH_SAY_SECONDS)
-            return false;
-        it->second.said = now;
-        return true;
+        return _refusals.SayRefusalAgain(name, static_cast<std::int64_t>(std::time(nullptr)));
     }
 
     // The leader intent that last held `target` off this character.
     void NoteUrgency(std::string const& name, std::string const& target,
                      std::string const& urgency)
     {
-        NoProgressBackoff& backoff = _noProgressBackoff[name];
-        if (backoff.target != target)
-        {
-            backoff.target = target;
-            backoff.state = OverseerDecisions::TravelNoProgressBackoffState{};
-        }
-        backoff.urgency = urgency;
+        _refusals.NoteUrgency(name, target, urgency);
     }
 
     bool NoteNoProgressRelease(std::string const& name, std::string const& target,
                                float x, float y)
     {
-        NoProgressBackoff& backoff = _noProgressBackoff[name];
-        if (backoff.target != target)
-        {
-            backoff.target = target;
-            backoff.state = OverseerDecisions::TravelNoProgressBackoffState{};
-            backoff.urgency.clear();
-        }
-        OverseerDecisions::TravelFeet const feet{x, y};
-        return OverseerDecisions::TravelNoProgressBackoffStep(
-                   backoff.state, std::time(nullptr), TRAVEL_STUCK_BACKOFF_RELEASES,
-                   TRAVEL_STUCK_BACKOFF_SECONDS, backoff.urgency, &feet) ==
-               OverseerDecisions::TravelNoProgressBackoffAction::Backoff;
+        return _refusals.NoteNoProgressRelease(name, target, x, y,
+                                               static_cast<std::int64_t>(std::time(nullptr)));
     }
 
 private:
-    // Write this character's refusal and strike, as the book now holds them,
-    // into its one row (wow-overseer#1193). See RestoreRefusals.
-    void KeepRefusal(std::string const& name)
+    static OverseerTravelRefusal::Config RefusalConfig()
     {
-        if (!_keepRefusals)
-            return;
-        std::string refusedTarget;
-        std::string reason;
-        int64 refusedAt = 0;
-        auto const refused = _refused.find(name);
-        if (refused != _refused.end())
-        {
-            refusedTarget = refused->second.target.substr(0, 255);
-            reason = refused->second.reason.substr(0, 255);
-            refusedAt = static_cast<int64>(refused->second.at);
-        }
-        std::string strikeTarget;
-        uint32 strikes = 0;
-        int64 struckAt = 0;
-        auto const lethal = _lethal.find(name);
-        if (lethal != _lethal.end())
-        {
-            strikeTarget = lethal->second.target.substr(0, 255);
-            strikes = lethal->second.count;
-            struckAt = static_cast<int64>(lethal->second.at);
-        }
-        std::string ratioTarget;
-        float ratio = 0.f;
-        auto const kept = _routeRatio.find(name);
-        if (kept != _routeRatio.end())
-        {
-            ratioTarget = kept->second.target.substr(0, 255);
-            ratio = kept->second.ratio;
-        }
-        int64 const refusedUntil = OverseerDecisions::TravelRefusalEndsAt(
-            refusedAt, ERRAND_DEATH_LIMITS.cooloffSeconds);
-        CharacterDatabase.DirectExecute(
-            "REPLACE INTO overseer_travel_refusal "
-            "(name, refused_target, reason, refused_at, refused_until, strike_target, strikes, "
-            "struck_at, route_ratio, route_ratio_target) "
-            "VALUES ('{}', '{}', '{}', {}, {}, '{}', {}, {}, {:.2f}, '{}')",
-            Esc(name), Esc(refusedTarget), Esc(reason), refusedAt, refusedUntil,
-            Esc(strikeTarget), strikes, struckAt, ratio, Esc(ratioTarget));
+        OverseerTravelRefusal::Config cfg;
+        cfg.deathLimits = ERRAND_DEATH_LIMITS;
+        cfg.budgetLimits = ERRAND_BUDGET_LIMITS;
+        cfg.saySeconds = static_cast<std::int64_t>(ERRAND_DEATH_SAY_SECONDS);
+        cfg.noProgressReleaseLimit = TRAVEL_STUCK_BACKOFF_RELEASES;
+        cfg.noProgressCooldownSeconds = static_cast<std::int64_t>(TRAVEL_STUCK_BACKOFF_SECONDS);
+        return cfg;
     }
 
-    // Whether overseer_travel_refusal is there to write (#1193). Set once, by
-    // RestoreRefusals at start-up.
-    bool _keepRefusals{false};
-
-    // One errand a character was called off, why, and when.
-    struct Refusal
-    {
-        std::string target;
-        std::string reason;
-        time_t at{0};
-        time_t said{0};  // when the re-issue was last reported, 0 = never
-        std::optional<std::uint32_t> fromMap;
-    };
-
-    // The planned walk's length over the straight line to the aim, kept with the
-    // refusal row for the bridge to read (#1498). One per character.
-    struct RouteRatio
-    {
-        std::string target;
-        float ratio{0.f};
-    };
-    std::map<std::string, RouteRatio> _routeRatio;
-
-    // LETHAL RELEASES OF ONE TARGET IN A ROW (#776). Kept apart from `_refused`
-    // because an economy-budget refusal overwrites that entry and must neither
-    // add a strike nor forget one.
-    struct LethalStrike
-    {
-        std::string target;
-        uint32_t count{0};
-        time_t at{0};
-    };
-    std::unordered_map<std::string, LethalStrike> _lethal;
-
-    struct NoProgressBackoff
-    {
-        std::string target;
-        std::string urgency;
-        OverseerDecisions::TravelNoProgressBackoffState state;
-    };
+    DatabaseRefusalStore _refusalStore;
+    OverseerTravelRefusal::TravelRefusalBook _refusals{_refusalStore, RefusalConfig()};
 
     std::map<std::string, TravelState> _state;
     // What ended each character's last errand; see LastEnd. Never erased: one
@@ -8001,14 +7864,6 @@ private:
         NPCFlags npcFlag{UNIT_NPC_FLAG_NONE};
     };
     std::map<std::string, RememberedCounterArrival> _counterArrivals;
-    // Which errand each character was last called off, so a re-aim at it is
-    // refused rather than walked. Deliberately outlives the errand it ended; see
-    // Refuse. World thread only, like everything else on this loop.
-    std::map<std::string, Refusal> _refused;
-    std::map<std::string, NoProgressBackoff> _noProgressBackoff;
-    // THE POISON-AIM BREAKER'S COUNT (#824), per character. See
-    // OverseerDecisions::PoisonAimStep. Bounded at the size of the roster.
-    std::map<std::string, OverseerDecisions::PoisonAimState> _poisonAims;
     // Arrivals at one unclaimed point aim, counted by LandedPointAimStep. Bounded at the
     // size of the roster.
     std::map<std::string, OverseerDecisions::LandedPointState> _landedPoints;
@@ -8027,14 +7882,10 @@ private:
     // The last over-long aim refused for each character (wow-overseer#1517),
     // so the width refusal is said once per name and target, not per poll.
     std::map<std::string, std::string> _aimTooLongSaid;
-    // What economy errands have cost each character lately. Beside `_refused`
-    // and for the same reason: it has to outlive the errands it is counting, or
-    // it counts one errand at a time and never reaches a share of anything. Its
-    // own drain keeps it honest across the gaps, so nothing sweeps it, and it is
-    // bounded at the size of the roster.
-    std::map<std::string, OverseerDecisions::ErrandSpend> _spend;
-    // The travel poll owns its errand progress. Column ownership and the
-    // hand-back clock live with the shared MovementOwner above.
+    // The travel poll owns its errand progress. Failure memory (refusals,
+    // lethal strikes, route ratios, no-progress backoff, poison aims and
+    // economy spend) lives in `_refusals` (#1839), and column ownership and
+    // the hand-back clock live with the shared MovementOwner above.
 };
 }  // namespace
 

@@ -57,10 +57,12 @@ int main()
     Check("an aim under a yard away records no ratio", RouteLengthRatio(40.f, 0.5f) == 0.f);
 
     std::string const source = Read("src/mod_overseer.cpp");
+    std::string const header = Read("src/overseer_travel_refusal.h");
     Check("src/mod_overseer.cpp was read", !source.empty());
+    Check("src/overseer_travel_refusal.h was read", !header.empty());
     Check("the row is written with the end time and the ratio",
           Has(source, "refused_until") && Has(source, "route_ratio") &&
-              Has(source, "OverseerDecisions::TravelRefusalEndsAt(") &&
+              Has(header, "OverseerDecisions::TravelRefusalEndsAt(") &&
               Has(source, "OverseerDecisions::RouteLengthRatio("));
     Check("the drive records the ratio of a walk, refused or not",
           Has(source, "_travelAims.NoteRouteRatio(name, target, planned.routeRatio);"));
