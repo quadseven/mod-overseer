@@ -25111,11 +25111,45 @@ GuildFinderFamilySeat GuildFinderFamilySeatOf(GuildFinderFamilyFacts const& fact
         return GuildFinderFamilySeat::NotFamily;
     if (facts.familyCampaign)
         return GuildFinderFamilySeat::Campaign;
+    if (facts.familyCarry)
+        return GuildFinderFamilySeat::Lent;
     if (facts.head)
         return GuildFinderFamilySeat::Head;
     if (facts.seat != GuildSeat::Tank && facts.seat != GuildSeat::Healer)
         return GuildFinderFamilySeat::DamageSeat;
     return GuildFinderFamilySeat::Lent;
+}
+
+bool GuildFinderFamilyCarryReady(bool source, std::vector<GuildFinderFamilyCarryMember> const& members,
+                                 std::string const& passiveCarrier)
+{
+    if (!source || members.size() != 5 || passiveCarrier.empty())
+        return false;
+    std::string family;
+    std::uint32_t guildId = 0;
+    unsigned own = 0, guests = 0, heads = 0, passive = 0;
+    for (GuildFinderFamilyCarryMember const& member : members)
+    {
+        if (!member.guildId || (guildId && member.guildId != guildId))
+            return false;
+        guildId = member.guildId;
+        if (member.family.empty())
+        {
+            if (member.level >= 50 || member.level == 0 || member.seat != GuildSeat::Damage)
+                return false;
+            ++guests;
+            continue;
+        }
+        if (!family.empty() && family != member.family)
+            return false;
+        family = member.family;
+        if (member.level != 60 || member.job != "guild carry")
+            return false;
+        ++own;
+        heads += member.head;
+        passive += member.name == passiveCarrier && member.seat == GuildSeat::Damage;
+    }
+    return own == 4 && guests == 1 && heads == 1 && passive == 1;
 }
 
 char const* GuildFinderFamilySeatWord(GuildFinderFamilySeat seat)
