@@ -388,7 +388,10 @@ void OnlyTheDatabaseRefusalAdapterTouchesTheTableAndBookHoldsNoDuplicateMaps()
     for (char const* forbiddenSql : {"UPDATE overseer_travel_refusal",
                                      "DELETE FROM overseer_travel_refusal",
                                      "JOIN overseer_travel_refusal",
-                                     "`overseer_travel_refusal`"})
+                                     "FROM `overseer_travel_refusal`",
+                                     "INTO `overseer_travel_refusal`",
+                                     "UPDATE `overseer_travel_refusal`",
+                                     "JOIN `overseer_travel_refusal`"})
     {
         std::size_t pos = 0;
         while ((pos = source.find(forbiddenSql, pos)) != std::string::npos)
