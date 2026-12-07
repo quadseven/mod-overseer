@@ -9444,12 +9444,12 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
             // STILL WALKING BACK, so the family is not gathered yet. UNLESS IT
             // IS NOT WALKING: a member that has stood still for the whole stall
             // window is never going to gather, and waiting for it forever left
-            // every held member behind it unfetched. It is judged on the same
-            // line a held member is, so one inside the foot limit is left to
-            // its own walk.
+            // every held member behind it unfetched. An unheld member still
+            // separated inside the foot limit needs a different arrival line:
+            // the leader gathers it at gatheredYards before returning to follow.
             if (member.stalledWalkingBack)
             {
-                if (member.yards <= limits.footLimitYards)
+                if (!member.heldOffLethalLeg && member.yards <= limits.gatheredYards)
                     continue;
             }
             else
@@ -9459,10 +9459,13 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
                 continue;
             }
         }
-        // A held member inside the line is one whose hold lifts this poll. For
-        // one held off a lethal leg (#697) the line is beside the leader.
+        // A held member inside the line is one whose hold lifts this poll. An
+        // unheld stalled member is gathered at the follow line. For one held
+        // off a lethal leg (#697) the line is beside the leader.
         float const lifts = member.heldOffLethalLeg && limits.lethalArrivalYards > 0.f
                                 ? limits.lethalArrivalYards
+                            : !member.heldTooFar && member.stalledWalkingBack
+                                ? limits.gatheredYards
                                 : limits.footLimitYards;
         if (member.stoodDown || member.yards <= lifts)
             continue;
@@ -9490,6 +9493,7 @@ FetchStep ReadFetch(FetchFacts const& facts, FetchLimits const& limits)
         return FetchStep::Abandon;
     float const arrives = facts.targetHeldOffLethalLeg && limits.lethalArrivalYards > 0.f
                               ? limits.lethalArrivalYards
+                          : facts.targetNeedsGathering ? limits.gatheredYards
                               : limits.footLimitYards;
     if (facts.targetYards >= 0.f && facts.targetYards <= arrives)
         return FetchStep::Arrived;

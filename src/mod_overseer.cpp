@@ -29897,9 +29897,12 @@ private:
             auto const refused = _catchUpRefused.find(member.name);
             if (refused != _catchUpRefused.end())
                 member.aimRefusedBecause = refused->second;
-            // THE LEADER IS GOING BACK FOR IT (2026-09-23). DriveFetch ran
-            // earlier in this poll, so this is this poll's answer.
-            member.beingFetched = member.name == FetchTargetOf(leaderName);
+            // THE LEADER IS ACTUALLY GOING BACK FOR IT (2026-09-23).
+            // DriveFetch ran earlier in this poll. A pending recovery behind
+            // another travel owner is recorded but is not a walk the regroup
+            // may count as fetching this member.
+            member.beingFetched = LeaderIsFetching(leaderName) &&
+                                  member.name == FetchTargetOf(leaderName);
             // ITS OWN ERRAND (#1517): the leader is never held for it.
             member.onItsOwnErrand = WalksItsOwnErrand(member.name);
             // NOR FOR A MEMBER ROAMING ALONE INSIDE ITS BAND (#1518).
@@ -30095,6 +30098,10 @@ private:
     struct Fetch
     {
         std::string target;
+        // An unheld follower inside the foot limit is gathered at the follow
+        // line; reaching the foot limit cannot finish this recovery.
+        bool needsGathering{false};
+        bool deferredSaid{false};
         time_t since{0};
         // Last family poll that confirmed this fetch is still wanted.
         time_t lastMarked{0};
@@ -30113,7 +30120,10 @@ private:
 
     bool LeaderIsFetching(std::string const& leaderName) const
     {
-        return _fetches.find(leaderName) != _fetches.end();
+        auto const fetch = _fetches.find(leaderName);
+        // A pending recovery behind an errand has no claim on the travel
+        // column. The run and catch-up drives may keep their own aims.
+        return fetch != _fetches.end() && fetch->second.aimed;
     }
 
     // Who this leader is going back for, or empty.
@@ -30170,7 +30180,15 @@ private:
         auto const walk = _dungeonEscorts.find(leaderName);
         if (walk != _dungeonEscorts.end() && walk->second.catchUp)
         {
-            EndOneEscort(leaderName, walk->second.granted);
+            // A newer errand may already have replaced this aim. Its travel
+            // column and new-rpg strategy belong to that owner, not this fetch.
+            std::string const column = TravelAimBook::CurrentTravelNpc(leaderName);
+            OverseerDecisions::TravelOwner columnOwner{};
+            bool const ours = _travelAims.ClaimedBy(leaderName, column,
+                                                     columnOwner) &&
+                              columnOwner == OverseerDecisions::TravelOwner::CatchUp;
+            if (column.empty() || ours)
+                EndOneEscort(leaderName, walk->second.granted);
             _dungeonEscorts.erase(walk);
         }
         LOG_INFO("module.overseer",
@@ -30249,7 +30267,9 @@ private:
             facts.leaderFree = leaderFree;
             facts.targetFetchable = target && target->IsInWorld() && target->IsAlive() &&
                                     target->GetGroup() == group &&
-                                    target->GetMapId() == leader->GetMapId();
+                                    target->GetMapId() == leader->GetMapId() &&
+                                    !WalksItsOwnErrand(fetch.target) &&
+                                    !RoamsAlone(fetch.target);
             if (facts.targetFetchable)
                 facts.targetYards = target->GetDistance2d(leader);
             auto const walk = _dungeonEscorts.find(leaderName);
@@ -30263,6 +30283,7 @@ private:
             facts.aimRefused = !fetch.refusal.empty();
             facts.fetchingForSeconds = std::time(nullptr) - fetch.since;
             facts.targetHeldOffLethalLeg = HeldOffLethalLeg(fetch.target);
+            facts.targetNeedsGathering = fetch.needsGathering;
             OverseerDecisions::FetchStep const step =
                 OverseerDecisions::ReadFetch(facts, FETCH_LIMITS);
             switch (step)
@@ -30274,7 +30295,10 @@ private:
                     // one finds the family regrouping and waits for it.
                     EndFetch(leaderName,
                              "it is " + std::to_string(static_cast<uint32>(facts.targetYards)) +
-                                 (facts.targetHeldOffLethalLeg
+                                 (facts.targetNeedsGathering
+                                      ? std::string(" yards away, within the gathered line, "
+                                                    "so follow owns the rest")
+                                  : facts.targetHeldOffLethalLeg
                                       ? std::string(" yards away, beside the family, so its hold "
                                                     "lifts and it follows (#697)")
                                       : std::string(" yards away, back within the line a "
@@ -30285,12 +30309,13 @@ private:
                 case OverseerDecisions::FetchStep::GiveUp:
                     EndFetch(leaderName,
                              facts.endedAims >= OverseerDecisions::FETCH_ENDED_AIM_LIMIT
-                                 ? std::string("the fetch aim ended three times")
+                                 ? std::string("the fetch aim ended three times; the member's "
+                                               "catch-up is retried after stand-down")
                                  : "the fetch ran " +
                                  std::to_string(static_cast<uint32>(FETCH_CEILING_SECONDS / 60)) +
-                                 " minutes without getting within " +
-                                 std::to_string(static_cast<uint32>(CATCH_UP_FOOT_LIMIT_YARDS)) +
-                                 " yards of it",
+                                 " minutes without gathering it; the current intent or travel "
+                                 "refusal is in the leader intent line, and the member's "
+                                 "catch-up is retried after stand-down",
                              OverseerDecisions::LeaderIntentEnd::Failed);
                     return;
                 case OverseerDecisions::FetchStep::Abandon:
@@ -30301,22 +30326,54 @@ private:
                                                "a dungeon run")
                              : !facts.targetFetchable
                                  ? std::string("it is dead, out of the world, out of the "
-                                               "party or on another map")
-                                 : "the leader's aim at it was refused - " + fetch.refusal,
+                                               "party, on another map or on its own errand; "
+                                               "the member's own drive acts next")
+                                 : "the leader's aim at it was refused - " + fetch.refusal +
+                                       "; the member's catch-up is retried after stand-down",
                              OverseerDecisions::LeaderIntentEnd::Failed);
                     return;
                 case OverseerDecisions::FetchStep::Continue:
                     break;
             }
-            // Still his: renewed every poll. Taken by a higher-ranked intent
-            // (the run, an operator order, Jev's pick), the fetch lets go.
-            if (!AskForLeader(leaderName, OverseerDecisions::LeaderIntentKind::FetchMember,
+            // The pending recovery keeps its one deadline across errands. The
+            // actual leader intent and travel aim are released while another
+            // owner has the column, then asked for again on the next poll.
+            if (_travelAims.FenceRefuses(leaderName, "fetch:" + fetch.target,
+                                         OverseerDecisions::TravelOwner::CatchUp) ||
+                !AskForLeader(leaderName, OverseerDecisions::LeaderIntentKind::FetchMember,
                               "fetch", fetch.target,
                               "walks back for '" + fetch.target + "'"))
             {
-                EndFetch(leaderName, "another intent took the leader - see the leader intent line");
+                // Keep the same clock while a short errand or standing order
+                // owns the leader. Never steer across its travel-column fence.
+                fetch.lastMarked = std::time(nullptr);
+                EndForLeader(leaderName, OverseerDecisions::LeaderIntentKind::FetchMember,
+                             "fetch", OverseerDecisions::LeaderIntentEnd::Abandoned,
+                             "gathering waits for the current intent or travel column");
+                if (!fetch.deferredSaid)
+                {
+                    LOG_INFO("module.overseer",
+                             "overseer: '{}' defers gathering '{}' to the current leader "
+                             "intent or travel column; retry next family poll, then record "
+                             "failure at the fetch ceiling",
+                             leaderName, fetch.target);
+                    fetch.deferredSaid = true;
+                }
+                if (hasAim)
+                {
+                    std::string const column = TravelAimBook::CurrentTravelNpc(leaderName);
+                    OverseerDecisions::TravelOwner columnOwner{};
+                    bool const ours = _travelAims.ClaimedBy(leaderName, column,
+                                                             columnOwner) &&
+                                      columnOwner == OverseerDecisions::TravelOwner::CatchUp;
+                    if (column.empty() || ours)
+                        EndOneEscort(leaderName, walk->second.granted);
+                    _dungeonEscorts.erase(walk);
+                    fetch.aimed = false;
+                }
                 return;
             }
+            fetch.deferredSaid = false;
             fetch.lastMarked = std::time(nullptr);
             if (!fetch.aimed || !hasAim)
             {
@@ -30397,12 +30454,21 @@ private:
         if (runAnswer == OverseerDecisions::FetchRunAnswer::Refuse)
             return;
 
-        // NOT STARTED WHEN IT CANNOT BE CARRIED OUT (wow-overseer#335
-        // follow-up). The walk back is a claim on the leader's travel column,
+        // THE WALK IS NOT AIMED WHEN THE COLUMN REFUSES IT (wow-overseer#335
+        // follow-up). The pending recovery still keeps its one deadline so a
+        // succession of short errands cannot reset the gap owner's clock. The
+        // walk back is a claim on the leader's travel column,
         // and the column's fences refuse it while the bridge's own errand sits
         // there. Measured 2026-09-26: "goes back for 'Og'" at 02:12:07, the aim
         // refused the same second, "stops going back" at 02:12:37 - a start
         // and a stop for a walk that never began. Said once per column.
+        bool const held = HeldWaitingForLeader(pick);
+        Fetch& fetch = _fetches[leaderName];
+        fetch = Fetch{};
+        fetch.target = pick;
+        fetch.needsGathering = !held;
+        fetch.since = std::time(nullptr);
+        fetch.lastMarked = fetch.since;
         if (_travelAims.FenceRefuses(leaderName, "fetch:" + pick,
                                      OverseerDecisions::TravelOwner::CatchUp))
         {
@@ -30416,23 +30482,20 @@ private:
                          "waits for that errand to end",
                          leaderName, pick, column);
             }
+            fetch.deferredSaid = true;
             return;
         }
         _fetchFenceSaid.erase(leaderName);
         // WHY HIM: held where he stands, or walking back and getting nowhere.
-        bool const held = HeldWaitingForLeader(pick);
         if (!AskForLeader(leaderName, OverseerDecisions::LeaderIntentKind::FetchMember, "fetch",
                           pick,
                           "'" + pick +
                               (held ? "' is held too far away to walk back itself"
                                     : "' is far away and its walk back is not closing the gap")))
+        {
+            fetch.deferredSaid = true;
             return;
-
-        Fetch& fetch = _fetches[leaderName];
-        fetch = Fetch{};
-        fetch.target = pick;
-        fetch.since = std::time(nullptr);
-        fetch.lastMarked = fetch.since;
+        }
         bool const lethalLeg = HeldOffLethalLeg(pick);
         LOG_WARN("module.overseer",
                  "overseer: '{}' goes back for '{}', which is {} yards away because "
@@ -30444,8 +30507,9 @@ private:
                  lethalLeg ? OverseerDecisions::LoneLegReasonWord(_lethalLegHeld[pick].why)
                  : held    ? "that is too far to walk and no flight carries it"
                            : "its own walk back has stopped closing the gap",
-                 static_cast<uint32>(lethalLeg ? FOLLOW_CATCH_UP_DONE_YARDS
-                                               : CATCH_UP_FOOT_LIMIT_YARDS),
+                 static_cast<uint32>(!held ? FOLLOW_CATCH_UP_YARDS
+                                      : lethalLeg ? FOLLOW_CATCH_UP_DONE_YARDS
+                                                  : CATCH_UP_FOOT_LIMIT_YARDS),
                  static_cast<uint32>(FETCH_CEILING_SECONDS / 60),
                  runAnswer == OverseerDecisions::FetchRunAnswer::RegatherFirst
                      ? ", and the dungeon run at BARRIER goes back to GATHERING to let "
