@@ -74237,6 +74237,13 @@ private:
             std::string bankerName;
             bool haveInventoryResult = false;
             InventoryResult inventoryResult = EQUIP_ERR_OK;
+            // The bag a place-bag swapped out of the bank (#1857); set only
+            // once both sides of the swap have been read back.
+            bool haveDisplaced = false;
+            uint32 displacedGuid = 0;
+            uint32 displacedEntry = 0;
+            std::string displacedName;
+            uint32 displacedSlots = 0;
         } ev;
 
         auto describe = [&](char const* outcome, char const* reason)
@@ -74266,6 +74273,11 @@ private:
             if (ev.haveInventoryResult)
                 o << ",\"inventory_result\":" << int32(ev.inventoryResult)
                   << ",\"inventory_result_name\":" << J(InventoryResultName(ev.inventoryResult));
+            if (ev.haveDisplaced)
+                o << ",\"displaced\":{\"guid\":" << ev.displacedGuid
+                  << ",\"entry\":" << ev.displacedEntry
+                  << ",\"name\":" << J(ev.displacedName)
+                  << ",\"slots\":" << ev.displacedSlots << "}";
             o << ",\"request\":" << J(command) << "}";
             out = o.str();
         };
@@ -74413,6 +74425,17 @@ private:
         // asked of CanBankItem with that exact slot, the same question
         // SwapItem asks, so the refusal has a name. Then read back: the bag is
         // at that position, or this row says it is not.
+        //
+        // WHEN EVERY BOUGHT POSITION HOLDS A BAG (#1857), a bigger bag replaces
+        // the smallest empty general bag smaller than it, chosen by
+        // SmallerBankBagToSwap. SwapItem asks two questions before it moves
+        // anything (PlayerStorage.cpp, the "impossible merge/fill, do real
+        // swap" block): CanBankItem with swap set for the incoming bag at the
+        // bank position, and CanStoreItem with swap set for the displaced bag
+        // at the incoming bag's carried position. Both are asked here first so
+        // a refusal has a name, and both sides are read back afterwards. The
+        // displaced bag is empty, so the item-exchange branch of SwapItem
+        // never runs.
         if (request.verb == OverseerDecisions::BankVerb::PlaceBag)
         {
             Item* item = FindCarriedItem(who, true, request.itemGuid);
@@ -74436,25 +74459,57 @@ private:
             if (!item->ToBag()->IsEmpty())
                 return refuse("bag not empty", "a bag with items in it cannot be moved");
 
+            uint32 const bought = uint32(std::max(0, ev.bankSlots));
             std::array<bool, OverseerDecisions::BANK_BAG_POSITIONS> occupied{};
+            std::array<OverseerDecisions::BankBagHeld, OverseerDecisions::BANK_BAG_POSITIONS> held{};
             for (uint32 i = 0; i < OverseerDecisions::BANK_BAG_POSITIONS; ++i)
-                occupied[i] = who->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(BANK_SLOT_BAG_START + i)) != nullptr;
-            int const open = OverseerDecisions::FirstOpenBankBagPosition(uint32(std::max(0, ev.bankSlots)), occupied);
-            if (open < 0)
+            {
+                Item* there = who->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(BANK_SLOT_BAG_START + i));
+                occupied[i] = there != nullptr;
+                if (!there)
+                    continue;
+                Bag* thereBag = there->ToBag();
+                ItemTemplate const* thereProto = there->GetTemplate();
+                held[i].present = true;
+                held[i].empty = thereBag && thereBag->IsEmpty();
+                held[i].general = thereProto && thereProto->Class == ITEM_CLASS_CONTAINER &&
+                                  thereProto->SubClass == ITEM_SUBCLASS_CONTAINER;
+                held[i].slots = thereProto ? thereProto->ContainerSlots : 0;
+            }
+            int position = OverseerDecisions::FirstOpenBankBagPosition(bought, occupied);
+            bool const swapping = position < 0;
+            if (swapping)
+                position = OverseerDecisions::SmallerBankBagToSwap(bought, held, proto->ContainerSlots);
+            if (position < 0)
                 return refuse(ev.bankSlots > 0 ? "no open bank bag slot" : "no bank bag slot bought",
-                              ev.bankSlots > 0 ? "every bought bank bag slot holds a bag"
+                              ev.bankSlots > 0 ? "every bought bank bag slot holds a bag that cannot be swapped"
                                                : "no bank bag slot is bought");
-            uint8 const slot = uint8(BANK_SLOT_BAG_START + open);
+            uint8 const slot = uint8(BANK_SLOT_BAG_START + position);
+            uint16 const src = item->GetPos();
+            uint16 const dst = uint16((INVENTORY_SLOT_BAG_0 << 8) | slot);
+
+            Item* displaced = swapping ? who->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) : nullptr;
+            if (swapping && !displaced)
+                return refuse("no bag to swap", "the chosen bank bag slot holds no bag");
+            ObjectGuid const displacedGuid = displaced ? displaced->GetGUID() : ObjectGuid::Empty;
 
             ItemPosCountVec dest;
-            InventoryResult const msg = who->CanBankItem(INVENTORY_SLOT_BAG_0, slot, dest, item, false);
+            InventoryResult msg = who->CanBankItem(INVENTORY_SLOT_BAG_0, slot, dest, item, swapping);
             ev.haveInventoryResult = true;
             ev.inventoryResult = msg;
             if (msg != EQUIP_ERR_OK)
                 return refuse("bank cannot take the bag", "the bank bag slot cannot take the bag");
+            if (swapping)
+            {
+                ItemPosCountVec back;
+                msg = who->CanStoreItem(uint8(src >> 8), uint8(src & 255), back, displaced, true);
+                ev.inventoryResult = msg;
+                if (msg != EQUIP_ERR_OK)
+                    return refuse("bags cannot take the displaced bag",
+                                  "the carried slot cannot take the displaced bag");
+            }
 
-            uint16 const dst = uint16((INVENTORY_SLOT_BAG_0 << 8) | slot);
-            who->SwapItem(item->GetPos(), dst);
+            who->SwapItem(src, dst);
 
             Item* moved = who->GetItemByGuid(itemGuid);
             ev.moneyAfter = who->GetMoney();
@@ -74464,10 +74519,30 @@ private:
                 return "the core did not put the bag in the bank bag slot";
             }
             ev.to = PlaceOf(moved);
-            LOG_INFO("module.overseer",
-                     "overseer: '{}' placed {} (item {}, {} slots) in bank bag slot {} at {} ({})",
-                     who->GetName(), ev.itemName, ev.itemGuid, proto->ContainerSlots, open + 1,
-                     ev.bankerName, ev.bankerEntry);
+            if (swapping)
+            {
+                Item* back = who->GetItemByGuid(displacedGuid);
+                if (!back || back->GetPos() != src)
+                {
+                    describe("refused", "the displaced bag did not land in the carried slot");
+                    return "the core did not put the displaced bag in the carried slot";
+                }
+                ItemTemplate const* backProto = back->GetTemplate();
+                ev.haveDisplaced = true;
+                ev.displacedGuid = displacedGuid.GetCounter();
+                ev.displacedEntry = back->GetEntry();
+                ev.displacedName = backProto ? backProto->Name1 : "";
+                ev.displacedSlots = backProto ? backProto->ContainerSlots : 0;
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' swapped {} (item {}, {} slots) into bank bag slot {} for {} (item {}, {} slots) at {} ({})",
+                         who->GetName(), ev.itemName, ev.itemGuid, proto->ContainerSlots, position + 1,
+                         ev.displacedName, ev.displacedGuid, ev.displacedSlots, ev.bankerName, ev.bankerEntry);
+            }
+            else
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' placed {} (item {}, {} slots) in bank bag slot {} at {} ({})",
+                         who->GetName(), ev.itemName, ev.itemGuid, proto->ContainerSlots, position + 1,
+                         ev.bankerName, ev.bankerEntry);
             describe("placed", "");
             status = "delivered";
             return "";
