@@ -86,6 +86,14 @@ int main()
         facts.targetYards = 500.f;
         Check("the owner hands off at the gathered line", ReadFetch(facts, FETCH) == FetchStep::Arrived);
         facts.targetYards = 1400.f;
+        // The leader's own short errand alternates with regroup. Neither
+        // changes this recovery's start time or makes 1400 count as arrival.
+        time_t const elapsedTurns[] = {120, 300, 420, 780, 900};
+        for (time_t elapsed : elapsedTurns)
+        {
+            facts.fetchingForSeconds = elapsed;
+            Check("short errands keep one bounded recovery", ReadFetch(facts, FETCH) == FetchStep::Continue);
+        }
         facts.fetchingForSeconds = FETCH.ceilingSeconds;
         Check("an unclosed gap ends at its ceiling", ReadFetch(facts, FETCH) == FetchStep::GiveUp);
     }

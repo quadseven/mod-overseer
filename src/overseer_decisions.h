@@ -10865,11 +10865,9 @@ struct FetchCandidate
     // IT ROAMS ALONE INSIDE ITS BAND (#1518). Never fetched, and not a member
     // still walking back, for the same reason.
     bool roamsAlone{false};
-    // NOT HELD, BUT NOT MOVING EITHER: the follow drive has watched it for a
-    // whole stall window without it getting anywhere. A member walking back
-    // makes the leader wait for the family to gather; a member that only
-    // claims to be walking back, and has not moved, is never going to gather,
-    // so it is treated as the held member it is in effect.
+    // NOT HELD, BUT NOT GAINING ON THE LEADER: the follow drive or the gap
+    // ratchet has watched it across a stall window. It may move on the map
+    // while the leader moves away. Fetch it through the gathered line.
     bool stalledWalkingBack{false};
 };
 
@@ -10939,7 +10937,7 @@ bool WalkBackNotClosing(WalkBackState& state, bool walkingBack, float yards,
 enum class FetchStep : std::uint8_t
 {
     Continue,  // keep going: the leader's aim stays on the member
-    Arrived,   // the leader is back within the foot limit and the hold lifts
+    Arrived,   // a hold lifts at the foot line, or an unheld member is gathered
     Abandon,   // the member or the leader stopped being one a fetch can serve
     GiveUp,    // the ceiling ran out before the leader got there
 };
@@ -10966,6 +10964,9 @@ struct FetchFacts
     // The member is held off a lethal leg (#697): see
     // FetchLimits::lethalArrivalYards.
     bool targetHeldOffLethalLeg{false};
+    // A stalled unheld follower inside the foot limit still needs the leader
+    // to gather it. The foot-limit arrival rule would complete immediately.
+    bool targetNeedsGathering{false};
 };
 
 // THE ORDER IS THE BOUND. Anything that makes the fetch meaningless ends it
