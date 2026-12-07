@@ -56891,6 +56891,7 @@ private:
         facts.campaignArmed = InAFamilyCampaign(name) || FamilyCrossing(FamilyOfCharacter(name));
         facts.crossingsUnderWay = CrossJobsUnderWay();
         facts.atOnce = CrossAtOnce();
+        facts.originMap = who->GetMapId();
         facts.routeKnown = true;
         std::string routeDetails;
         if (facts.inWorld && !facts.onTargetMap && facts.isBot)
