@@ -17,7 +17,10 @@
 
 using OverseerDecisions::FetchCandidate;
 using OverseerDecisions::FetchLimits;
+using OverseerDecisions::FetchFacts;
+using OverseerDecisions::FetchStep;
 using OverseerDecisions::PickFetchTarget;
+using OverseerDecisions::ReadFetch;
 using OverseerDecisions::WalkBackLimits;
 using OverseerDecisions::WalkBackNotClosing;
 using OverseerDecisions::WalkBackState;
@@ -53,6 +56,39 @@ std::string Pick(float yards, bool notClosing)
 
 int main()
 {
+    // The leader alternates a short errand with a regroup poll while this
+    // eligible follower remains 1400 yards back. Neither turn closes the gap.
+    // After two stall windows the fetch owns it until the gathered line, not
+    // merely the foot limit which it is already inside.
+    {
+        WalkBackState state;
+        bool stalled = false;
+        for (int turn = 0; turn <= 240; ++turn)
+        {
+            time_t const now = 1000 + turn * 5;
+            bool const regrouping = turn % 2 == 0;
+            stalled = WalkBackNotClosing(state, true, 1400.f, now, WALK);
+            if (now <= 1600)
+                Check("the first window keeps the walk", !stalled);
+            if (regrouping)
+                Check("regroup never starts a competing fetch",
+                      PickFetchTarget({FetchCandidate{"a", true, true, true, false, false,
+                                                      false, 1400.f, false, false, stalled}},
+                                      FETCH, true).empty());
+        }
+        Check("two windows name the separated follower", stalled && Pick(1400.f, stalled) == "a");
+        FetchFacts facts;
+        facts.leaderFree = true;
+        facts.targetFetchable = true;
+        facts.targetYards = 1400.f;
+        facts.targetNeedsGathering = true;
+        Check("1400 yards is still separated", ReadFetch(facts, FETCH) == FetchStep::Continue);
+        facts.targetYards = 500.f;
+        Check("the owner hands off at the gathered line", ReadFetch(facts, FETCH) == FetchStep::Arrived);
+        facts.targetYards = 1400.f;
+        facts.fetchingForSeconds = FETCH.ceilingSeconds;
+        Check("an unclosed gap ends at its ceiling", ReadFetch(facts, FETCH) == FetchStep::GiveUp);
+    }
     // The gap wanders with the leader's errands and never beats its nearest by
     // the margin. Within the window the walk is trusted; after it, fetched.
     {
