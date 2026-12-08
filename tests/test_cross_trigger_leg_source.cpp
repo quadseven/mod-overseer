@@ -72,8 +72,8 @@ int main()
     if (!InOrder(job, {"if (memo.rideSameMap &&",
                        "RideFirstLegIsCanopyTrigger(p->GetZoneId()",
                        "GetAreaTrigger(527)",
-                       "StepTowardBerth(p, origin, trigger->x, trigger->y, trigger->z)",
                        "StepThroughAreaTrigger(name, p, \"trigger:527\")",
+                       "StepTowardBerth(p, origin, trigger->x, trigger->y, trigger->z)",
                        "if (nearBerth)"}))
         return Fail("the job berth walk must take trigger 527 before approaching its berth");
 
