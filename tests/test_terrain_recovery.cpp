@@ -313,6 +313,10 @@ void AMeasuredNotFallingReadingDoesNotObserveAndAFallStartsFresh()
           true);
     Check("the new fall episode does not report immediately", verdict.report,
           false);
+    verdict = ObserveTerrainMismatch(state, reading, false, "", limits, 1004);
+    Check("the new fall episode stays inside its sample gap", verdict.observing,
+          true);
+    Check("the new fall episode does not report early", verdict.report, false);
     verdict = ObserveTerrainMismatch(state, reading, false, "", limits, 1006);
     Check("the new fall episode reports at its own bound", verdict.report, true);
 }
