@@ -885,6 +885,7 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
 {
     bool const validReading = reading.onOpenMap && reading.terrainValid &&
                               !standingOnGround &&
+                              !MeasuredNotFalling(reading) &&
                               std::isfinite(reading.z) &&
                               std::isfinite(reading.terrainZ) &&
                               std::isfinite(reading.x) &&
@@ -962,9 +963,16 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
     return {true, report, seconds};
 }
 
+bool MeasuredNotFalling(TerrainReading const& reading)
+{
+    return reading.movementMeasured && !reading.falling;
+}
+
 bool TerrainMismatchReportIsWarranted(TerrainReading const& probed,
                                       float footingReach)
 {
+    if (MeasuredNotFalling(probed))
+        return false;
     return !ReadingStandsOnTheGround(probed, footingReach);
 }
 

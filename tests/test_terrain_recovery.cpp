@@ -258,7 +258,11 @@ void ANonFlatOpenTerrainMismatchIsReportedOnceAfterItPersists()
     reading.terrainZ = 20.f;
     reading.planeFlat = false;
     reading.movementMeasured = true;
-    reading.falling = false;
+    // The observation cases below are about the clock, so the character is a
+    // measured fall: a measured character that is not falling is the #725
+    // layered-ground answer and does not start an observation (see the next
+    // test).
+    reading.falling = true;
 
     BelowTerrainObservationLimits const limits{3.f, 5, 3, 5.f};
     BelowTerrainObservationState state;
@@ -280,6 +284,37 @@ void ANonFlatOpenTerrainMismatchIsReportedOnceAfterItPersists()
           state.lastMovementStep == "generator=point job='class walk'", true);
     verdict = ObserveTerrainMismatch(state, reading, false, "", limits, 1006);
     Check("the same episode reports only once", verdict.report, false);
+}
+
+void AMeasuredNotFallingReadingDoesNotObserveAndAFallStartsFresh()
+{
+    TerrainReading reading = Here(10.f, 0.f, false);
+    reading.surfaceValid = false;
+    reading.onOpenMap = true;
+    reading.terrainValid = true;
+    reading.terrainZ = 20.f;
+    reading.movementMeasured = true;
+    reading.falling = false;
+    BelowTerrainObservationLimits const limits{3.f, 5, 3, 5.f};
+    BelowTerrainObservationState state;
+
+    auto verdict = ObserveTerrainMismatch(
+        state, reading, false, "generator=point job='class walk'", limits, 1000);
+    Check("a measured not-falling reading does not observe", verdict.observing,
+          false);
+    Check("a measured not-falling reading leaves no episode timer",
+          state.since == 0, true);
+
+    // The character starts falling at the same place: that is a new episode
+    // and it reports at its own sustained bound, not as already reported.
+    reading.falling = true;
+    verdict = ObserveTerrainMismatch(state, reading, false, "", limits, 1001);
+    Check("a later fall at the same place starts observing", verdict.observing,
+          true);
+    Check("the new fall episode does not report immediately", verdict.report,
+          false);
+    verdict = ObserveTerrainMismatch(state, reading, false, "", limits, 1006);
+    Check("the new fall episode reports at its own bound", verdict.report, true);
 }
 
 void ARecentMovementStepBeforeTheMismatchIsRetained()
@@ -1470,6 +1505,7 @@ void ACatchIsStillOnlyAChangeOfHeight()
 int main()
 {
     ANonFlatOpenTerrainMismatchIsReportedOnceAfterItPersists();
+    AMeasuredNotFallingReadingDoesNotObserveAndAFallStartsFresh();
     ARecentMovementStepBeforeTheMismatchIsRetained();
     ASampleGapResetsTheObservationAndDiscardsStaleMovement();
     ANewPlaceOrGroundedReadingStartsAFreshObservation();
