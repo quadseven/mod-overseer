@@ -94001,9 +94001,11 @@ private:
             facts.zoneId = p->GetZoneId();
             facts.now = now;
             facts.boundSeconds = bound;
-            // Every roster row carries a job (`quest` by default), and a
-            // family is roster rows, so the roster is the job and family test.
-            facts.hasJob = OnRoster(name);
+            // A roster row is not a job for this hold (wow-overseer#3713): a
+            // rostered family leader that the bridge flagged in a death loop
+            // is held in it like any other member. The bridge's flag row is
+            // the gate, and it is only written for a member whose loop it judged.
+            facts.hasJob = false;
             facts.follower = !LeadsItsParty(p) || IsStandinGuest(name);
             D::DeathLoopHoldWhy const why = D::DeathLoopHoldReason(facts);
             bool const carries = ai->HasStrategy("new rpg", BOT_STATE_NON_COMBAT);
