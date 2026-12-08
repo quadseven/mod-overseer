@@ -56999,7 +56999,11 @@ private:
         if (char const* wall = D::CrossGate(facts); *wall)
         {
             if (std::string(wall) == D::CrossRefusal::NoRoute && !routeDetails.empty())
+            {
+                if (!request.ride)
+                    routeDetails = D::CrossNoRouteReason(routeDetails, request.map, who->GetLevel());
                 return refuseWith(wall, routeDetails);
+            }
             return refuse(wall);
         }
 
@@ -57340,12 +57344,17 @@ private:
             case OverseerDecisions::CrossingAction::Refuse:
                 if (memo.jobRow)
                 {
+                    std::string const reason =
+                        !memo.rideSameMap && !route.world.transportFound &&
+                                step.leg == OverseerDecisions::CrossingLeg::WalkToBerth
+                            ? OverseerDecisions::CrossNoRouteReason(why, destination, p->GetLevel())
+                            : why;
                     LOG_WARN("module.overseer",
                              "overseer: '{}' cannot sail from map {} to map {} - refused at "
                              "'{}': {}",
                              name, origin, destination,
-                             OverseerDecisions::CrossingLegName(step.leg), why);
-                    FinishCrossJob(name, OverseerDecisions::CrossEnd::Refused, why,
+                             OverseerDecisions::CrossingLegName(step.leg), reason);
+                    FinishCrossJob(name, OverseerDecisions::CrossEnd::Refused, reason,
                                    route.world.berthGuarded);
                     break;
                 }

@@ -28507,6 +28507,15 @@ char const* CrossGate(CrossFacts const& f)
     return "";
 }
 
+std::string CrossNoRouteReason(std::string const& detail, std::uint32_t destinationMap,
+                               unsigned level)
+{
+    // The pinned playerbots DarkPortalAzerothAction requires level 58.
+    if (destinationMap == Classic::OUTLAND_MAP_ID && level < 58)
+        return detail + ". For Outland, the Dark Portal requires level 58.";
+    return detail;
+}
+
 bool CrossRefusalRetryable(std::string const& reason)
 {
     namespace R = CrossRefusal;
