@@ -7388,6 +7388,25 @@ MandateStep MandateNextStep(bool cancelled, std::string const& intended,
     return MandateStep::Repeat;
 }
 
+RepairThought OperatorRepairThoughtFor(OperatorRepairRecord const& record)
+{
+    RepairThought thought;
+    if (!record.operatorAuthorized || !record.completed)
+        return thought;
+    if (record.recipient.empty() || record.recipient.size() > OperatorRepairKind::MaxNameLength)
+        return thought;
+    if (record.entry == 0 || record.count == 0 || record.recordId.empty())
+        return thought;
+    thought.write = true;
+    thought.character = record.recipient;
+    thought.kind = OperatorRepairKind::Intervention;
+    thought.via = OperatorRepairKind::Via;
+    thought.entry = record.entry;
+    thought.count = record.count;
+    thought.recordId = record.recordId;
+    return thought;
+}
+
 std::string LootCouncilRollKey(std::uint64_t rollItemGuid)
 {
     return "roll:" + std::to_string(rollItemGuid);

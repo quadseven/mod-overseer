@@ -8337,6 +8337,46 @@ enum class MandateStep
 MandateStep MandateNextStep(bool cancelled, std::string const& intended,
                             std::vector<std::string> const& holders);
 
+// An operator repair: a GM item grant the operator ordered separately from the
+// character's own play, now completed. The record must come from a trusted
+// source; this decision cannot check that, so the caller is the trust boundary
+// and no caller reads such a record yet.
+struct OperatorRepairRecord
+{
+    bool operatorAuthorized = false;
+    bool completed = false;
+    std::string recipient;
+    unsigned entry = 0;
+    unsigned count = 0;
+    std::string recordId;
+};
+
+// The durable thought an operator repair leaves for the named character.
+// `write` is false unless every field of a complete, operator-authorized record
+// is present, so a partial or unauthorized record writes nothing.
+struct RepairThought
+{
+    bool write = false;
+    std::string character;
+    std::string kind;
+    std::string via;
+    unsigned entry = 0;
+    unsigned count = 0;
+    std::string recordId;
+};
+
+namespace OperatorRepairKind
+{
+// Kept apart from the earned kinds (item_loot, quest_reward, craft, item_equip)
+// and from mandate completion, so the character does not read it as its own doing.
+constexpr char const* Intervention = "operator_intervention";
+constexpr char const* Via = "operator";
+// overseer_event.character_name is VARCHAR(12).
+constexpr std::size_t MaxNameLength = 12;
+}  // namespace OperatorRepairKind
+
+RepairThought OperatorRepairThoughtFor(OperatorRepairRecord const& record);
+
 // The row key: "roll:<roll item guid>" for a group-loot roll, and
 // "ml:<creature raw guid>:<loot slot>" for a master-loot drop.
 std::string LootCouncilRollKey(std::uint64_t rollItemGuid);

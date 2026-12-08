@@ -662,6 +662,56 @@ void MandatedBindOnPickupRollsAreExclusive()
            "a non-bind-on-pickup item keeps ordinary loot policy");
 }
 
+void AnOperatorRepairIsAnAttributedIntervention()
+{
+    OperatorRepairRecord repair;
+    repair.operatorAuthorized = true;
+    repair.completed = true;
+    repair.recipient = "Ugga";
+    repair.entry = 21841;
+    repair.count = 2;
+    repair.recordId = "synthetic-1";
+    RepairThought const thought = OperatorRepairThoughtFor(repair);
+    Expect(thought.write, "a complete operator repair writes a thought");
+    Expect(thought.character == "Ugga", "the thought names the named recipient");
+    Expect(thought.kind == OperatorRepairKind::Intervention,
+           "the thought is an operator intervention");
+    Expect(thought.via == OperatorRepairKind::Via, "the thought says it came from the operator");
+    Expect(thought.kind != "item_loot" && thought.kind != "quest_reward" &&
+               thought.kind != "craft" && thought.kind != "item_equip",
+           "the thought is never an earned item kind");
+    Expect(thought.kind != "mandate", "the thought is never a mandate completion");
+    Expect(thought.entry == 21841 && thought.count == 2 && thought.recordId == "synthetic-1",
+           "the thought keeps the item, count and record it came from");
+
+    Expect(!OperatorRepairThoughtFor(OperatorRepairRecord{}).write,
+           "an empty record writes nothing");
+    OperatorRepairRecord r = repair;
+    r.operatorAuthorized = false;
+    Expect(!OperatorRepairThoughtFor(r).write, "an unauthorized repair writes nothing");
+    r = repair;
+    r.completed = false;
+    Expect(!OperatorRepairThoughtFor(r).write, "an unfinished repair writes nothing");
+    r = repair;
+    r.recipient = "";
+    Expect(!OperatorRepairThoughtFor(r).write, "an unnamed recipient writes nothing");
+    r = repair;
+    r.recipient = "UggaUggaUggaU";
+    Expect(!OperatorRepairThoughtFor(r).write, "a name longer than a character name writes nothing");
+    r = repair;
+    r.recipient = "UggaUggaUgga";
+    Expect(OperatorRepairThoughtFor(r).write, "a twelve character name is a valid recipient");
+    r = repair;
+    r.entry = 0;
+    Expect(!OperatorRepairThoughtFor(r).write, "an item with no entry writes nothing");
+    r = repair;
+    r.count = 0;
+    Expect(!OperatorRepairThoughtFor(r).write, "a zero count writes nothing");
+    r = repair;
+    r.recordId = "";
+    Expect(!OperatorRepairThoughtFor(r).write, "a repair with no record id writes nothing");
+}
+
 void SeatRoles()
 {
     Expect(GearRoleForSeat(1, "tank") == GearRole::Tank, "a tank seat tanks");
@@ -893,6 +943,7 @@ int main()
     WhoCanDisenchantADrop();
     MandatedBindOnPickupRollsAreExclusive();
     AMandateEndsOnlyInTheNamedHands();
+    AnOperatorRepairIsAnAttributedIntervention();
     SeatRoles();
     TheSteerSaysWhichGateTurnedARollAway();
     KeysAndJson();
