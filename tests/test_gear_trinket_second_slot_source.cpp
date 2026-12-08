@@ -76,11 +76,11 @@ int main()
     Check("the guard runs for the resolved target in either trinket slot",
           Has(sweep, "if (target == EQUIPMENT_SLOT_TRINKET1 || target == EQUIPMENT_SLOT_TRINKET2)"));
     Check("it asks the shared rule about the target, with both worn trinkets",
-          Has(Squash(sweep),
+          Squash(sweep).find(
               Squash("OverseerDecisions::GearIsSecondCopyInSlot(true, item->GetEntry(), "
                      "GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET1), "
                      "GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET2), "
-                     "target == EQUIPMENT_SLOT_TRINKET1)")));
+                     "target == EQUIPMENT_SLOT_TRINKET1)")) != std::string::npos);
 
     // Order: the resolved target is known only after the ring-or-trinket
     // choice, and the copy is refused before the candidate is compared.
