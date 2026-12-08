@@ -7864,6 +7864,15 @@ GearComparison GearCompare(GearVerdict const& candidate, GearIncumbentScore cons
 bool GearIsSecondCopyOfTrinket(bool isTrinket, unsigned candidateEntry,
                                unsigned otherSlotEntry);
 
+// The same rule for the slot a piece is about to go into (wow-overseer#2358,
+// reopened). The sweep's copy guard used to run only when the core named
+// trinket slot 1; with slot 1 occupied the core names slot 2, the guard was
+// skipped, and the copy went straight back on. `intoFirstSlot` is true when the
+// piece lands in trinket slot 1, so the other trinket home is slot 2.
+bool GearIsSecondCopyInSlot(bool isTrinket, unsigned candidateEntry,
+                            unsigned firstTrinketEntry, unsigned secondTrinketEntry,
+                            bool intoFirstSlot);
+
 // ---------------------------------------------- and the drive stands down --
 //
 // The comparison above converges on its own: it is antisymmetric, so under

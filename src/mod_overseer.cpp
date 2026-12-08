@@ -22942,17 +22942,20 @@ private:
                 }
             }
 
-            // A TRINKET IS WORN ONCE (wow-overseer#2358). The slot this piece
-            // is NOT going into is the other trinket home; if it already holds
-            // this very entry the piece is a second copy, and the next-best
-            // distinct trinket takes the second slot instead.
-            if (found == EQUIPMENT_SLOT_TRINKET1)
+            // A TRINKET IS WORN ONCE (wow-overseer#2358). Checked for the slot
+            // the piece will actually go into, in EITHER trinket slot. The core
+            // names slot 2 directly when slot 1 is occupied, and this guard used
+            // to be reached only for slot 1, so a second copy went back on right
+            // after the shed. The other trinket home holding this very entry
+            // makes the piece a second copy; the next-best distinct trinket
+            // takes the slot instead. Two different trinkets are not copies.
+            if (target == EQUIPMENT_SLOT_TRINKET1 || target == EQUIPMENT_SLOT_TRINKET2)
             {
-                uint8 const otherHome = static_cast<uint8>(
-                    target == EQUIPMENT_SLOT_TRINKET1 ? EQUIPMENT_SLOT_TRINKET2
-                                                      : EQUIPMENT_SLOT_TRINKET1);
-                if (OverseerDecisions::GearIsSecondCopyOfTrinket(
-                        true, item->GetEntry(), GearWornEntry(bot, otherHome)))
+                if (OverseerDecisions::GearIsSecondCopyInSlot(
+                        true, item->GetEntry(),
+                        GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET1),
+                        GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET2),
+                        target == EQUIPMENT_SLOT_TRINKET1))
                 {
                     if (SayGearOnce(who.name, item->GetEntry()))
                         LOG_INFO("module.overseer",

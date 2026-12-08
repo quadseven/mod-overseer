@@ -42,6 +42,16 @@ bool Has(std::string const& hay, char const* needle)
     return hay.find(needle) != std::string::npos;
 }
 
+// Whitespace and line breaks do not matter to the call, so the pin ignores them.
+std::string Squash(std::string const& text)
+{
+    std::string out;
+    for (char c : text)
+        if (c != ' ' && c != '\n' && c != '\t')
+            out += c;
+    return out;
+}
+
 } // namespace
 
 int main()
@@ -66,10 +76,11 @@ int main()
     Check("the guard runs for the resolved target in either trinket slot",
           Has(sweep, "if (target == EQUIPMENT_SLOT_TRINKET1 || target == EQUIPMENT_SLOT_TRINKET2)"));
     Check("it asks the shared rule about the target, with both worn trinkets",
-          Has(sweep, "OverseerDecisions::GearIsSecondCopyInSlot(true, item->GetEntry(), "
+          Has(Squash(sweep),
+              Squash("OverseerDecisions::GearIsSecondCopyInSlot(true, item->GetEntry(), "
                      "GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET1), "
                      "GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET2), "
-                     "target == EQUIPMENT_SLOT_TRINKET1)"));
+                     "target == EQUIPMENT_SLOT_TRINKET1)")));
 
     // Order: the resolved target is known only after the ring-or-trinket
     // choice, and the copy is refused before the candidate is compared.
