@@ -82883,18 +82883,9 @@ private:
     // is the only way to be casting the same thing the core is.
     static constexpr uint32 HEARTHSTONE_ITEM_ENTRY = 6948;
 
-    // How close to the home a character has to read back before it has
-    // arrived. Wide, and not because the spell is imprecise:
-    // Spell::EffectTeleportUnits lands the character on m_homebindX/Y/Z
-    // exactly. It is wide because nothing stands still afterwards. The
-    // judgement is taken a margin after the cast ends and the thing being
-    // judged is a bot with a drive of its own, so a character that landed at
-    // its inn and took a few steps must not read as having gone elsewhere.
-    static constexpr float HEARTH_ARRIVED_YARDS = 40.f;
-
-    // ...and how far a character may drift and still count as never having
-    // left is OverseerDecisions::HEARTH_MOVED_YARDS. Narrower than the arrival
-    // tolerance, because this answers "did it go anywhere at all".
+    // The hearth's read-back tolerances are OverseerDecisions::HEARTH_ARRIVED_YARDS
+    // and OverseerDecisions::HEARTH_MOVED_YARDS, argued beside the read-backs
+    // they feed.
 
     // What the world needs AFTER the cast time is up: the teleport is applied
     // at the end of the tick the cast completes on (Player::Update wraps itself
@@ -83239,7 +83230,8 @@ private:
         // NOWHERE TO GO. Refused before the packet because no reading taken
         // afterwards could tell an arrival from a failure, and because finding
         // that out would spend an hour of cooldown to travel zero yards.
-        if (HearthWouldMoveNobody(ev.from, ev.home, HEARTH_ARRIVED_YARDS))
+        if (HearthWouldMoveNobody(ev.from, ev.home,
+                                  OverseerDecisions::HEARTH_ARRIVED_YARDS))
             return refuse("home is where the character already stands");
 
         ev.castMs = spell->CalcCastTime(who);
@@ -83500,7 +83492,8 @@ private:
             check.ev.cooldownAtVerdict =
                 check.ev.spellId && bot->HasSpellCooldown(check.ev.spellId) ? 1 : 0;
             check.ev.verdict = HearthReadBack(
-                check.ev.from, check.ev.home, check.ev.now, HEARTH_ARRIVED_YARDS,
+                check.ev.from, check.ev.home, check.ev.now,
+                OverseerDecisions::HEARTH_ARRIVED_YARDS,
                 OverseerDecisions::HEARTH_MOVED_YARDS);
 
             // The hold this row may have placed comes off before the verdict
@@ -86353,13 +86346,10 @@ private:
     // claim sweep with nothing to say.
     static constexpr uint32 SUMMON_SETTLE_CEILING_MS = 20000;
 
-    // ARRIVAL IS WIDE AND MOVEMENT IS NARROW, for the reasons HEARTH_*_YARDS
-    // gives. Wider than the hearth's forty because the summon point is the
-    // SUMMONER'S position rather than a fixed bind point, and the summoner is
-    // itself a bot that may have taken a few steps between the click and the
-    // verdict - so the tolerance has to absorb two walkers, not one.
-    static constexpr float SUMMON_ARRIVED_YARDS = 60.f;
-    // The movement tolerance is OverseerDecisions::SUMMON_MOVED_YARDS.
+    // Arrival is wide and movement is narrow, for the reasons
+    // OverseerDecisions::SUMMON_ARRIVED_YARDS and
+    // OverseerDecisions::SUMMON_MOVED_YARDS argue beside the read-backs they
+    // feed.
 
     // How far this executor looks for a stone before saying there is none. The
     // GATE is not this number: the gate is GameObject::GetInteractionDistance,
@@ -87612,7 +87602,8 @@ private:
 
         // NOWHERE TO GO. Refused before the packet because no reading taken
         // afterwards could tell an arrival from having never moved.
-        if (SummonWouldMoveNobody(ev.from, ev.at, SUMMON_ARRIVED_YARDS))
+        if (SummonWouldMoveNobody(ev.from, ev.at,
+                                  OverseerDecisions::SUMMON_ARRIVED_YARDS))
             return refuse("the character to summon is already at the summon point");
 
         // ---- the second clicker ----------------------------------------------
@@ -87908,7 +87899,7 @@ private:
         check.ev.at = ReadStandingPlace(summoner);
         check.ev.from = ReadStandingPlace(summoned);
         if (OverseerDecisions::SummonWouldMoveNobody(check.ev.from, check.ev.at,
-                                                     SUMMON_ARRIVED_YARDS))
+                                                     OverseerDecisions::SUMMON_ARRIVED_YARDS))
             return giveUp("error", "the character to summon is already at the summon point");
 
         if (char const* wall = DriveTheStoneClick(summoner, summoned, helper, stone, check.ev))
@@ -88254,7 +88245,8 @@ private:
                 check.ev.inCombatAtVerdict = summoned->IsInCombat() ? 1 : 0;
             }
             check.ev.verdict = SummonReadBack(
-                check.ev.from, check.ev.at, check.ev.now, SUMMON_ARRIVED_YARDS,
+                check.ev.from, check.ev.at, check.ev.now,
+                OverseerDecisions::SUMMON_ARRIVED_YARDS,
                 OverseerDecisions::SUMMON_MOVED_YARDS);
 
             char const* status = "error";
