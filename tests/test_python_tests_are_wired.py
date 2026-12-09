@@ -26,11 +26,15 @@ ALLOWLIST = {
 
 # A tests/test_*.cpp wrapper runs one Python test from inside the compile
 # loop, which is how a Python test can be wired without a line in
-# run_decisions() (#1869). The wrapper has to branch on the std::system
-# result, or the loop would run a red replay and call it a pass, so only a
-# wrapper that compares the call to 0 counts as a caller.
+# run_decisions() (#1869). The wrapper has to branch on that call's result, or
+# the loop would run a red replay and call it a pass, so only a call compared
+# to 0 counts. The branch is bound to the call that names the script: a
+# wrapper may make other system calls, and one branched call does not bless a
+# blind one.
 WRAPPER_CALL = re.compile(r'std::system\(\s*"python3 -B tests/([^"]+)"\s*\)')
-WRAPPER_BRANCH = re.compile(r"std::system\([^)]*\)\s*(?:==|!=)\s*0")
+WRAPPER_BRANCHED = re.compile(
+    r'std::system\(\s*"python3 -B tests/([^"]+)"\s*\)\s*(?:==|!=)\s*0'
+)
 
 
 def decisions_function(script_text):
@@ -51,21 +55,28 @@ def unwired(test_names, run_text, allowlist, wrapped=()):
 
 
 def wrapper_report(entries, existing):
-    """Map each Python test to the wrappers in the compile loop that run it,
-    and list the wrappers naming a script this repository does not have.
+    """Map each Python test to the compile-loop wrappers that branch on its own
+    call's result, list the wrappers naming a script this repository does not
+    have, and list the calls made without a branch.
 
     entries are (file name, text) pairs; existing is the set of file names
-    present in tests/.
+    present in tests/. A call that is not compared to 0 is not a caller: the
+    loop would run a red script and call it a pass.
     """
     wrapped = {}
     missing = []
+    blind = []
     for name, text in entries:
-        for script in WRAPPER_CALL.findall(text):
+        called = WRAPPER_CALL.findall(text)
+        branched = WRAPPER_BRANCHED.findall(text)
+        for script in called:
             if script not in existing:
                 missing.append("%s -> %s" % (name, script))
-            elif WRAPPER_BRANCH.search(text):
+            elif script in branched:
                 wrapped.setdefault(script, []).append(name)
-    return wrapped, sorted(missing)
+            else:
+                blind.append("%s -> %s" % (name, script))
+    return wrapped, sorted(missing), sorted(blind)
 
 
 def wrapper_entries(directory):
@@ -76,7 +87,7 @@ def wrapper_entries(directory):
     paths = sorted(directory.glob("test_*.cpp"))
     with ThreadPoolExecutor(max_workers=8) as pool:
         texts = list(pool.map(Path.read_text, paths))
-    return [(path.name, text) for path, text in zip(paths, texts)]
+    return [(path.name, text) for path, text in zip(paths, texts, strict=True)]
 
 
 _REPO_WRAPPERS = None
@@ -91,7 +102,8 @@ def repo_wrapper_entries():
 
 
 def repo_wrapper_report():
-    """wrapper_report over the repository's own wrappers and Python files."""
+    """(wrapped, missing, blind) over the repository's own wrappers and Python
+    files."""
     existing = {path.name for path in TESTS.glob("*.py")}
     return wrapper_report(repo_wrapper_entries(), existing)
 
@@ -109,7 +121,7 @@ def run_text_from_repo():
 
 class PythonTestsAreWiredTest(unittest.TestCase):
     def test_every_python_test_is_run_or_allowlisted(self):
-        wrapped, _missing = repo_wrapper_report()
+        wrapped, _missing, _blind = repo_wrapper_report()
         missing = unwired(test_files(TESTS), run_text_from_repo(), ALLOWLIST, wrapped)
         self.assertEqual(
             [], missing,
@@ -147,12 +159,13 @@ class PythonTestsAreWiredTest(unittest.TestCase):
                 "    return EXIT_FAILURE;\n",
             )
         ]
-        wrapped, missing = wrapper_report(entries, {"replay_new_thing.py"})
+        wrapped, missing, blind = wrapper_report(entries, {"replay_new_thing.py"})
         self.assertEqual(["replay_new_thing.py"], sorted(wrapped))
         self.assertEqual([], missing)
+        self.assertEqual([], blind)
         self.assertEqual([], unwired(["replay_new_thing.py"], "", {}, wrapped))
 
-    def test_a_wrapper_that_cannot_report_failure_is_not_a_caller(self):
+    def test_a_call_that_is_not_branched_on_is_not_a_caller(self):
         # The script's failure has to be branched on: a wrapper that runs the
         # script and then returns 1 for its own reasons would pass a red
         # replay, so it is not a caller.
@@ -163,11 +176,38 @@ class PythonTestsAreWiredTest(unittest.TestCase):
                 "    return 1;\n",
             )
         ]
-        wrapped, missing = wrapper_report(entries, {"replay_new_thing.py"})
+        wrapped, missing, blind = wrapper_report(entries, {"replay_new_thing.py"})
         self.assertEqual({}, wrapped)
         self.assertEqual([], missing)
+        self.assertEqual(["test_wrapper.cpp -> replay_new_thing.py"], blind)
         self.assertEqual(
             ["replay_new_thing.py"], unwired(["replay_new_thing.py"], "", {}, wrapped)
+        )
+
+    def test_one_branched_call_does_not_bless_a_blind_one(self):
+        # A wrapper may make several system calls; the branch has to be bound
+        # to the call that names the script, or the blind call would inherit
+        # the credit of the branched one.
+        entries = [
+            (
+                "test_wrapper.cpp",
+                'if (std::system("python3 -B tests/replay_branched.py") == 0)\n'
+                "    return EXIT_SUCCESS;\n"
+                '    std::system("python3 -B tests/replay_blind.py");\n'
+                "    return EXIT_FAILURE;\n",
+            )
+        ]
+        wrapped, missing, blind = wrapper_report(
+            entries, {"replay_branched.py", "replay_blind.py"}
+        )
+        self.assertEqual(["replay_branched.py"], sorted(wrapped))
+        self.assertEqual([], missing)
+        self.assertEqual(["test_wrapper.cpp -> replay_blind.py"], blind)
+        self.assertEqual(
+            ["replay_blind.py"],
+            unwired(
+                ["replay_branched.py", "replay_blind.py"], "", {}, wrapped
+            ),
         )
 
     def test_a_wrapper_naming_a_missing_script_is_reported(self):
@@ -178,12 +218,13 @@ class PythonTestsAreWiredTest(unittest.TestCase):
                 " ? EXIT_SUCCESS : EXIT_FAILURE;\n",
             )
         ]
-        wrapped, missing = wrapper_report(entries, set())
+        wrapped, missing, blind = wrapper_report(entries, set())
         self.assertEqual(["test_typo.cpp -> replay_typo.py"], missing)
         self.assertEqual({}, wrapped)
+        self.assertEqual([], blind)
 
     def test_every_wrapper_in_this_repository_names_a_script_it_has(self):
-        wrapped, missing = repo_wrapper_report()
+        wrapped, missing, _blind = repo_wrapper_report()
         self.assertEqual(
             [], missing,
             "these wrappers run a script tests/ does not have: %s" % ", ".join(missing),
@@ -191,15 +232,11 @@ class PythonTestsAreWiredTest(unittest.TestCase):
         self.assertTrue(wrapped, "no tests/test_*.cpp wrapper runs a Python test")
 
     def test_no_wrapper_in_this_repository_runs_a_test_blindly(self):
-        blind = [
-            name
-            for name, text in repo_wrapper_entries()
-            if WRAPPER_CALL.search(text) and not WRAPPER_BRANCH.search(text)
-        ]
+        _wrapped, _missing, blind = repo_wrapper_report()
         self.assertEqual(
             [],
             blind,
-            "these wrappers run a Python test without branching on its result: %s"
+            "these calls run a Python test without branching on their result: %s"
             % ", ".join(blind),
         )
 

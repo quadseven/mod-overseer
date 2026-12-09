@@ -76,8 +76,8 @@ run_decisions() {
   python3 -B tests/test_zone_band.py
   # Six of the tests #1702 wired already had a tests/test_*.cpp wrapper, which
   # runs them in the compile loop below, so a line here too paid for each of
-  # them twice. tests/test_python_tests_are_wired.py counts a wrapper that
-  # branches on the std::system result as the caller.
+  # them twice. tests/test_python_tests_are_wired.py counts the call that
+  # names the script and branches on its own result as the caller.
   python3 -B tests/replay_share_retention.py
   python3 -B tests/test_route_cost_build_input.py
   python3 -B tests/test_route_cost_replay.py
