@@ -28,9 +28,10 @@ ALLOWLIST = {
 # loop, which is how a Python test can be wired without a line in
 # run_decisions() (#1869). The wrapper has to branch on that call's result, or
 # the loop would run a red replay and call it a pass, so only a call compared
-# to 0 counts. The branch is bound to the call that names the script: a
-# wrapper may make other system calls, and one branched call does not bless a
-# blind one.
+# to 0 counts. The comparison is read off each call's own match span, not off
+# the wrapper as a whole: a wrapper may make other system calls, and neither
+# a branched call elsewhere in the file nor a branched call to the same
+# script blesses a blind one.
 WRAPPER_CALL = re.compile(r'std::system\(\s*"python3 -B tests/([^"]+)"\s*\)')
 WRAPPER_BRANCHED = re.compile(
     r'std::system\(\s*"python3 -B tests/([^"]+)"\s*\)\s*(?:==|!=)\s*0'
@@ -67,12 +68,11 @@ def wrapper_report(entries, existing):
     missing = []
     blind = []
     for name, text in entries:
-        called = WRAPPER_CALL.findall(text)
-        branched = WRAPPER_BRANCHED.findall(text)
-        for script in called:
+        for match in WRAPPER_CALL.finditer(text):
+            script = match.group(1)
             if script not in existing:
                 missing.append("%s -> %s" % (name, script))
-            elif script in branched:
+            elif WRAPPER_BRANCHED.match(text, match.start()):
                 wrapped.setdefault(script, []).append(name)
             else:
                 blind.append("%s -> %s" % (name, script))
@@ -209,6 +209,26 @@ class PythonTestsAreWiredTest(unittest.TestCase):
                 ["replay_branched.py", "replay_blind.py"], "", {}, wrapped
             ),
         )
+
+    def test_a_blind_repeat_of_a_branched_script_is_still_blind(self):
+        # The branch is bound to the call's own span, not to the script's
+        # name: both calls here name the same script, so a check on the
+        # wrapper or on the name would credit the blind repeat with the
+        # branched call's comparison.
+        entries = [
+            (
+                "test_wrapper.cpp",
+                'if (std::system("python3 -B tests/replay_twice.py") == 0)\n'
+                "    return EXIT_SUCCESS;\n"
+                '    std::system("python3 -B tests/replay_twice.py");\n'
+                "    return EXIT_FAILURE;\n",
+            )
+        ]
+        wrapped, missing, blind = wrapper_report(entries, {"replay_twice.py"})
+        self.assertEqual(["replay_twice.py"], sorted(wrapped))
+        self.assertEqual([], missing)
+        self.assertEqual(["test_wrapper.cpp -> replay_twice.py"], blind)
+        self.assertEqual([], unwired(["replay_twice.py"], "", {}, wrapped))
 
     def test_a_wrapper_naming_a_missing_script_is_reported(self):
         entries = [
