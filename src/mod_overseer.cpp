@@ -14317,7 +14317,7 @@ private:
     //
     // WHERE EACH HALF ACTUALLY LIVES. The DDL is in this module's
     // data/sql/characters/base/, which reaches a container only through the
-    // DB-IMPORT image: path/to/wow/30-db-import.yaml:117 says
+    // DB-IMPORT image: production/oke/manifests/wow/30-db-import.yaml:117 says
     // it outright - "only db-import gets `COPY data data`, so the worldserver
     // has no SQL" - and that is why the worldserver is started with
     // AC_PLAYERBOTS_UPDATES_ENABLE_DATABASES=0 (50-worldserver.yaml:407). The
@@ -23986,7 +23986,16 @@ private:
                 continue;
             }
 
+            std::vector<std::string> order;
+            if (!drop.recipient.empty())
+                order.push_back(drop.recipient);
+            for (std::string const& name : drop.ranked)
+                if (name != drop.recipient)
+                    order.push_back(name);
             Player* master = ObjectAccessor::FindPlayer(group->GetMasterLooterGuid());
+            if (master && std::find(order.begin(), order.end(), master->GetName()) == order.end())
+                order.push_back(master->GetName());
+
             if (!master || !master->IsAtLootRewardDistance(creature))
             {
                 if (!drop.masterAwaySaid)
@@ -24000,20 +24009,23 @@ private:
                 continue;
             }
 
-            OverseerLootCouncil::HandOver const hand = OverseerLootCouncil::HandOverDrop(
-                drop.recipient, drop.ranked, master ? master->GetName() : std::string(),
-                [&](std::string const& name, std::string& why)
+            std::string given;
+            uint32 itemGuid = 0;
+            std::string refusals;
+            for (std::string const& name : order)
+            {
+                Player* target = ObjectAccessor::FindPlayerByName(name);
+                std::string why;
+                if (MasterLootGive(group, creature, drop.slot, target, why))
                 {
-                    Player* target = ObjectAccessor::FindPlayerByName(name);
-                    if (MasterLootGive(group, creature, drop.slot, target, why))
-                        return OverseerLootCouncil::GiveResult::Given;
-                    return why == "the drop is gone" ? OverseerLootCouncil::GiveResult::DropGone
-                                                     : OverseerLootCouncil::GiveResult::Refused;
-                });
-            std::string const& given = hand.given;
-            uint32 const itemGuid =
-                static_cast<uint32>(std::strtoul(hand.itemGuid.c_str(), nullptr, 10));
-            std::string const& refusals = hand.refusals;
+                    given = name;
+                    itemGuid = static_cast<uint32>(std::strtoul(why.c_str(), nullptr, 10));
+                    break;
+                }
+                if (why == "the drop is gone")
+                    break;
+                refusals += (refusals.empty() ? "" : "; ") + name + ": " + why;
+            }
 
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(drop.itemId);
             std::string const itemName = proto ? proto->Name1 : std::to_string(drop.itemId);
@@ -56999,11 +57011,7 @@ private:
         if (char const* wall = D::CrossGate(facts); *wall)
         {
             if (std::string(wall) == D::CrossRefusal::NoRoute && !routeDetails.empty())
-            {
-                if (!request.ride)
-                    routeDetails = D::CrossNoRouteReason(routeDetails, request.map, who->GetLevel());
                 return refuseWith(wall, routeDetails);
-            }
             return refuse(wall);
         }
 
@@ -57344,17 +57352,12 @@ private:
             case OverseerDecisions::CrossingAction::Refuse:
                 if (memo.jobRow)
                 {
-                    std::string const reason =
-                        !memo.rideSameMap && !route.world.transportFound &&
-                                step.leg == OverseerDecisions::CrossingLeg::WalkToBerth
-                            ? OverseerDecisions::CrossNoRouteReason(why, destination, p->GetLevel())
-                            : why;
                     LOG_WARN("module.overseer",
                              "overseer: '{}' cannot sail from map {} to map {} - refused at "
                              "'{}': {}",
                              name, origin, destination,
-                             OverseerDecisions::CrossingLegName(step.leg), reason);
-                    FinishCrossJob(name, OverseerDecisions::CrossEnd::Refused, reason,
+                             OverseerDecisions::CrossingLegName(step.leg), why);
+                    FinishCrossJob(name, OverseerDecisions::CrossEnd::Refused, why,
                                    route.world.berthGuarded);
                     break;
                 }
@@ -83027,8 +83030,8 @@ private:
     // subject. A member's TYPE has to be complete where the member is declared -
     // only function bodies are compiled as if the class were finished - and
     // HearthCheck is defined in this section. Putting the vector up there
-    // compiles nowhere, and no pull request in this repository compiles this
-    // file (#288), so it would have been found on main.
+    // compiles nowhere, so getting it wrong is caught by the adapter check
+    // on pull requests rather than on main.
     std::vector<HearthCheck> _pendingHearths;
 
     static void HearthPlace(std::ostringstream& o, OverseerDecisions::HomeBind const& p)
@@ -86596,8 +86599,8 @@ private:
     // complete where the member is declared - only function bodies are compiled
     // as if the class were finished - and SummonCheck is defined in this
     // section. The hearth section says the same thing about its own vector, and
-    // it says it because no pull request in this repository compiles this file
-    // (#288), so getting it wrong is found on main and not in review.
+    // it says it because the adapter check compiles this file on pull
+    // requests, so getting it wrong is caught in review rather than on main.
     std::vector<SummonCheck> _pendingSummons;
 
     static void SummonPlace(std::ostringstream& o, OverseerDecisions::HomeBind const& p)
