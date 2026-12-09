@@ -5,9 +5,11 @@ function lists its Python tests one by one. A test file added without a line
 there passes once and then never runs again. This guard fails for each
 tests/test_*.py or tests/replay_*.py whose file name is named nowhere in the
 decisions function or in a workflow file, unless it is in ALLOWLIST with a
-reason, so a gap stays visible and counted.
+reason or a tests/test_*.cpp wrapper in the compile loop runs it, so a gap
+stays visible and counted.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
 import unittest
@@ -22,6 +24,14 @@ TEST_NAME = re.compile(r"^(test|replay)_.*\.py$")
 ALLOWLIST = {
 }
 
+# A tests/test_*.cpp wrapper runs one Python test from inside the compile
+# loop, which is how a Python test can be wired without a line in
+# run_decisions() (#1869). The wrapper has to branch on the std::system
+# result, or the loop would run a red replay and call it a pass, so only a
+# wrapper that compares the call to 0 counts as a caller.
+WRAPPER_CALL = re.compile(r'std::system\(\s*"python3 -B tests/([^"]+)"\s*\)')
+WRAPPER_BRANCH = re.compile(r"std::system\([^)]*\)\s*(?:==|!=)\s*0")
+
 
 def decisions_function(script_text):
     """The body of run_decisions() in check-locally.sh."""
@@ -31,13 +41,59 @@ def decisions_function(script_text):
     return match.group(1)
 
 
-def unwired(test_names, run_text, allowlist):
+def unwired(test_names, run_text, allowlist, wrapped=()):
     """Test file names that appear nowhere in run_text and are not allowlisted."""
     return sorted(
         name
         for name in test_names
-        if name not in allowlist and name not in run_text
+        if name not in allowlist and name not in run_text and name not in wrapped
     )
+
+
+def wrapper_report(entries, existing):
+    """Map each Python test to the wrappers in the compile loop that run it,
+    and list the wrappers naming a script this repository does not have.
+
+    entries are (file name, text) pairs; existing is the set of file names
+    present in tests/.
+    """
+    wrapped = {}
+    missing = []
+    for name, text in entries:
+        for script in WRAPPER_CALL.findall(text):
+            if script not in existing:
+                missing.append("%s -> %s" % (name, script))
+            elif WRAPPER_BRANCH.search(text):
+                wrapped.setdefault(script, []).append(name)
+    return wrapped, sorted(missing)
+
+
+def wrapper_entries(directory):
+    """(file name, text) for every file the compile loop builds, read in
+    parallel: the fleet's clone sits on a network mount where six hundred
+    serial reads measured half a minute, while the loop itself reads them one
+    at a time only to compile them."""
+    paths = sorted(directory.glob("test_*.cpp"))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        texts = list(pool.map(Path.read_text, paths))
+    return [(path.name, text) for path, text in zip(paths, texts)]
+
+
+_REPO_WRAPPERS = None
+
+
+def repo_wrapper_entries():
+    """The compile loop's wrapper entries, read once per run."""
+    global _REPO_WRAPPERS
+    if _REPO_WRAPPERS is None:
+        _REPO_WRAPPERS = wrapper_entries(TESTS)
+    return _REPO_WRAPPERS
+
+
+def repo_wrapper_report():
+    """wrapper_report over the repository's own wrappers and Python files."""
+    existing = {path.name for path in TESTS.glob("*.py")}
+    return wrapper_report(repo_wrapper_entries(), existing)
 
 
 def test_files(directory):
@@ -53,11 +109,13 @@ def run_text_from_repo():
 
 class PythonTestsAreWiredTest(unittest.TestCase):
     def test_every_python_test_is_run_or_allowlisted(self):
-        missing = unwired(test_files(TESTS), run_text_from_repo(), ALLOWLIST)
+        wrapped, _missing = repo_wrapper_report()
+        missing = unwired(test_files(TESTS), run_text_from_repo(), ALLOWLIST, wrapped)
         self.assertEqual(
             [], missing,
-            "not run by scripts/check-locally.sh decisions or a workflow; "
-            "wire each or add it to ALLOWLIST with a reason: %s" % ", ".join(missing),
+            "not run by scripts/check-locally.sh decisions, a workflow, or a "
+            "tests/test_*.cpp wrapper; wire each or add it to ALLOWLIST with a "
+            "reason: %s" % ", ".join(missing),
         )
 
     def test_a_new_unwired_replay_is_caught(self):
@@ -79,6 +137,71 @@ class PythonTestsAreWiredTest(unittest.TestCase):
         for name, reason in ALLOWLIST.items():
             self.assertTrue(reason.strip(), name)
             self.assertIn(name, existing)
+
+    def test_a_wrapper_counts_as_the_caller(self):
+        entries = [
+            (
+                "test_wrapper.cpp",
+                'if (std::system("python3 -B tests/replay_new_thing.py") == 0)\n'
+                "    return EXIT_SUCCESS;\n"
+                "    return EXIT_FAILURE;\n",
+            )
+        ]
+        wrapped, missing = wrapper_report(entries, {"replay_new_thing.py"})
+        self.assertEqual(["replay_new_thing.py"], sorted(wrapped))
+        self.assertEqual([], missing)
+        self.assertEqual([], unwired(["replay_new_thing.py"], "", {}, wrapped))
+
+    def test_a_wrapper_that_cannot_report_failure_is_not_a_caller(self):
+        # The script's failure has to be branched on: a wrapper that runs the
+        # script and then returns 1 for its own reasons would pass a red
+        # replay, so it is not a caller.
+        entries = [
+            (
+                "test_wrapper.cpp",
+                'std::system("python3 -B tests/replay_new_thing.py");\n'
+                "    return 1;\n",
+            )
+        ]
+        wrapped, missing = wrapper_report(entries, {"replay_new_thing.py"})
+        self.assertEqual({}, wrapped)
+        self.assertEqual([], missing)
+        self.assertEqual(
+            ["replay_new_thing.py"], unwired(["replay_new_thing.py"], "", {}, wrapped)
+        )
+
+    def test_a_wrapper_naming_a_missing_script_is_reported(self):
+        entries = [
+            (
+                "test_typo.cpp",
+                'std::system("python3 -B tests/replay_typo.py") == 0'
+                " ? EXIT_SUCCESS : EXIT_FAILURE;\n",
+            )
+        ]
+        wrapped, missing = wrapper_report(entries, set())
+        self.assertEqual(["test_typo.cpp -> replay_typo.py"], missing)
+        self.assertEqual({}, wrapped)
+
+    def test_every_wrapper_in_this_repository_names_a_script_it_has(self):
+        wrapped, missing = repo_wrapper_report()
+        self.assertEqual(
+            [], missing,
+            "these wrappers run a script tests/ does not have: %s" % ", ".join(missing),
+        )
+        self.assertTrue(wrapped, "no tests/test_*.cpp wrapper runs a Python test")
+
+    def test_no_wrapper_in_this_repository_runs_a_test_blindly(self):
+        blind = [
+            name
+            for name, text in repo_wrapper_entries()
+            if WRAPPER_CALL.search(text) and not WRAPPER_BRANCH.search(text)
+        ]
+        self.assertEqual(
+            [],
+            blind,
+            "these wrappers run a Python test without branching on its result: %s"
+            % ", ".join(blind),
+        )
 
 
 if __name__ == "__main__":
