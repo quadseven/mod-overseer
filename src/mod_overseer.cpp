@@ -2955,7 +2955,8 @@ constexpr float DUNGEON_GATHER_PROGRESS_YARDS = 10.0f * DUNGEON_STAGING_STALL_YA
 // the map test answers all five. The distance test is here for the shape every
 // later roster starts in: a member bound at SOME inn on the right map, which is
 // on the right continent and still not somewhere the door can be walked to from.
-constexpr float CAMPAIGN_HOME_TOWN_YARDS = 250.0f;
+// The number itself is OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS, defined
+// beside the rule so the tests that pin it read the same one.
 
 // HOW LONG A MEMBER MAY BE WALKING TO THAT INN BEFORE THE ERRAND IS GIVEN UP.
 //
@@ -41507,11 +41508,11 @@ private:
             return named;
 
         if (!knowsFaction)
-            return OverseerDecisions::FamilyInnOnDoorMap(binds, portal.outsideMapId,
-                                                         CAMPAIGN_HOME_TOWN_YARDS);
-        return OverseerDecisions::UnnamedDoorHomeAnchor(binds, portal.insideMapId,
-                                                        portal.outsideMapId, horde,
-                                                        CAMPAIGN_HOME_TOWN_YARDS);
+            return OverseerDecisions::FamilyInnOnDoorMap(
+                binds, portal.outsideMapId, OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS);
+        return OverseerDecisions::UnnamedDoorHomeAnchor(
+            binds, portal.insideMapId, portal.outsideMapId, horde,
+            OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS);
     }
 
     std::vector<std::string> MembersOwedAHome(std::vector<std::string> const& members,
@@ -41532,8 +41533,8 @@ private:
 
             OverseerDecisions::HomeBind const home = ReadHomeBind(bot);
             OverseerDecisions::CampaignHome const verdict =
-                OverseerDecisions::ReadCampaignHome(home, anchor,
-                                                    CAMPAIGN_HOME_TOWN_YARDS);
+                OverseerDecisions::ReadCampaignHome(
+                    home, anchor, OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS);
             if (!OverseerDecisions::CampaignHomeNeedsRebinding(verdict))
                 continue;
 
@@ -64107,30 +64108,39 @@ private:
                 auto const episode = _exitHearths.find(family);
                 if (episode != _exitHearths.end())
                 {
-                    bool allOutside = !members.empty();
+                    // BUILD THE READING: who the adapter observed outside the
+                    // instance map, then let the pure module decide whether the
+                    // episode is over and what outcome and reason to record.
+                    OverseerDecisions::ExitFinalizationReading reading;
                     for (std::string const& name : members)
                     {
+                        OverseerDecisions::ExitFinalizedMember m;
+                        m.name = name;
                         Player* member = ObjectAccessor::FindPlayerByName(name);
-                        allOutside = allOutside && member && member->IsInWorld() &&
-                                     member->GetMapId() != episode->second.mapId;
+                        m.outside = member && member->IsInWorld() &&
+                                    member->GetMapId() != episode->second.mapId;
+                        reading.members.push_back(std::move(m));
                     }
+                    reading.provedComplete = episode->second.run.provedComplete;
+                    reading.stalled = !episode->second.run.stalledReason.empty();
+                    reading.evacuated = episode->second.run.evacuated;
+                    reading.leaderClientLost = episode->second.run.leaderClientLostOutcome;
+                    reading.stalledReason = episode->second.run.stalledReason;
+
+                    // THE PURE DECISION. Nothing here touches the world or the
+                    // database.
+                    OverseerDecisions::ExitFinalizationEffect effect =
+                        OverseerDecisions::ExitFinalized(reading);
+
                     DungeonPortal const* completedPortal =
                         FindDungeonPortal(episode->second.run.portalKeyword);
-                    if (allOutside && completedPortal)
+                    if (effect.complete && completedPortal)
                     {
                         coord = episode->second.run;
                         uint32 const finishedRunId = episode->second.runId;
                         _exitHearths.erase(episode);
                         EndRunAndDecide(coord, leaderName, *completedPortal, finishedRunId,
-                                        coord.leaderClientLostOutcome
-                                            ? "client_lost"
-                                            : OverseerDecisions::DungeonRunExitOutcome(
-                                                  coord.provedComplete,
-                                                  !coord.stalledReason.empty(), coord.evacuated),
-                                        coord.stalledReason.empty()
-                                            ? std::string("the failed exit recovered by hearth; "
-                                                          "every member is outside")
-                                            : coord.stalledReason,
+                                        effect.outcome.c_str(), effect.reason,
                                         IsDungeonJob(leaderJob), &members);
                         return;
                     }
@@ -70912,6 +70922,9 @@ private:
             // The next row for a death knight settled on a deck lets it go
             // first, whatever the row then does (2026-10-09).
             LiftDeckSettleForRow(targetName, player, kind);
+            // The Is*Row vocabulary tested below is declared in ONE place, in
+            // the order this chain tests it: "the command-kind dispatch
+            // vocabulary" in overseer_decisions.h (#1872).
             if (kind == "naturalize")
                 // BEFORE the online test, and the only kind that is: its
                 // target may be offline, and when it is online it is logged
@@ -74234,6 +74247,13 @@ private:
             std::string bankerName;
             bool haveInventoryResult = false;
             InventoryResult inventoryResult = EQUIP_ERR_OK;
+            // The bag a place-bag swapped out of the bank (#1857); set only
+            // once both sides of the swap have been read back.
+            bool haveDisplaced = false;
+            uint32 displacedGuid = 0;
+            uint32 displacedEntry = 0;
+            std::string displacedName;
+            uint32 displacedSlots = 0;
         } ev;
 
         auto describe = [&](char const* outcome, char const* reason)
@@ -74263,6 +74283,11 @@ private:
             if (ev.haveInventoryResult)
                 o << ",\"inventory_result\":" << int32(ev.inventoryResult)
                   << ",\"inventory_result_name\":" << J(InventoryResultName(ev.inventoryResult));
+            if (ev.haveDisplaced)
+                o << ",\"displaced\":{\"guid\":" << ev.displacedGuid
+                  << ",\"entry\":" << ev.displacedEntry
+                  << ",\"name\":" << J(ev.displacedName)
+                  << ",\"slots\":" << ev.displacedSlots << "}";
             o << ",\"request\":" << J(command) << "}";
             out = o.str();
         };
@@ -74410,6 +74435,17 @@ private:
         // asked of CanBankItem with that exact slot, the same question
         // SwapItem asks, so the refusal has a name. Then read back: the bag is
         // at that position, or this row says it is not.
+        //
+        // WHEN EVERY BOUGHT POSITION HOLDS A BAG (#1857), a bigger bag replaces
+        // the smallest empty general bag smaller than it, chosen by
+        // SmallerBankBagToSwap. SwapItem asks two questions before it moves
+        // anything (PlayerStorage.cpp, the "impossible merge/fill, do real
+        // swap" block): CanBankItem with swap set for the incoming bag at the
+        // bank position, and CanStoreItem with swap set for the displaced bag
+        // at the incoming bag's carried position. Both are asked here first so
+        // a refusal has a name, and both sides are read back afterwards. The
+        // displaced bag is empty, so the item-exchange branch of SwapItem
+        // never runs.
         if (request.verb == OverseerDecisions::BankVerb::PlaceBag)
         {
             Item* item = FindCarriedItem(who, true, request.itemGuid);
@@ -74433,25 +74469,57 @@ private:
             if (!item->ToBag()->IsEmpty())
                 return refuse("bag not empty", "a bag with items in it cannot be moved");
 
+            uint32 const bought = uint32(std::max(0, ev.bankSlots));
             std::array<bool, OverseerDecisions::BANK_BAG_POSITIONS> occupied{};
+            std::array<OverseerDecisions::BankBagHeld, OverseerDecisions::BANK_BAG_POSITIONS> held{};
             for (uint32 i = 0; i < OverseerDecisions::BANK_BAG_POSITIONS; ++i)
-                occupied[i] = who->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(BANK_SLOT_BAG_START + i)) != nullptr;
-            int const open = OverseerDecisions::FirstOpenBankBagPosition(uint32(std::max(0, ev.bankSlots)), occupied);
-            if (open < 0)
+            {
+                Item* there = who->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(BANK_SLOT_BAG_START + i));
+                occupied[i] = there != nullptr;
+                if (!there)
+                    continue;
+                Bag* thereBag = there->ToBag();
+                ItemTemplate const* thereProto = there->GetTemplate();
+                held[i].present = true;
+                held[i].empty = thereBag && thereBag->IsEmpty();
+                held[i].general = thereProto && thereProto->Class == ITEM_CLASS_CONTAINER &&
+                                  thereProto->SubClass == ITEM_SUBCLASS_CONTAINER;
+                held[i].slots = thereProto ? thereProto->ContainerSlots : 0;
+            }
+            int position = OverseerDecisions::FirstOpenBankBagPosition(bought, occupied);
+            bool const swapping = position < 0;
+            if (swapping)
+                position = OverseerDecisions::SmallerBankBagToSwap(bought, held, proto->ContainerSlots);
+            if (position < 0)
                 return refuse(ev.bankSlots > 0 ? "no open bank bag slot" : "no bank bag slot bought",
-                              ev.bankSlots > 0 ? "every bought bank bag slot holds a bag"
+                              ev.bankSlots > 0 ? "every bought bank bag slot holds a bag that cannot be swapped"
                                                : "no bank bag slot is bought");
-            uint8 const slot = uint8(BANK_SLOT_BAG_START + open);
+            uint8 const slot = uint8(BANK_SLOT_BAG_START + position);
+            uint16 const src = item->GetPos();
+            uint16 const dst = uint16((INVENTORY_SLOT_BAG_0 << 8) | slot);
+
+            Item* displaced = swapping ? who->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) : nullptr;
+            if (swapping && !displaced)
+                return refuse("no bag to swap", "the chosen bank bag slot holds no bag");
+            ObjectGuid const displacedGuid = displaced ? displaced->GetGUID() : ObjectGuid::Empty;
 
             ItemPosCountVec dest;
-            InventoryResult const msg = who->CanBankItem(INVENTORY_SLOT_BAG_0, slot, dest, item, false);
+            InventoryResult msg = who->CanBankItem(INVENTORY_SLOT_BAG_0, slot, dest, item, swapping);
             ev.haveInventoryResult = true;
             ev.inventoryResult = msg;
             if (msg != EQUIP_ERR_OK)
                 return refuse("bank cannot take the bag", "the bank bag slot cannot take the bag");
+            if (swapping)
+            {
+                ItemPosCountVec back;
+                msg = who->CanStoreItem(uint8(src >> 8), uint8(src & 255), back, displaced, true);
+                ev.inventoryResult = msg;
+                if (msg != EQUIP_ERR_OK)
+                    return refuse("bags cannot take the displaced bag",
+                                  "the carried slot cannot take the displaced bag");
+            }
 
-            uint16 const dst = uint16((INVENTORY_SLOT_BAG_0 << 8) | slot);
-            who->SwapItem(item->GetPos(), dst);
+            who->SwapItem(src, dst);
 
             Item* moved = who->GetItemByGuid(itemGuid);
             ev.moneyAfter = who->GetMoney();
@@ -74461,10 +74529,30 @@ private:
                 return "the core did not put the bag in the bank bag slot";
             }
             ev.to = PlaceOf(moved);
-            LOG_INFO("module.overseer",
-                     "overseer: '{}' placed {} (item {}, {} slots) in bank bag slot {} at {} ({})",
-                     who->GetName(), ev.itemName, ev.itemGuid, proto->ContainerSlots, open + 1,
-                     ev.bankerName, ev.bankerEntry);
+            if (swapping)
+            {
+                Item* back = who->GetItemByGuid(displacedGuid);
+                if (!back || back->GetPos() != src)
+                {
+                    describe("refused", "the displaced bag did not land in the carried slot");
+                    return "the core did not put the displaced bag in the carried slot";
+                }
+                ItemTemplate const* backProto = back->GetTemplate();
+                ev.haveDisplaced = true;
+                ev.displacedGuid = displacedGuid.GetCounter();
+                ev.displacedEntry = back->GetEntry();
+                ev.displacedName = backProto ? backProto->Name1 : "";
+                ev.displacedSlots = backProto ? backProto->ContainerSlots : 0;
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' swapped {} (item {}, {} slots) into bank bag slot {} for {} (item {}, {} slots) at {} ({})",
+                         who->GetName(), ev.itemName, ev.itemGuid, proto->ContainerSlots, position + 1,
+                         ev.displacedName, ev.displacedGuid, ev.displacedSlots, ev.bankerName, ev.bankerEntry);
+            }
+            else
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' placed {} (item {}, {} slots) in bank bag slot {} at {} ({})",
+                         who->GetName(), ev.itemName, ev.itemGuid, proto->ContainerSlots, position + 1,
+                         ev.bankerName, ev.bankerEntry);
             describe("placed", "");
             status = "delivered";
             return "";
@@ -76360,11 +76448,9 @@ private:
         }
     };
 
-    // How far two homes may be apart and still be the same inn. Bigger than
-    // INTERACTION_DISTANCE, because a character that steps around the common
-    // room between two binds has not moved house; far smaller than the gap
-    // between any two inns in the game, so a real move can never read as one.
-    static constexpr float BIND_SAME_SPOT_YARDS = 10.f;
+    // How far two homes may be apart and still be the same inn is
+    // OverseerDecisions::BIND_SAME_SPOT_YARDS, beside the read-back it judges:
+    // bigger than INTERACTION_DISTANCE, far smaller than the gap between inns.
 
     static OverseerDecisions::HomeBind ReadHomeBind(Player* who)
     {
@@ -76513,7 +76599,8 @@ private:
 
         // ---- believe nothing; read the home back ------------------------------
         ev.after = ReadHomeBind(who);
-        ev.outcome = BindReadBack(ev.before, ev.after, ev.standing, BIND_SAME_SPOT_YARDS);
+        ev.outcome = BindReadBack(ev.before, ev.after, ev.standing,
+                                  OverseerDecisions::BIND_SAME_SPOT_YARDS);
         return nullptr;
     }
 
@@ -82939,9 +83026,8 @@ private:
     static constexpr float HEARTH_ARRIVED_YARDS = 40.f;
 
     // ...and how far a character may drift and still count as never having
-    // left. Narrower, because this answers a different question: not "is it
-    // there" but "did it go anywhere at all".
-    static constexpr float HEARTH_MOVED_YARDS = 10.f;
+    // left is OverseerDecisions::HEARTH_MOVED_YARDS. Narrower than the arrival
+    // tolerance, because this answers "did it go anywhere at all".
 
     // What the world needs AFTER the cast time is up: the teleport is applied
     // at the end of the tick the cast completes on (Player::Update wraps itself
@@ -83026,8 +83112,9 @@ private:
     // DECLARED HERE AND NOT BESIDE _pendingChecks, which is where it belongs by
     // subject. A member's TYPE has to be complete where the member is declared -
     // only function bodies are compiled as if the class were finished - and
-    // HearthCheck is defined in this section. Putting the vector up there keeps
-    // the declaration next to the type it holds.
+    // HearthCheck is defined in this section. Putting the vector up there
+    // compiles nowhere, so getting it wrong is caught by the adapter check
+    // on pull requests rather than on main.
     std::vector<HearthCheck> _pendingHearths;
 
     static void HearthPlace(std::ostringstream& o, OverseerDecisions::HomeBind const& p)
@@ -83545,8 +83632,9 @@ private:
             check.ev.now = ReadStandingPlace(bot);
             check.ev.cooldownAtVerdict =
                 check.ev.spellId && bot->HasSpellCooldown(check.ev.spellId) ? 1 : 0;
-            check.ev.verdict = HearthReadBack(check.ev.from, check.ev.home, check.ev.now,
-                                              HEARTH_ARRIVED_YARDS, HEARTH_MOVED_YARDS);
+            check.ev.verdict = HearthReadBack(
+                check.ev.from, check.ev.home, check.ev.now, HEARTH_ARRIVED_YARDS,
+                OverseerDecisions::HEARTH_MOVED_YARDS);
 
             // The hold this row may have placed comes off before the verdict
             // is written, so a character that hearthed does not stand at its
@@ -83713,8 +83801,8 @@ private:
     static constexpr uint32 CAST_WINDOW_CEILING_MS = 40000;
 
     // Drift, not a teleport. A bot with a drive of its own takes a step or two
-    // between the cast and the verdict; the same number HEARTH_MOVED_YARDS is.
-    static constexpr float CAST_MOVED_YARDS = 10.f;
+    // between the cast and the verdict; the tolerance is
+    // OverseerDecisions::CAST_MOVED_YARDS, the same number HEARTH_MOVED_YARDS is.
 
     // How far to look for the object a spell made. Spell::EffectTransmitted
     // places it within the spell's own range of the caster, which for a portal
@@ -84388,8 +84476,8 @@ private:
             if (bot)
             {
                 check.ev.now = ReadStandingPlace(bot);
-                read.placeChanged =
-                    CastPlaceChanged(check.ev.from, check.ev.now, CAST_MOVED_YARDS);
+                read.placeChanged = CastPlaceChanged(
+                    check.ev.from, check.ev.now, OverseerDecisions::CAST_MOVED_YARDS);
 
                 if (check.ev.objectExpected)
                 {
@@ -85105,7 +85193,7 @@ private:
         bool const moved =
             mage && run.way == OverseerDecisions::MageTravelWay::Teleport &&
             OverseerDecisions::CastPlaceChanged(run.from, ReadStandingPlace(mage),
-                                                CAST_MOVED_YARDS);
+                                                OverseerDecisions::CAST_MOVED_YARDS);
         LOG_INFO("module.overseer",
                  "overseer: MAGE TRAVEL RESULT - '{}' cast {} for '{}' and {}", run.mage,
                  MageSpellWord(run.spellId), traveller,
@@ -85405,7 +85493,8 @@ private:
             if (bot)
             {
                 check.now = ReadStandingPlace(bot);
-                read.placeChanged = CastPlaceChanged(check.from, check.now, CAST_MOVED_YARDS);
+                read.placeChanged =
+                    CastPlaceChanged(check.from, check.now, OverseerDecisions::CAST_MOVED_YARDS);
             }
             switch (JudgeCast(read))
             {
@@ -86403,7 +86492,7 @@ private:
     // itself a bot that may have taken a few steps between the click and the
     // verdict - so the tolerance has to absorb two walkers, not one.
     static constexpr float SUMMON_ARRIVED_YARDS = 60.f;
-    static constexpr float SUMMON_MOVED_YARDS = 10.f;
+    // The movement tolerance is OverseerDecisions::SUMMON_MOVED_YARDS.
 
     // How far this executor looks for a stone before saying there is none. The
     // GATE is not this number: the gate is GameObject::GetInteractionDistance,
@@ -86594,7 +86683,9 @@ private:
     // DECLARED HERE AND NOT BESIDE _pendingHearths. A member's TYPE has to be
     // complete where the member is declared - only function bodies are compiled
     // as if the class were finished - and SummonCheck is defined in this
-    // section. The hearth section says the same thing about its own vector.
+    // section. The hearth section says the same thing about its own vector, and
+    // it says it because the adapter check compiles this file on pull
+    // requests, so getting it wrong is caught in review rather than on main.
     std::vector<SummonCheck> _pendingSummons;
 
     static void SummonPlace(std::ostringstream& o, OverseerDecisions::HomeBind const& p)
@@ -88295,8 +88386,9 @@ private:
                 check.ev.deadAtVerdict = summoned->IsAlive() ? 0 : 1;
                 check.ev.inCombatAtVerdict = summoned->IsInCombat() ? 1 : 0;
             }
-            check.ev.verdict = SummonReadBack(check.ev.from, check.ev.at, check.ev.now,
-                                              SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS);
+            check.ev.verdict = SummonReadBack(
+                check.ev.from, check.ev.at, check.ev.now, SUMMON_ARRIVED_YARDS,
+                OverseerDecisions::SUMMON_MOVED_YARDS);
 
             char const* status = "error";
             char const* detail = "";

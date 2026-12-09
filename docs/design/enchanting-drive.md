@@ -234,12 +234,26 @@ guild-bank design-only pass) treats as "design doc + follow-up issue," not
   `SPELL_EFFECT_ENCHANT_ITEM_PRISMATIC` (socketing) - out of scope, not
   reached by anything in the leveling guide.
 
-## What this pass became
+## What shipped since this doc
 
-This was a design pass, and the work it describes shipped: `DriveDisenchant` is
-in `src/mod_overseer.cpp` (the item-target cast path and server-side
-loot-window resolution this doc worked out against the real AzerothCore source
-at the pinned SHA). The questions it flagged - the `overseer_command.kind`
-migration, the `disposition.py` disenchant-vs-vendor allocation rule, and the
-temporary/prismatic enchant recipes - are tracked as follow-up work rather than
-held in this doc.
+The disenchant half did ship, as `DriveDisenchant` in `src/mod_overseer.cpp`
+(`_disenchantTasks`, `DisenchantRead`/`DisenchantWrite`, `DisenchantCandidate`,
+`MayDisenchantItem`, `NamedDisenchantItem`), with its own SQL errand kind, the
+`test_disenchant_adapter.cpp` replay (`tests/replay_disenchant.py`) and the
+runtime proof helpers (`tests/test_disenchant_runtime.cpp`). It resolves the
+`LOOT_DISENCHANTING` window server-side against the pinned core, which is the
+interaction the doc above treated as unverified, and the loot-window handling
+is what `DriveDisenchant`'s `DisenchantWindow`/`TakeDisenchantLoot` path now
+covers.
+
+The enchant half did not ship as a standalone drive. Instead, crafting an
+enchant recipe is folded into `DriveCraft`: `CraftEnchantsItem` detects an
+`SPELL_EFFECT_ENCHANT_ITEM` recipe and `EnchantTargetFor` picks an owned item
+for it, then the cast goes through the `SpellCastTargets` item-target
+overload instead of the unit-target one. The guild-facing `enchant-for` command
+(`DoEnchantFor`, `ResolveEnchantForChecks`) drives the same core trade window
+so an enchanter can enchant a guild member's worn item.
+
+The remaining deferrals above still stand: `DriveEnchant` as its own roster
+column and errand kind, the `overseer_command.kind` enum migration, and the
+`disposition.py` disenchant-vs-vendor allocation rule.

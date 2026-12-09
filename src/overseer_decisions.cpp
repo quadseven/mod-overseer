@@ -8230,6 +8230,24 @@ int FirstOpenBankBagPosition(uint32_t bought, std::array<bool, BANK_BAG_POSITION
     return -1;
 }
 
+int SmallerBankBagToSwap(uint32_t bought, std::array<BankBagHeld, BANK_BAG_POSITIONS> const& held,
+                         uint32_t incomingSlots)
+{
+    uint32_t const usable = bought < BANK_BAG_POSITIONS ? bought : BANK_BAG_POSITIONS;
+    int pick = -1;
+    for (uint32_t i = 0; i < usable; ++i)
+    {
+        BankBagHeld const& bag = held[i];
+        if (!bag.present)
+            return -1;
+        if (!bag.empty || !bag.general || bag.slots >= incomingSlots)
+            continue;
+        if (pick < 0 || bag.slots < held[pick].slots)
+            pick = static_cast<int>(i);
+    }
+    return pick;
+}
+
 uint32_t NearestBanker(std::vector<BankerCandidate> const& candidates)
 {
     uint32_t pick = 0;
@@ -23227,6 +23245,25 @@ ExitEffects ExitStep(ExitReading const& reading)
     }
     effects.holdsAdoption = ExitHearthHoldsAdoption(steps, reading.episodeSeconds);
     return effects;
+}
+
+ExitFinalizationEffect ExitFinalized(ExitFinalizationReading const& reading)
+{
+    ExitFinalizationEffect effect;
+    bool allOutside = !reading.members.empty();
+    for (ExitFinalizedMember const& m : reading.members)
+        allOutside = allOutside && m.outside;
+    effect.complete = allOutside;
+    if (!allOutside)
+        return effect;
+
+    effect.outcome = reading.leaderClientLost
+        ? "client_lost"
+        : OverseerDecisions::DungeonRunExitOutcome(
+              reading.provedComplete, reading.stalled, reading.evacuated);
+    effect.reason = reading.stalled ? reading.stalledReason
+        : "the failed exit recovered by hearth; every member is outside";
+    return effect;
 }
 
 HearthRegroupPlan PlanHearthRegroup(std::vector<HearthRegroupMember> const& family,
