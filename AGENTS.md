@@ -193,7 +193,7 @@ Several AI brains work this repo beside the operator: Claude Code, Muse, Dot and
 
 The Overseer module: a C++ AzerothCore module that runs the bot families' decisions on the realm.
 
-- **Required checks:** `decisions`, `adapter` and `Grug - Chief`, plus the leak scan (`check.leak-scan`). Elder also reviews every PR, and the merge gate above needs it. The `adapter (heads)` leg is not a required check; it reports whether the adapter still builds against the next roll's heads.
+- **Required checks:** `decisions`, `adapter`, `adapter (heads)` and `Grug - Chief`. Elder also reviews every PR, and the merge gate above needs it. The `adapter (heads)` leg compiles the adapter against the next roll's heads, and the leak scan (`check.leak-scan`) also runs on pull requests; only the four checks named above are required.
 - **Local checks:** `bash scripts/check-locally.sh decisions` runs every decisions test binary and is the lane check in `.loom/validation.conf`. `bash scripts/check-locally.sh adapter` compiles the adapter on the host with clang, cmake, ninja and jq; lanes do not have that toolchain.
 - **A fix needs a test:** `tests/test_*.cpp` for decisions, and a `_source` test when the wiring lives in the adapter. Prove it fails on main.
 - **Shipping:** a merge here changes nothing live. A roll pins this repo's SHA into a paired image build, and the steps live in `docs/ROLLS.md` in the overseer app repo. Rolls are routine.

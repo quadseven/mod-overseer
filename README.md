@@ -333,5 +333,5 @@ current truth.
 
 Changes land through a pull request; direct pushes to `main`, deletion and
 force-push are refused by a repository ruleset. A pull request must pass the
-decisions check, the adapter compile, the leak scan and `Grug - Chief`. Read
+decisions, adapter and adapter (heads) checks plus Grug - Chief. Read
 [AGENTS.md](AGENTS.md) first: this repository is public.
