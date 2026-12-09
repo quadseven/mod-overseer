@@ -64108,30 +64108,39 @@ private:
                 auto const episode = _exitHearths.find(family);
                 if (episode != _exitHearths.end())
                 {
-                    bool allOutside = !members.empty();
+                    // BUILD THE READING: who the adapter observed outside the
+                    // instance map, then let the pure module decide whether the
+                    // episode is over and what outcome and reason to record.
+                    OverseerDecisions::ExitFinalizationReading reading;
                     for (std::string const& name : members)
                     {
+                        OverseerDecisions::ExitFinalizedMember m;
+                        m.name = name;
                         Player* member = ObjectAccessor::FindPlayerByName(name);
-                        allOutside = allOutside && member && member->IsInWorld() &&
-                                     member->GetMapId() != episode->second.mapId;
+                        m.outside = member && member->IsInWorld() &&
+                                    member->GetMapId() != episode->second.mapId;
+                        reading.members.push_back(std::move(m));
                     }
+                    reading.provedComplete = episode->second.run.provedComplete;
+                    reading.stalled = !episode->second.run.stalledReason.empty();
+                    reading.evacuated = episode->second.run.evacuated;
+                    reading.leaderClientLost = episode->second.run.leaderClientLostOutcome;
+                    reading.stalledReason = episode->second.run.stalledReason;
+
+                    // THE PURE DECISION. Nothing here touches the world or the
+                    // database.
+                    OverseerDecisions::ExitFinalizationEffect effect =
+                        OverseerDecisions::ExitFinalized(reading);
+
                     DungeonPortal const* completedPortal =
                         FindDungeonPortal(episode->second.run.portalKeyword);
-                    if (allOutside && completedPortal)
+                    if (effect.complete && completedPortal)
                     {
                         coord = episode->second.run;
                         uint32 const finishedRunId = episode->second.runId;
                         _exitHearths.erase(episode);
                         EndRunAndDecide(coord, leaderName, *completedPortal, finishedRunId,
-                                        coord.leaderClientLostOutcome
-                                            ? "client_lost"
-                                            : OverseerDecisions::DungeonRunExitOutcome(
-                                                  coord.provedComplete,
-                                                  !coord.stalledReason.empty(), coord.evacuated),
-                                        coord.stalledReason.empty()
-                                            ? std::string("the failed exit recovered by hearth; "
-                                                          "every member is outside")
-                                            : coord.stalledReason,
+                                        effect.outcome.c_str(), effect.reason,
                                         IsDungeonJob(leaderJob), &members);
                         return;
                     }
