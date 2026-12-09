@@ -9006,6 +9006,28 @@ BankRequest ParseBankRequest(std::string const& command);
 constexpr uint32_t BANK_BAG_POSITIONS = 7;
 int FirstOpenBankBagPosition(uint32_t bought, std::array<bool, BANK_BAG_POSITIONS> const& occupied);
 
+// A BIGGER SACK INTO AN OCCUPIED POSITION (#1857). When every bought position
+// holds a bag, FirstOpenBankBagPosition says -1 and a bigger bag has nowhere to
+// go, although replacing a smaller bag in place needs no carried room: the
+// displaced bag lands where the incoming one came from (Player::SwapItem).
+// `held` describes each bank bag position: whether a bag is there, whether it
+// holds no items, whether it is a general bag (container subclass 0, not a
+// soul, herb, enchanting or other specialised bag) and its slot count. The
+// answer is the bought position holding the smallest empty general bag with
+// fewer slots than `incomingSlots`, the lowest position on a tie, and -1 when
+// a bought position is still open (that one goes first, as before) or no bag
+// qualifies. A bag with items in it is never chosen, so a swap never moves
+// items between bags.
+struct BankBagHeld
+{
+    bool present{false};
+    bool empty{false};
+    bool general{false};
+    uint32_t slots{0};
+};
+int SmallerBankBagToSwap(uint32_t bought, std::array<BankBagHeld, BANK_BAG_POSITIONS> const& held,
+                         uint32_t incomingSlots);
+
 // WHICH BANKER, when a city square has several in reach.
 //
 // The candidates are every creature flagged as a banker within interaction
