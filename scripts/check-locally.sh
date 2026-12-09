@@ -86,6 +86,9 @@ run_decisions() {
   # Fails for any tests/test_*.py or tests/replay_*.py named nowhere here.
   python3 -B tests/test_python_tests_are_wired.py
 
+  # Every C++ test must match this decisions loop or the adapter runner.
+  python3 -B tests/test_cpp_tests_are_wired.py
+
   # CI and the lane contract both run this function, so the workflow's single
   # step cannot drift from it (#1295). This test enforces that shape.
   python3 -B tests/test_decisions_ci_parity.py
