@@ -74,17 +74,18 @@ run_decisions() {
   python3 -B tests/replay_ground_shortcut.py
   python3 -B tests/test_corridor_survey.py
   python3 -B tests/test_zone_band.py
-  python3 -B tests/replay_attack_target.py
-  python3 -B tests/replay_disenchant.py
-  python3 -B tests/replay_dismount_fall.py
-  python3 -B tests/replay_errand_death_owner.py
-  python3 -B tests/replay_mail_batch.py
+  # Six of the tests #1702 wired already had a tests/test_*.cpp wrapper, which
+  # runs them in the compile loop below, so a line here too paid for each of
+  # them twice. tests/test_python_tests_are_wired.py counts the call that
+  # names the script and branches on its own result as the caller.
   python3 -B tests/replay_share_retention.py
   python3 -B tests/test_route_cost_build_input.py
   python3 -B tests/test_route_cost_replay.py
-  python3 -B tests/test_share_refusal_contract.py
-  # Fails for any tests/test_*.py or tests/replay_*.py named nowhere here.
+  # Fails for any tests/test_*.py or tests/replay_*.py named nowhere here and
+  # with no tests/test_*.cpp wrapper that runs it.
   python3 -B tests/test_python_tests_are_wired.py
+  # Fails for any tests/*.cpp no check runs, naming the file.
+  python3 -B tests/test_cpp_tests_are_wired.py
 
   # CI and the lane contract both run this function, so the workflow's single
   # step cannot drift from it (#1295). This test enforces that shape.
@@ -116,7 +117,10 @@ run_decisions() {
   scratch_dirs+=("$workdir")
   # Compiled once and linked into every test, as check.decisions.yml does.
   g++ -std=c++17 -Wall -Wextra -Isrc -c src/overseer_decisions.cpp -o "$workdir/overseer_decisions.o"
-  for test_src in tests/test_*.cpp; do
+  # tests/WindowContaminationTest.cpp predates the test_*.cpp naming and keeps
+  # its old name, so the loop names it by hand; anything matching the glob
+  # needs no line here.
+  for test_src in tests/test_*.cpp tests/WindowContaminationTest.cpp; do
     found=1
     name="$(basename "$test_src" .cpp)"
     echo "-- $test_src"

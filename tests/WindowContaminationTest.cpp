@@ -10,12 +10,15 @@
  * This test pins the expected source values so a regression is caught.
  *
  * Compiled against nothing; reads source files as text (run from repo root).
+ * scripts/check-locally.sh decisions lists this file by name, because it
+ * predates the test_*.cpp glob and keeps its old name.
  */
 
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 
 namespace
