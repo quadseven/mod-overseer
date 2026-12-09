@@ -14567,14 +14567,28 @@ struct HomeBind
 // gap between any two inns. Three dimensional, because an inn has floors.
 constexpr float BIND_SAME_SPOT_YARDS = 10.f;
 
+// How close to the home a character has to read back before it has arrived.
+// Wide, and not because the spell is imprecise: Spell::EffectTeleportUnits
+// lands the character on m_homebindX/Y/Z exactly. It is wide because nothing
+// stands still afterwards. The judgement is taken a margin after the cast
+// ends and the thing being judged is a bot with a drive of its own, so a
+// character that landed at its inn and took a few steps must not read as
+// having gone elsewhere.
+constexpr float HEARTH_ARRIVED_YARDS = 40.f;
+
 // How far a character may drift between the cast and the verdict and still
 // count as never having left. Hearth, cast and summon ask the same question -
-// did it go anywhere at all - and keep the same pace. (Summon's ARRIVAL
-// tolerance is wider, because the thing it arrives at is a walking summoner,
-// but that is a different question and a different number.)
+// did it go anywhere at all - and keep the same pace. Narrower than the
+// arrival tolerance above, because this answers "did it go anywhere at all".
 constexpr float HEARTH_MOVED_YARDS = 10.f;
 constexpr float CAST_MOVED_YARDS = 10.f;
 constexpr float SUMMON_MOVED_YARDS = 10.f;
+
+// Summon's arrival is wider than the hearth's forty because the summon point
+// is the SUMMONER'S position rather than a fixed bind point, and the summoner
+// is itself a bot that may have taken a few steps between the click and the
+// verdict - so the tolerance has to absorb two walkers, not one.
+constexpr float SUMMON_ARRIVED_YARDS = 60.f;
 
 // How far a home may be from the campaign's own inn and still be that inn:
 // comfortably wider than a town, far narrower than the gap to the next one.
