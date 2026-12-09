@@ -14317,7 +14317,7 @@ private:
     //
     // WHERE EACH HALF ACTUALLY LIVES. The DDL is in this module's
     // data/sql/characters/base/, which reaches a container only through the
-    // DB-IMPORT image: production/oke/manifests/wow/30-db-import.yaml:117 says
+    // DB-IMPORT image: path/to/wow/30-db-import.yaml:117 says
     // it outright - "only db-import gets `COPY data data`, so the worldserver
     // has no SQL" - and that is why the worldserver is started with
     // AC_PLAYERBOTS_UPDATES_ENABLE_DATABASES=0 (50-worldserver.yaml:407). The
