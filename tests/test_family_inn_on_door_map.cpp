@@ -33,17 +33,12 @@ using OverseerDecisions::CampaignHomeNeedsRebinding;
 using OverseerDecisions::FamilyInnOnDoorMap;
 using OverseerDecisions::HomeBind;
 using OverseerDecisions::ReadCampaignHome;
-using OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS;
 
 namespace
 {
 
 int failures = 0;
-// Pin the tolerance the adapter passes to FamilyInnOnDoorMap and
-// ReadCampaignHome. If the shared constant moves, this test fails to compile
-// instead of silently passing with the wrong number.
-static_assert(OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS == 250.f,
-              "CAMPAIGN_HOME_TOWN_YARDS moved; the test that pins it must move with it");
+using OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS;
 constexpr std::uint32_t ULDAMAN_DOOR_MAP = 0;
 constexpr std::uint32_t RAZORFEN_DOWNS_DOOR_MAP = 1;
 

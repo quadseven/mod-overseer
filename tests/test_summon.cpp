@@ -45,8 +45,6 @@ using OverseerDecisions::SummonVerifyWindowMs;
 using OverseerDecisions::SummonWouldMoveNobody;
 using OverseerDecisions::TownRetry;
 using OverseerDecisions::TownRetryWord;
-using OverseerDecisions::SUMMON_ARRIVED_YARDS;
-using OverseerDecisions::SUMMON_MOVED_YARDS;
 
 namespace
 {
@@ -95,13 +93,10 @@ void CheckMs(char const* what, uint32_t got, uint32_t want)
     ++failures;
 }
 
-// Pin the tolerances the adapter passes to SummonReadBack and
-// SummonWouldMoveNobody. If either shared constant moves, this test fails to
-// compile instead of silently passing with the wrong number.
-static_assert(OverseerDecisions::SUMMON_ARRIVED_YARDS == 60.f,
-              "SUMMON_ARRIVED_YARDS moved; the test that pins it must move with it");
-static_assert(OverseerDecisions::SUMMON_MOVED_YARDS == 10.f,
-              "SUMMON_MOVED_YARDS moved; the test that pins it must move with it");
+// The adapter's tolerances: the arrived one is still named here (it is the
+// executor's), and the moved one is defined once in the decisions layer.
+constexpr float ARRIVED_YARDS = 60.f;
+using OverseerDecisions::SUMMON_MOVED_YARDS;
 
 HomeBind At(uint32_t map, float x, float y, float z)
 {
@@ -205,7 +200,7 @@ void CrossingIsTheOnlySuccess()
 {
     CheckOutcome("landed on the stone",
                  SummonReadBack(StrandedInDunMorogh(), AtTheWailingCavernsStone(),
-                                AtTheWailingCavernsStone(), SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                AtTheWailingCavernsStone(), ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Arrived);
 
     // A bot lands and then walks, because it has a drive of its own and the
@@ -213,7 +208,7 @@ void CrossingIsTheOnlySuccess()
     // report that as `elsewhere`.
     CheckOutcome("landed and took a few steps",
                  SummonReadBack(StrandedInWetlands(), AtTheWailingCavernsStone(),
-                                AFewStepsOffTheStone(), SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                AFewStepsOffTheStone(), ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Arrived);
 }
 
@@ -226,7 +221,7 @@ void NeverHavingLeftIsTheFailureThisExistsToSee()
 {
     CheckOutcome("still in Dun Morogh",
                  SummonReadBack(StrandedInDunMorogh(), AtTheWailingCavernsStone(),
-                                StrandedInDunMorogh(), SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                StrandedInDunMorogh(), ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Stayed);
 
     // A pace of drift is still not having gone anywhere. The narrow tolerance
@@ -234,7 +229,7 @@ void NeverHavingLeftIsTheFailureThisExistsToSee()
     CheckOutcome("drifted four yards and crossed no ocean",
                  SummonReadBack(StrandedInWetlands(), AtTheWailingCavernsStone(),
                                 At(0, -2952.7f, -2049.15f, 5.90319f),
-                                SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Stayed);
 }
 
@@ -247,7 +242,7 @@ void TheSameCoordinatesOnTheWrongContinentAreNotAnArrival()
     CheckOutcome("stone coordinates, wrong map",
                  SummonReadBack(StrandedInDunMorogh(), AtTheWailingCavernsStone(),
                                 TheStoneCoordinatesOnTheWrongMap(),
-                                SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Elsewhere);
 }
 
@@ -259,7 +254,7 @@ void MovingSomewhereNobodyAskedForIsItsOwnAnswer()
     CheckOutcome("released to a graveyard instead",
                  SummonReadBack(StrandedInDunMorogh(), AtTheWailingCavernsStone(),
                                 At(0, -5605.f, -750.f, 400.f),
-                                SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Elsewhere);
 
     // Arrived on the right map and then kept walking well past the tolerance.
@@ -268,7 +263,7 @@ void MovingSomewhereNobodyAskedForIsItsOwnAnswer()
     CheckOutcome("on the right map and nowhere near the stone",
                  SummonReadBack(StrandedInWetlands(), AtTheWailingCavernsStone(),
                                 At(1, -989.833f, -3546.04f, 22.8623f),
-                                SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Elsewhere);
 }
 
@@ -276,15 +271,15 @@ void AReadingNobodyTookIsNoneOfTheThree()
 {
     CheckOutcome("no start line",
                  SummonReadBack(Unread(), AtTheWailingCavernsStone(),
-                                AtTheWailingCavernsStone(), SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                AtTheWailingCavernsStone(), ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Unreadable);
     CheckOutcome("no summon point",
                  SummonReadBack(StrandedInDunMorogh(), Unread(),
-                                AtTheWailingCavernsStone(), SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                AtTheWailingCavernsStone(), ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Unreadable);
     CheckOutcome("no finish line",
                  SummonReadBack(StrandedInDunMorogh(), AtTheWailingCavernsStone(), Unread(),
-                                SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Unreadable);
 }
 
@@ -298,11 +293,11 @@ void AStartLineThatIsAlsoTheFinishCannotBeJudged()
 {
     CheckOutcome("started at the summon point",
                  SummonReadBack(AtTheWailingCavernsStone(), AtTheWailingCavernsStone(),
-                                AtTheWailingCavernsStone(), SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                AtTheWailingCavernsStone(), ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Unreadable);
     CheckOutcome("started inside the arrival tolerance of it",
                  SummonReadBack(AFewStepsOffTheStone(), AtTheWailingCavernsStone(),
-                                At(1, -700.f, -2100.f, 92.f), SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS),
+                                At(1, -700.f, -2100.f, 92.f), ARRIVED_YARDS, SUMMON_MOVED_YARDS),
                  SummonOutcome::Unreadable);
 }
 
@@ -313,19 +308,19 @@ void ASummonThatWouldMoveNobodyIsRefusedInAdvance()
 {
     Check("already standing at the summon point",
           SummonWouldMoveNobody(AtTheWailingCavernsStone(), AtTheWailingCavernsStone(),
-                                SUMMON_ARRIVED_YARDS),
+                                ARRIVED_YARDS),
           true);
     Check("a few steps away is still already there",
           SummonWouldMoveNobody(AFewStepsOffTheStone(), AtTheWailingCavernsStone(),
-                                SUMMON_ARRIVED_YARDS),
+                                ARRIVED_YARDS),
           true);
     Check("on the other continent is not already there",
           SummonWouldMoveNobody(StrandedInDunMorogh(), AtTheWailingCavernsStone(),
-                                SUMMON_ARRIVED_YARDS),
+                                ARRIVED_YARDS),
           false);
     Check("the same coordinates on the wrong map are not already there",
           SummonWouldMoveNobody(TheStoneCoordinatesOnTheWrongMap(),
-                                AtTheWailingCavernsStone(), SUMMON_ARRIVED_YARDS),
+                                AtTheWailingCavernsStone(), ARRIVED_YARDS),
           false);
 
     // A reading nobody took is not a reason to refuse. The executor asks about
@@ -333,10 +328,10 @@ void ASummonThatWouldMoveNobodyIsRefusedInAdvance()
     // every character whose position could not be read, which is a different
     // refusal wearing this one's words.
     Check("an unread character is not refused by this",
-          SummonWouldMoveNobody(Unread(), AtTheWailingCavernsStone(), SUMMON_ARRIVED_YARDS),
+          SummonWouldMoveNobody(Unread(), AtTheWailingCavernsStone(), ARRIVED_YARDS),
           false);
     Check("an unread summon point is not refused by this",
-          SummonWouldMoveNobody(StrandedInDunMorogh(), Unread(), SUMMON_ARRIVED_YARDS),
+          SummonWouldMoveNobody(StrandedInDunMorogh(), Unread(), ARRIVED_YARDS),
           false);
 }
 

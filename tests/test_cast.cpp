@@ -30,6 +30,7 @@
 using OverseerDecisions::CastOutcome;
 using OverseerDecisions::CastOutcomeWord;
 using OverseerDecisions::CastPlaceChanged;
+using OverseerDecisions::CAST_MOVED_YARDS;
 using OverseerDecisions::CastReadBack;
 using OverseerDecisions::CastRefusalRetry;
 using OverseerDecisions::CastRequest;

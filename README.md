@@ -199,8 +199,10 @@ zone-danger snapshot migration twice, its JSON replacement and explicit collatio
 folder. `scripts/check-locally.sh adapter` mirrors
 `.github/workflows/check.adapter.yml`, which compiles `src/mod_overseer.cpp`
 against the pinned core; it needs clang, cmake, ninja and the core's build
-packages. The full build in `.github/workflows/build.yml` runs on `main`, not
-on a pull request.
+packages. `.github/workflows/build.yml` also runs on pull requests that
+touch `src/**`, `patches/**`, `apply-patches.sh`, the realm-pins file,
+`scripts/read-realm-pins.sh`, the workflow itself or `VERSION`, and on every
+push to `main`.
 
 ## Configuration
 
@@ -331,5 +333,5 @@ current truth.
 
 Changes land through a pull request; direct pushes to `main`, deletion and
 force-push are refused by a repository ruleset. A pull request must pass the
-decisions check, the adapter compile and the leak scan. Read
+decisions check, the adapter compile, the leak scan and `Grug - Chief`. Read
 [AGENTS.md](AGENTS.md) first: this repository is public.

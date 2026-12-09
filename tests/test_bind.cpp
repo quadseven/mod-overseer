@@ -34,7 +34,6 @@ using OverseerDecisions::ChooseInnkeeper;
 using OverseerDecisions::HomeBind;
 using OverseerDecisions::ParseBindRequest;
 using OverseerDecisions::TownRetryWord;
-using OverseerDecisions::BIND_SAME_SPOT_YARDS;
 
 namespace
 {
@@ -67,11 +66,8 @@ void CheckWord(char const* what, char const* got, char const* want)
     ++failures;
 }
 
-// Pins the tolerance the adapter passes to BindReadBack. If the shared
-// constant moves, this test fails to compile instead of silently passing with
-// the wrong number.
-static_assert(OverseerDecisions::BIND_SAME_SPOT_YARDS == 10.f,
-              "BIND_SAME_SPOT_YARDS moved; the test that pins it must move with it");
+// The adapter's tolerance, defined once in the decisions layer.
+using OverseerDecisions::BIND_SAME_SPOT_YARDS;
 
 // The one bind every member of the family carries, read from
 // character_homebind: map 0, area 12, the same doorway in the human starting

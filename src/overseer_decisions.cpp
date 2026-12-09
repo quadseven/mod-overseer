@@ -883,12 +883,19 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
     bool standingOnGround, std::string const& movementStep,
     BelowTerrainObservationLimits const& limits, time_t now)
 {
+    // THE FINITE GUARD AND THE INSTRUMENTATION GATE ARE SEPARATE. A
+    // non-finite coordinate is not a reading at all. The movement flags only
+    // take a reading away from observing when the adapter measured them, so
+    // an unmeasured reading keeps observing and still reaches the sustained
+    // report rather than buying silence with a missing flag (#1604).
+    bool const finiteReading = std::isfinite(reading.z) &&
+                               std::isfinite(reading.terrainZ) &&
+                               std::isfinite(reading.x) &&
+                               std::isfinite(reading.y);
+    bool const measuredNotFalling = MeasuredNotFalling(reading);
     bool const validReading = reading.onOpenMap && reading.terrainValid &&
-                              !standingOnGround &&
-                              std::isfinite(reading.z) &&
-                              std::isfinite(reading.terrainZ) &&
-                              std::isfinite(reading.x) &&
-                              std::isfinite(reading.y);
+                              !standingOnGround && finiteReading &&
+                              !measuredNotFalling;
     if (!validReading || limits.toleranceYards <= 0.f)
     {
         state = BelowTerrainObservationState{};
@@ -962,9 +969,16 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
     return {true, report, seconds};
 }
 
+bool MeasuredNotFalling(TerrainReading const& reading)
+{
+    return reading.movementMeasured && !reading.falling;
+}
+
 bool TerrainMismatchReportIsWarranted(TerrainReading const& probed,
                                       float footingReach)
 {
+    if (MeasuredNotFalling(probed))
+        return false;
     return !ReadingStandsOnTheGround(probed, footingReach);
 }
 
@@ -8214,6 +8228,24 @@ int FirstOpenBankBagPosition(uint32_t bought, std::array<bool, BANK_BAG_POSITION
         if (!occupied[i])
             return static_cast<int>(i);
     return -1;
+}
+
+int SmallerBankBagToSwap(uint32_t bought, std::array<BankBagHeld, BANK_BAG_POSITIONS> const& held,
+                         uint32_t incomingSlots)
+{
+    uint32_t const usable = bought < BANK_BAG_POSITIONS ? bought : BANK_BAG_POSITIONS;
+    int pick = -1;
+    for (uint32_t i = 0; i < usable; ++i)
+    {
+        BankBagHeld const& bag = held[i];
+        if (!bag.present)
+            return -1;
+        if (!bag.empty || !bag.general || bag.slots >= incomingSlots)
+            continue;
+        if (pick < 0 || bag.slots < held[pick].slots)
+            pick = static_cast<int>(i);
+    }
+    return pick;
 }
 
 uint32_t NearestBanker(std::vector<BankerCandidate> const& candidates)
@@ -23215,6 +23247,25 @@ ExitEffects ExitStep(ExitReading const& reading)
     return effects;
 }
 
+ExitFinalizationEffect ExitFinalized(ExitFinalizationReading const& reading)
+{
+    ExitFinalizationEffect effect;
+    bool allOutside = !reading.members.empty();
+    for (ExitFinalizedMember const& m : reading.members)
+        allOutside = allOutside && m.outside;
+    effect.complete = allOutside;
+    if (!allOutside)
+        return effect;
+
+    effect.outcome = reading.leaderClientLost
+        ? "client_lost"
+        : OverseerDecisions::DungeonRunExitOutcome(
+              reading.provedComplete, reading.stalled, reading.evacuated);
+    effect.reason = reading.stalled ? reading.stalledReason
+        : "the failed exit recovered by hearth; every member is outside";
+    return effect;
+}
+
 HearthRegroupPlan PlanHearthRegroup(std::vector<HearthRegroupMember> const& family,
                                     uint32_t doorMapId, float innYards)
 {
@@ -28505,6 +28556,15 @@ char const* CrossGate(CrossFacts const& f)
     if (f.crossingsUnderWay >= f.atOnce)
         return R::AtCap;
     return "";
+}
+
+std::string CrossNoRouteReason(std::string const& detail, std::uint32_t destinationMap,
+                               unsigned level)
+{
+    // The pinned playerbots DarkPortalAzerothAction requires level 58.
+    if (destinationMap == Classic::OUTLAND_MAP_ID && level < 58)
+        return detail + ". For Outland, the Dark Portal requires level 58.";
+    return detail;
 }
 
 bool CrossRefusalRetryable(std::string const& reason)

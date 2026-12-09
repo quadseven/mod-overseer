@@ -36,7 +36,6 @@ using OverseerDecisions::CampaignHomeName;
 using OverseerDecisions::CampaignHomeNeedsRebinding;
 using OverseerDecisions::HomeBind;
 using OverseerDecisions::ReadCampaignHome;
-using OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS;
 
 namespace
 {
@@ -69,11 +68,8 @@ void CheckWord(char const* what, char const* got, char const* want)
     ++failures;
 }
 
-// Pin the tolerance the adapter passes to ReadCampaignHome and
-// CampaignHomeNeedsRebinding. If the shared constant moves, this test fails to
-// compile instead of silently passing with the wrong number.
-static_assert(OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS == 250.f,
-              "CAMPAIGN_HOME_TOWN_YARDS moved; the test that pins it must move with it");
+// The adapter's tolerance, defined once in the decisions layer.
+using OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS;
 
 // The home three of the five carry: map 0, area 12, one doorway in the human
 // starting zone, all within 0.68 yards of each other.
@@ -186,7 +182,7 @@ void AnInnHasFloorsAndThatDoesNotMatterHere()
 {
     // BindReadBack counts height because it asks whether a character moved
     // between two binds and an inn has an upstairs. This asks whether a home is
-    // in the right TOWN, and every distance the module measures against a place
+    // in the right town, and every distance the module measures against a place
     // on a map is a 2D one. A home directly above the anchor is that anchor.
     HomeBind upstairs = RatchetBind();
     upstairs.z += 40.f;

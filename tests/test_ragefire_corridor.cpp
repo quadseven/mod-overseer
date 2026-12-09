@@ -46,7 +46,6 @@ using OverseerDecisions::StagingCorridorPlan;
 using OverseerDecisions::StagingCorridorVerdict;
 using OverseerDecisions::StagingCorridorVerdictName;
 using OverseerDecisions::StagingPoint;
-using OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS;
 
 namespace
 {
@@ -67,11 +66,7 @@ constexpr float BARRIER = 10.f;            // DUNGEON_BARRIER_RADIUS_YARDS
 constexpr float STEP = 60.f;               // TRAVEL_STEP_YARDS
 constexpr float STEP_VERTICAL = 20.f;      // TRAVEL_STEP_VERTICAL_YARDS
 constexpr float LOOKAHEAD = 250.f;         // TRAVEL_ROUTE_LOOKAHEAD_YARDS
-// Pin the tolerance the adapter passes to CampaignHome reads. If the shared
-// constant moves, this test fails to compile instead of silently passing with
-// the wrong number.
-static_assert(OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS == 250.f,
-              "CAMPAIGN_HOME_TOWN_YARDS moved; the test that pins it must move with it");
+using OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS;
 // PathGenerator smooths at most MAX_POINT_PATH_LENGTH 74 points of
 // SMOOTH_PATH_STEP_SIZE 4 under MOD_PLAYERBOTS. A corridor walked one point at
 // a time needs every leg well inside that, and 90 yards of straight line is

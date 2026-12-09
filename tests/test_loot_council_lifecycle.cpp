@@ -8,6 +8,7 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -85,6 +86,59 @@ void TestTimeoutPolls()
     Expect(store.rows.at("drop") == Verdict::Heuristic, "an open drop gets its heuristic verdict");
 }
 
+void TestFallbackHandOver()
+{
+    using OverseerLootCouncil::GiveResult;
+    using OverseerLootCouncil::HandOver;
+
+    std::vector<std::string> tried;
+    std::map<std::string, std::pair<GiveResult, std::string>> answers;
+    auto const give = [&](std::string const& name, std::string& why)
+    {
+        tried.push_back(name);
+        auto const answer = answers.find(name);
+        if (answer == answers.end())
+        {
+            why = "unexpected target";
+            return GiveResult::Refused;
+        }
+        why = answer->second.second;
+        return answer->second.first;
+    };
+    auto const poll = [&](bool decided)
+    {
+        if (!decided)
+            return HandOver{};
+        return OverseerLootCouncil::HandOverDrop("Grug", {"Og", "Grug"}, "Mast", give);
+    };
+
+    HandOver hand = poll(false);
+    Expect(tried.empty(), "a drop still open is not offered on that poll");
+    Expect(hand.given.empty(), "an open drop hands nothing over");
+
+    answers = {{"Grug", {GiveResult::Refused, "the recipient's bags are full"}},
+               {"Og", {GiveResult::Refused, "the recipient cannot take it"}},
+               {"Mast", {GiveResult::Given, "42"}}};
+    hand = poll(true);
+    Expect(tried == std::vector<std::string>{"Grug", "Og", "Mast"},
+           "the next poll tries the recipient, the ranking, then the master once");
+    Expect(hand.given == "Mast", "a refused recipient falls through to the master looter");
+    Expect(hand.itemGuid == "42", "the winning give keeps the item guid");
+    Expect(hand.refusals == "Grug: the recipient's bags are full; Og: the recipient cannot take it",
+           "each refusal is recorded in the order it was tried");
+
+    tried.clear();
+    answers = {{"Grug", {GiveResult::Refused, "the recipient's bags are full"}},
+               {"Og", {GiveResult::DropGone, "the drop is gone"}},
+               {"Mast", {GiveResult::Given, "42"}}};
+    hand = poll(true);
+    Expect(tried == std::vector<std::string>{"Grug", "Og"},
+           "a gone drop stops the hand-over before any later name is tried");
+    Expect(hand.given.empty(), "a gone drop is handed to nobody");
+    Expect(hand.refusals == "Grug: the recipient's bags are full",
+           "the refusals before the gone drop remain the outcome");
+}
+
 void TestAdapterWiring()
 {
     std::ifstream source("src/mod_overseer.cpp");
@@ -108,12 +162,23 @@ void TestAdapterWiring()
     auto const give = text.find("GiveCouncilDrops(now);", drive);
     Expect(read < timeout && timeout < give && give != std::string::npos,
            "the world poll reads verdicts, applies timeouts, then hands over decided drops");
+
+    auto const handoverDef = text.find("void GiveCouncilDrops(time_t now)");
+    auto const handoverEnd = text.find("void DriveLootCouncil()", handoverDef);
+    auto const handover = text.find("OverseerLootCouncil::HandOverDrop(", handoverDef);
+    auto const masterGive =
+        text.find("MasterLootGive(group, creature, drop.slot, target, why)", handoverDef);
+    Expect(handoverDef != std::string::npos && handover != std::string::npos &&
+               masterGive != std::string::npos && handover < handoverEnd &&
+               masterGive < handoverEnd,
+           "the world hand-over walks the ranked fallback through the shared helper");
 }
 }
 
 int main()
 {
     TestTimeoutPolls();
+    TestFallbackHandOver();
     TestAdapterWiring();
     std::cout << "test_loot_council_lifecycle: ok\n";
 }
