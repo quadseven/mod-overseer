@@ -6977,6 +6977,46 @@ constexpr char const* TooFar =
 // copy of a number the core owns.
 char const* GiveRangeRefusalFor(bool sameMap, float yards, float tradeYards);
 
+// ------------------------------- the command-kind dispatch, in chain order (#1872) --
+//
+// Every classifier that decides which branch of DeliverPendingCommands takes a
+// command row (src/mod_overseer.cpp), listed in the order the else-if chain tests
+// them. The first test that matches takes the row, so the order is load-bearing:
+// a kind='job' row that IsCreateAccountRow claims never reaches the plain
+// kind='job' branch. IsCreateAccountRow, IsCreateCharacterRow and IsRetireRow are
+// tested before the online-target gate, so they take a row whose target is
+// offline; IsRenameRow is tested there too, for an offline target only. Every
+// other classifier here runs only once the target is online.
+//
+// The rule each classifier applies, and the verb it routes to, is documented at
+// its own section; this block says where the chain tests it and on which kind.
+// A kind or a sub-verb is one declaration here and one branch in the chain.
+//
+bool IsCreateAccountRow(std::string const& command);  // kind='job'; before the online-target gate
+bool IsCreateCharacterRow(std::string const& command);  // kind='job'; before the online-target gate
+bool IsRenameRow(std::string const& command);  // kind='job'; an offline target, then an online one
+bool IsRetireRow(std::string const& command);  // kind='job'; before the online-target gate
+bool IsEnchantForRow(std::string const& command);  // kind='trade'
+bool IsPortalUseRow(std::string const& command);  // kind='quest'
+bool IsQuestUseRow(std::string const& command);  // kind='quest'
+bool IsCrossRow(std::string const& command);  // kind='job'
+bool IsPartyWalkRow(std::string const& command);  // kind='job'
+bool IsHuntRow(std::string const& command);  // kind='job'
+bool IsSpawnWalkRow(std::string const& command);  // kind='job'
+bool IsDestroyRow(std::string const& command);  // kind='sell'
+bool IsMailWalkRow(std::string const& command);  // kind='mail'
+bool IsVendorWalkRow(std::string const& command);  // kind='buy'
+bool IsTrainerWalkRow(std::string const& command);  // kind='cast'
+bool IsUnlearnSkillRow(std::string const& command);  // kind='cast'
+bool IsWeaponTrainRow(std::string const& command);  // kind='cast'
+bool IsLearnRow(std::string const& command);  // kind='cast'
+bool IsBattlegroundQueueRow(std::string const& command);  // kind='guild'
+bool IsBattlegroundLeaveRow(std::string const& command);  // kind='guild'
+bool IsPartyUpRow(std::string const& command);  // kind='guild'
+bool IsPartyDisbandRow(std::string const& command);  // kind='guild'
+bool IsLeaveGroupRow(std::string const& command);  // kind='guild'
+bool IsGuildFinderRow(std::string const& command);  // kind='guild'
+
 // --------------------------------------------- the command queue drain (#230) --
 //
 // "THE QUEUE IS NOT STALLED. IT IS ATTEMPTING THE SAME TWENTY ROWS FOREVER."
@@ -8837,7 +8877,6 @@ std::vector<size_t> ChooseJunkToSell(std::vector<JunkItem> const& items, size_t 
 // core flags as not user-destroyable, a non-empty bag, an item being looted,
 // and anything a quest still needs (QuestItemStillNeeded, for every class,
 // not only class 12).
-bool IsDestroyRow(std::string const& command);
 
 struct DestroySpec
 {
@@ -9087,7 +9126,6 @@ uint32_t QuestUseSpellMs(uint32_t castMs, uint32_t channelMs);
 
 // First word is one of the two verbs. A malformed row still reaches the
 // parser and is refused in its words.
-bool IsQuestUseRow(std::string const& command);
 
 struct QuestUseRequest
 {
@@ -14216,7 +14254,6 @@ struct RenameRequest
     std::string error;  // the refusal literal when not ok
 };
 
-bool IsRenameRow(std::string const& command);
 RenameRequest ParseRenameRequest(std::string const& command);
 
 // WHEN A RENAME IS REFUSED. The core's rename logs an online character out,
@@ -14363,7 +14400,6 @@ struct RetireRequest
     std::string error;  // the refusal literal when not ok
 };
 
-bool IsRetireRow(std::string const& command);
 RetireRequest ParseRetireRequest(std::string const& command);
 
 // The realm's highest NATURAL level when the operator approved this: nobody
@@ -20076,7 +20112,6 @@ constexpr char const* USE_PORTAL_VERB = "use-portal";
 constexpr std::uint32_t SPELLCASTER_OBJECT_TYPE = 22;
 
 // First word is `use-portal`. A malformed row still reaches the parser.
-bool IsPortalUseRow(std::string const& command);
 
 struct PortalUseRequest
 {
@@ -20248,7 +20283,6 @@ struct LearnRequest
 // the first word is exactly `use`. Deliberately NOT "does it contain a colon" or
 // "is the first character not a digit": a malformed spell id must keep reaching
 // ParseCastRequest, whose sentences already say what a cast row looks like.
-bool IsLearnRow(std::string const& command);
 
 LearnRequest ParseLearnRequest(std::string const& command);
 
@@ -20276,8 +20310,6 @@ struct WeaponTrainRequest
     uint32_t skill{0};
     char const* error{""};  // empty when it parsed
 };
-
-bool IsWeaponTrainRow(std::string const& command);
 
 // `train-weapon skill:<id>`, a non-zero id, nothing else.
 WeaponTrainRequest ParseWeaponTrainRequest(std::string const& command);
@@ -20325,7 +20357,6 @@ constexpr char const* AboveCeiling = "live skill value exceeds the command max c
 constexpr char const* StillHeld = "character still has the skill after SetSkill";
 }  // namespace UnlearnSkillRefusal
 
-bool IsUnlearnSkillRow(std::string const& command);
 UnlearnSkillRequest ParseUnlearnSkillRequest(std::string const& command);
 
 enum class UnlearnSkillAction
@@ -23572,7 +23603,6 @@ constexpr uint32_t MAIL_WALK_LINGER_SECONDS = 120;
 // Is this `kind='mail'` row the walk rather than one of DoMail's five verbs?
 // Decided on the first word only, so a malformed walk still reaches the walk's
 // own parser and is refused with the walk's own sentence.
-bool IsMailWalkRow(std::string const& command);
 
 struct MailWalkRequest
 {
@@ -23862,9 +23892,6 @@ enum class WalkGoal
 // noun in the log.
 char const* WalkGoalWord(WalkGoal goal);
 
-bool IsTrainerWalkRow(std::string const& command);
-bool IsVendorWalkRow(std::string const& command);
-
 struct TrainerWalkRequest
 {
     uint32_t skill{0};
@@ -24110,8 +24137,6 @@ constexpr float SPAWN_WALK_ARRIVE_YARDS = 20.0f;
 // the place radius, and never so tight that a creature's own body keeps the
 // walker out.
 constexpr float SPAWN_WALK_NEAR_MIN_YARDS = 1.0f;
-
-bool IsSpawnWalkRow(std::string const& command);
 
 struct SpawnWalkRequest
 {
@@ -28435,7 +28460,6 @@ GuildFinderKinship GuildFinderKinOf(GuildFinderKin const& kin);
 
 // Is this `guild` row the finder run rather than a DoGuild verb? On the first
 // word, the way a walk rides `mail` and `cast`, so no ENUM migration is needed.
-bool IsGuildFinderRow(std::string const& command);
 
 // The row, checked: a portal keyword (lower-case letters and hyphens), then
 // four character names (letters only), none of them the tank's and none twice.
@@ -30787,7 +30811,6 @@ std::string AuctionHistoryInsertSql(AuctionHistoryRow const& row);
 // its group queues the group; the core then checks every member. Once queued,
 // the invitation is answered by the playerbots `bg status` trigger every bot
 // carries, and inside, the battleground strategies play it.
-bool IsBattlegroundQueueRow(std::string const& command);
 
 struct BattlegroundQueueRequest
 {
@@ -30840,7 +30863,6 @@ TownRetry BattlegroundQueueRetry(std::string const& detail);
 // sends CMSG_BATTLEFIELD_PORT with action 0 to the core's own handler, then
 // reads the queue back. A character inside a battleground is refused, never
 // pulled out.
-bool IsBattlegroundLeaveRow(std::string const& command);
 
 struct BattlegroundLeaveRequest
 {
@@ -31178,10 +31200,6 @@ constexpr float PARTY_RANGE_YARDS = 100.0f;
 // How long a party stands before the module ends it, from the moment it formed.
 constexpr unsigned PARTY_CEILING_SECONDS = 30 * 60;
 
-bool IsPartyUpRow(std::string const& command);
-bool IsPartyWalkRow(std::string const& command);
-bool IsPartyDisbandRow(std::string const& command);
-
 enum class PartyRowError : std::uint8_t
 {
     None,
@@ -31245,7 +31263,6 @@ constexpr char const* MalformedWalk      = "a party-walk row is: party-walk crea
 constexpr char LEAVE_GROUP_VERB[] = "leave-group";
 
 // `leave-group` on kind='guild', alone on the row.
-bool IsLeaveGroupRow(std::string const& command);
 
 // THE OBSERVER'S OWN LINES (kind='gm', and only for the camera).
 //
@@ -31546,8 +31563,6 @@ constexpr unsigned CROSS_BERTH_WALK_TRIES = 3;
 // Polls of the last few yards to the berth a crossing may spend.
 constexpr unsigned CROSS_FINE_STEP_TRIES = 60;
 
-bool IsCrossRow(std::string const& command);
-
 struct CrossRequest
 {
     char const* error{""};
@@ -31788,8 +31803,6 @@ bool CreatureDeathNote(CreatureDeathBook& book, uint32_t entry, int64_t now);
 
 // True when `entry` is listed: the module does not start a fight with it.
 bool CreaturePullIsSuppressed(CreatureDeathBook const& book, uint32_t entry);
-
-bool IsHuntRow(std::string const& command);
 
 struct HuntRequest
 {
@@ -33266,7 +33279,6 @@ struct EnchantForSpec
 
 // True when the row's first word is `enchant-for` (routed before DoTrade's own
 // grammar, so a malformed row still reaches its own parser and is said so).
-bool IsEnchantForRow(std::string const& command);
 EnchantForSpec ParseEnchantForSpec(std::string const& command);
 
 // What the adapter read. Every field defaults to the refusing answer.
@@ -33385,7 +33397,6 @@ struct CreateCharacterRequest
 
 constexpr unsigned CREATE_CHARACTER_LEVEL_MAX = 60;
 
-bool IsCreateCharacterRow(std::string const& command);
 CreateCharacterRequest ParseCreateCharacterRequest(std::string const& command);
 
 // Whether the core's race id belongs to the Alliance.
@@ -33441,7 +33452,6 @@ unsigned PickCreationAccount(std::vector<CreationAccount> const& accounts, unsig
 // account, and its password is random, made in process and never stored,
 // logged or returned: nobody can log in to it, and a client login, if one is
 // ever wanted, starts from a reset by whoever holds that authority.
-bool IsCreateAccountRow(std::string const& command);
 // The core refuses an account password longer than 16 characters
 // (AccountMgr::CreateAccount answers AOR_PASS_TOO_LONG, MAX_PASS_STR), so the
 // random password this verb makes is exactly that long: the first version made
