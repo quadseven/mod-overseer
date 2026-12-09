@@ -80,10 +80,10 @@ void CheckMs(char const* what, uint32_t got, uint32_t want)
     ++failures;
 }
 
-// The tolerances mod_overseer.cpp passes in, named here so a failure reads as
-// the rule rather than as a number.
+// The adapter's tolerances: the arrived one is still named here (it is the
+// executor's), and the moved one is defined once in the decisions layer.
 constexpr float ARRIVED_YARDS = 40.f;
-constexpr float MOVED_YARDS = 10.f;
+using OverseerDecisions::HEARTH_MOVED_YARDS;
 
 HomeBind At(uint32_t map, float x, float y, float z)
 {
@@ -161,7 +161,7 @@ void ArrivingIsTheOnlySuccess()
     // The row the family would run tonight: one member leaves Eastern Kingdoms
     // and reads back in Ratchet, on the continent its dungeon is on.
     CheckOutcome("landed on the bind point", HearthReadBack(from, home, home, ARRIVED_YARDS,
-                                                            MOVED_YARDS),
+                                                            HEARTH_MOVED_YARDS),
                  HearthOutcome::Arrived);
 
     // AND THIRTY YARDS AWAY ON THE RIGHT MAP IS STILL AN ARRIVAL, which is not
@@ -172,7 +172,7 @@ void ArrivingIsTheOnlySuccess()
     // inn and walked a few steps has arrived.
     HomeBind const insideTheInn = At(1, -1050.f + 30.f, -3665.f, 6.f);
     CheckOutcome("thirty yards from the bind point is still home",
-                 HearthReadBack(from, home, insideTheInn, ARRIVED_YARDS, MOVED_YARDS),
+                 HearthReadBack(from, home, insideTheInn, ARRIVED_YARDS, HEARTH_MOVED_YARDS),
                  HearthOutcome::Arrived);
 }
 
@@ -186,7 +186,7 @@ void NeverHavingLeftIsTheFailureThisExistsToSee()
     // where it was. An interrupt, a silent refusal, or a cast that never
     // started: from here they are one reading, and not one of them is success.
     CheckOutcome("still on the start line", HearthReadBack(from, home, from, ARRIVED_YARDS,
-                                                           MOVED_YARDS),
+                                                           HEARTH_MOVED_YARDS),
                  HearthOutcome::Stayed);
 
     // A pace or two counts as not having moved. The tolerance is tighter than
@@ -195,7 +195,7 @@ void NeverHavingLeftIsTheFailureThisExistsToSee()
     // whether it went anywhere at all is another.
     HomeBind const shuffled = At(0, -5175.f + 4.f, -827.f + 3.f, 496.f);
     CheckOutcome("a pace is not a journey",
-                 HearthReadBack(from, home, shuffled, ARRIVED_YARDS, MOVED_YARDS),
+                 HearthReadBack(from, home, shuffled, ARRIVED_YARDS, HEARTH_MOVED_YARDS),
                  HearthOutcome::Stayed);
 }
 
@@ -210,7 +210,7 @@ void MovingSomewhereNobodyAskedForIsItsOwnAnswer()
     // different words.
     HomeBind const graveyard = At(0, -4900.f, -1000.f, 300.f);
     CheckOutcome("a corpse run is not a hearth",
-                 HearthReadBack(from, home, graveyard, ARRIVED_YARDS, MOVED_YARDS),
+                 HearthReadBack(from, home, graveyard, ARRIVED_YARDS, HEARTH_MOVED_YARDS),
                  HearthOutcome::Elsewhere);
 
     // THE RIGHT COORDINATES ON THE WRONG MAP ARE NOT AN ARRIVAL. Two continents
@@ -221,7 +221,7 @@ void MovingSomewhereNobodyAskedForIsItsOwnAnswer()
     HomeBind const rightSpotWrongContinent = At(0, -1050.f, -3665.f, 6.f);
     CheckOutcome("the map is part of the place",
                  HearthReadBack(from, home, rightSpotWrongContinent, ARRIVED_YARDS,
-                                MOVED_YARDS),
+                                HEARTH_MOVED_YARDS),
                  HearthOutcome::Elsewhere);
 }
 
@@ -232,12 +232,12 @@ void AReadingNobodyTookIsNoneOfTheThree()
     HomeBind const unread;
 
     CheckOutcome("no start line", HearthReadBack(unread, home, home, ARRIVED_YARDS,
-                                                 MOVED_YARDS),
+                                                 HEARTH_MOVED_YARDS),
                  HearthOutcome::Unreadable);
-    CheckOutcome("no home", HearthReadBack(from, unread, home, ARRIVED_YARDS, MOVED_YARDS),
+    CheckOutcome("no home", HearthReadBack(from, unread, home, ARRIVED_YARDS, HEARTH_MOVED_YARDS),
                  HearthOutcome::Unreadable);
     CheckOutcome("nowhere now", HearthReadBack(from, home, unread, ARRIVED_YARDS,
-                                               MOVED_YARDS),
+                                               HEARTH_MOVED_YARDS),
                  HearthOutcome::Unreadable);
 
     // An unread home is map 0 at the origin, and map 0 at the origin is a real
@@ -254,7 +254,7 @@ void AStartLineThatIsAlsoTheFinishCannotBeJudged()
     // answer is that this one cannot be judged at all.
     HomeBind const home = BoundInElwynnOnEasternKingdoms();
     CheckOutcome("home is the start line", HearthReadBack(home, home, home, ARRIVED_YARDS,
-                                                          MOVED_YARDS),
+                                                          HEARTH_MOVED_YARDS),
                  HearthOutcome::Unreadable);
 
     // Which is why the executor refuses it BEFORE the packet. An hour of
