@@ -85,6 +85,8 @@ run_decisions() {
   python3 -B tests/test_share_refusal_contract.py
   # Fails for any tests/test_*.py or tests/replay_*.py named nowhere here.
   python3 -B tests/test_python_tests_are_wired.py
+  # Fails for any tests/*.cpp no check runs, naming the file.
+  python3 -B tests/test_cpp_tests_are_wired.py
 
   # CI and the lane contract both run this function, so the workflow's single
   # step cannot drift from it (#1295). This test enforces that shape.
@@ -116,7 +118,10 @@ run_decisions() {
   scratch_dirs+=("$workdir")
   # Compiled once and linked into every test, as check.decisions.yml does.
   g++ -std=c++17 -Wall -Wextra -Isrc -c src/overseer_decisions.cpp -o "$workdir/overseer_decisions.o"
-  for test_src in tests/test_*.cpp; do
+  # tests/WindowContaminationTest.cpp predates the test_*.cpp naming and keeps
+  # its old name, so the loop names it by hand; anything matching the glob
+  # needs no line here.
+  for test_src in tests/test_*.cpp tests/WindowContaminationTest.cpp; do
     found=1
     name="$(basename "$test_src" .cpp)"
     echo "-- $test_src"
