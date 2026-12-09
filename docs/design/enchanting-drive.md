@@ -234,15 +234,12 @@ guild-bank design-only pass) treats as "design doc + follow-up issue," not
   `SPELL_EFFECT_ENCHANT_ITEM_PRISMATIC` (socketing) - out of scope, not
   reached by anything in the leveling guide.
 
-## Why nothing was implemented in this pass
+## What this pass became
 
-Same reasoning as `mod-overseer#436` and `#439` before it: the C++ half of
-either new drive needs a full AzerothCore + mod-playerbots build to compile
-or verify (not available standalone in this session), and `DriveDisenchant`
-specifically needs verification of a mechanism - server-side loot-window
-resolution with no client - that nothing in this codebase or
-`mod-playerbots` has ever done, per the `gh search code` results above.
-Writing either drive without that verification would be exactly the
-"plausible-looking but unverified" failure mode this project's own history
-warns against. This doc, and the follow-up issue, are the honest deliverable
-for this pass.
+This was a design pass, and the work it describes shipped: `DriveDisenchant` is
+in `src/mod_overseer.cpp` (the item-target cast path and server-side
+loot-window resolution this doc worked out against the real AzerothCore source
+at the pinned SHA). The questions it flagged - the `overseer_command.kind`
+migration, the `disposition.py` disenchant-vs-vendor allocation rule, and the
+temporary/prismatic enchant recipes - are tracked as follow-up work rather than
+held in this doc.
