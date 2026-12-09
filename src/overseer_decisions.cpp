@@ -883,13 +883,19 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
     bool standingOnGround, std::string const& movementStep,
     BelowTerrainObservationLimits const& limits, time_t now)
 {
+    // THE FINITE GUARD AND THE INSTRUMENTATION GATE ARE SEPARATE. A
+    // non-finite coordinate is not a reading at all. The movement flags only
+    // take a reading away from observing when the adapter measured them, so
+    // an unmeasured reading keeps observing and still reaches the sustained
+    // report rather than buying silence with a missing flag (#1604).
+    bool const finiteReading = std::isfinite(reading.z) &&
+                               std::isfinite(reading.terrainZ) &&
+                               std::isfinite(reading.x) &&
+                               std::isfinite(reading.y);
+    bool const measuredNotFalling = MeasuredNotFalling(reading);
     bool const validReading = reading.onOpenMap && reading.terrainValid &&
-                              !standingOnGround &&
-                              !MeasuredNotFalling(reading) &&
-                              std::isfinite(reading.z) &&
-                              std::isfinite(reading.terrainZ) &&
-                              std::isfinite(reading.x) &&
-                              std::isfinite(reading.y);
+                              !standingOnGround && finiteReading &&
+                              !measuredNotFalling;
     if (!validReading || limits.toleranceYards <= 0.f)
     {
         state = BelowTerrainObservationState{};
