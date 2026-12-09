@@ -2955,7 +2955,8 @@ constexpr float DUNGEON_GATHER_PROGRESS_YARDS = 10.0f * DUNGEON_STAGING_STALL_YA
 // the map test answers all five. The distance test is here for the shape every
 // later roster starts in: a member bound at SOME inn on the right map, which is
 // on the right continent and still not somewhere the door can be walked to from.
-constexpr float CAMPAIGN_HOME_TOWN_YARDS = 250.0f;
+// The number itself is OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS, defined
+// beside the rule so the tests that pin it read the same one.
 
 // HOW LONG A MEMBER MAY BE WALKING TO THAT INN BEFORE THE ERRAND IS GIVEN UP.
 //
@@ -41507,11 +41508,11 @@ private:
             return named;
 
         if (!knowsFaction)
-            return OverseerDecisions::FamilyInnOnDoorMap(binds, portal.outsideMapId,
-                                                         CAMPAIGN_HOME_TOWN_YARDS);
-        return OverseerDecisions::UnnamedDoorHomeAnchor(binds, portal.insideMapId,
-                                                        portal.outsideMapId, horde,
-                                                        CAMPAIGN_HOME_TOWN_YARDS);
+            return OverseerDecisions::FamilyInnOnDoorMap(
+                binds, portal.outsideMapId, OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS);
+        return OverseerDecisions::UnnamedDoorHomeAnchor(
+            binds, portal.insideMapId, portal.outsideMapId, horde,
+            OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS);
     }
 
     std::vector<std::string> MembersOwedAHome(std::vector<std::string> const& members,
@@ -41532,8 +41533,8 @@ private:
 
             OverseerDecisions::HomeBind const home = ReadHomeBind(bot);
             OverseerDecisions::CampaignHome const verdict =
-                OverseerDecisions::ReadCampaignHome(home, anchor,
-                                                    CAMPAIGN_HOME_TOWN_YARDS);
+                OverseerDecisions::ReadCampaignHome(
+                    home, anchor, OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS);
             if (!OverseerDecisions::CampaignHomeNeedsRebinding(verdict))
                 continue;
 
@@ -76360,11 +76361,9 @@ private:
         }
     };
 
-    // How far two homes may be apart and still be the same inn. Bigger than
-    // INTERACTION_DISTANCE, because a character that steps around the common
-    // room between two binds has not moved house; far smaller than the gap
-    // between any two inns in the game, so a real move can never read as one.
-    static constexpr float BIND_SAME_SPOT_YARDS = 10.f;
+    // How far two homes may be apart and still be the same inn is
+    // OverseerDecisions::BIND_SAME_SPOT_YARDS, beside the read-back it judges:
+    // bigger than INTERACTION_DISTANCE, far smaller than the gap between inns.
 
     static OverseerDecisions::HomeBind ReadHomeBind(Player* who)
     {
@@ -76513,7 +76512,8 @@ private:
 
         // ---- believe nothing; read the home back ------------------------------
         ev.after = ReadHomeBind(who);
-        ev.outcome = BindReadBack(ev.before, ev.after, ev.standing, BIND_SAME_SPOT_YARDS);
+        ev.outcome = BindReadBack(ev.before, ev.after, ev.standing,
+                                  OverseerDecisions::BIND_SAME_SPOT_YARDS);
         return nullptr;
     }
 
@@ -82939,9 +82939,8 @@ private:
     static constexpr float HEARTH_ARRIVED_YARDS = 40.f;
 
     // ...and how far a character may drift and still count as never having
-    // left. Narrower, because this answers a different question: not "is it
-    // there" but "did it go anywhere at all".
-    static constexpr float HEARTH_MOVED_YARDS = 10.f;
+    // left is OverseerDecisions::HEARTH_MOVED_YARDS. Narrower than the arrival
+    // tolerance, because this answers "did it go anywhere at all".
 
     // What the world needs AFTER the cast time is up: the teleport is applied
     // at the end of the tick the cast completes on (Player::Update wraps itself
@@ -83546,8 +83545,9 @@ private:
             check.ev.now = ReadStandingPlace(bot);
             check.ev.cooldownAtVerdict =
                 check.ev.spellId && bot->HasSpellCooldown(check.ev.spellId) ? 1 : 0;
-            check.ev.verdict = HearthReadBack(check.ev.from, check.ev.home, check.ev.now,
-                                              HEARTH_ARRIVED_YARDS, HEARTH_MOVED_YARDS);
+            check.ev.verdict = HearthReadBack(
+                check.ev.from, check.ev.home, check.ev.now, HEARTH_ARRIVED_YARDS,
+                OverseerDecisions::HEARTH_MOVED_YARDS);
 
             // The hold this row may have placed comes off before the verdict
             // is written, so a character that hearthed does not stand at its
@@ -83714,8 +83714,8 @@ private:
     static constexpr uint32 CAST_WINDOW_CEILING_MS = 40000;
 
     // Drift, not a teleport. A bot with a drive of its own takes a step or two
-    // between the cast and the verdict; the same number HEARTH_MOVED_YARDS is.
-    static constexpr float CAST_MOVED_YARDS = 10.f;
+    // between the cast and the verdict; the tolerance is
+    // OverseerDecisions::CAST_MOVED_YARDS, the same number HEARTH_MOVED_YARDS is.
 
     // How far to look for the object a spell made. Spell::EffectTransmitted
     // places it within the spell's own range of the caster, which for a portal
@@ -84389,8 +84389,8 @@ private:
             if (bot)
             {
                 check.ev.now = ReadStandingPlace(bot);
-                read.placeChanged =
-                    CastPlaceChanged(check.ev.from, check.ev.now, CAST_MOVED_YARDS);
+                read.placeChanged = CastPlaceChanged(
+                    check.ev.from, check.ev.now, OverseerDecisions::CAST_MOVED_YARDS);
 
                 if (check.ev.objectExpected)
                 {
@@ -85106,7 +85106,7 @@ private:
         bool const moved =
             mage && run.way == OverseerDecisions::MageTravelWay::Teleport &&
             OverseerDecisions::CastPlaceChanged(run.from, ReadStandingPlace(mage),
-                                                CAST_MOVED_YARDS);
+                                                OverseerDecisions::CAST_MOVED_YARDS);
         LOG_INFO("module.overseer",
                  "overseer: MAGE TRAVEL RESULT - '{}' cast {} for '{}' and {}", run.mage,
                  MageSpellWord(run.spellId), traveller,
@@ -85406,7 +85406,8 @@ private:
             if (bot)
             {
                 check.now = ReadStandingPlace(bot);
-                read.placeChanged = CastPlaceChanged(check.from, check.now, CAST_MOVED_YARDS);
+                read.placeChanged =
+                    CastPlaceChanged(check.from, check.now, OverseerDecisions::CAST_MOVED_YARDS);
             }
             switch (JudgeCast(read))
             {
@@ -86404,7 +86405,7 @@ private:
     // itself a bot that may have taken a few steps between the click and the
     // verdict - so the tolerance has to absorb two walkers, not one.
     static constexpr float SUMMON_ARRIVED_YARDS = 60.f;
-    static constexpr float SUMMON_MOVED_YARDS = 10.f;
+    // The movement tolerance is OverseerDecisions::SUMMON_MOVED_YARDS.
 
     // How far this executor looks for a stone before saying there is none. The
     // GATE is not this number: the gate is GameObject::GetInteractionDistance,
@@ -88298,8 +88299,9 @@ private:
                 check.ev.deadAtVerdict = summoned->IsAlive() ? 0 : 1;
                 check.ev.inCombatAtVerdict = summoned->IsInCombat() ? 1 : 0;
             }
-            check.ev.verdict = SummonReadBack(check.ev.from, check.ev.at, check.ev.now,
-                                              SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS);
+            check.ev.verdict = SummonReadBack(
+                check.ev.from, check.ev.at, check.ev.now, SUMMON_ARRIVED_YARDS,
+                OverseerDecisions::SUMMON_MOVED_YARDS);
 
             char const* status = "error";
             char const* detail = "";

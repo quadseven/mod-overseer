@@ -14474,6 +14474,37 @@ struct HomeBind
     float z{0.f};
 };
 
+// ------------------------------------------- the read-back tolerances --
+//
+// ONE DEFINITION EACH, AND THE ADAPTER AND ITS TESTS BOTH READ IT HERE. Each
+// read-back below takes its tolerance as an argument, so the number lived in
+// mod_overseer.cpp and was copied into every test that pinned the rule, with a
+// comment confessing the copy. Changing the adapter's number then changed
+// nothing in those tests: they kept passing against the old one, which is the
+// drift this exists to stop. Travel is the precedent - TRAVEL_RATCHET reads
+// its numbers from one named constant so two answers cannot disagree - and
+// these live in the decisions layer because a read-back is a decision, and
+// this header compiles with no core type.
+
+// How far two readings of a home may be apart and still be the same place. A
+// character that stepped across an inn's common room between two binds has
+// not moved house: wider than the interaction distance, far narrower than the
+// gap between any two inns. Three dimensional, because an inn has floors.
+constexpr float BIND_SAME_SPOT_YARDS = 10.f;
+
+// How far a character may drift between the cast and the verdict and still
+// count as never having left. Hearth, cast and summon ask the same question -
+// did it go anywhere at all - and keep the same pace. (Summon's ARRIVAL
+// tolerance is wider, because the thing it arrives at is a walking summoner,
+// but that is a different question and a different number.)
+constexpr float HEARTH_MOVED_YARDS = 10.f;
+constexpr float CAST_MOVED_YARDS = 10.f;
+constexpr float SUMMON_MOVED_YARDS = 10.f;
+
+// How far a home may be from the campaign's own inn and still be that inn:
+// comfortably wider than a town, far narrower than the gap to the next one.
+constexpr float CAMPAIGN_HOME_TOWN_YARDS = 250.f;
+
 enum class BindOutcome
 {
     // The home before, the home after, or where the character was standing
