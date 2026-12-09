@@ -14603,61 +14603,6 @@ enum class BindOutcome
 // executor so the word a test pins is the word a row carries.
 char const* BindOutcomeWord(BindOutcome outcome);
 
-// READ-BACK TOLERANCES: ONE SOURCE.
-//
-// The adapter passes these to the read-back decisions and the tests restate
-// the same numbers. They live here - not in src/mod_overseer.cpp - so the
-// adapter and its tests cannot drift: changing one here fails the test that
-// static_asserts it. Plain constexpr float, no core type, so the decisions
-// check compiles them with no include path into a core. The values are not
-// changed by this ticket; only the definition is moved.
-
-// How far two homes may be apart and still be the same bind. Bigger than
-// INTERACTION_DISTANCE, because a character that steps around the common
-// room between two binds has not moved house; far smaller than the gap
-// between any two inns in the game, so a real move can never read as one.
-constexpr float BIND_SAME_SPOT_YARDS = 10.f;
-
-// How close to the home a character has to read back before it has arrived.
-// Wide, and not because the spell is imprecise:
-// Spell::EffectTeleportUnits lands the character on m_homebindX/Y/Z exactly.
-// It is wide because nothing stands still afterwards. The judgement is taken
-// a margin after the cast ends and the thing being judged is a bot with a
-// drive of its own, so a character that landed at its inn and took a few
-// steps must not read as having gone elsewhere.
-constexpr float HEARTH_ARRIVED_YARDS = 40.f;
-
-// ...and how far a character may drift and still count as never having left.
-// Narrower, because this answers a different question: not "is it there" but
-// "did it go anywhere at all".
-constexpr float HEARTH_MOVED_YARDS = 10.f;
-
-// Drift, not a teleport. A bot with a drive of its own takes a step or two
-// between the cast and the verdict; the same number HEARTH_MOVED_YARDS is.
-constexpr float CAST_MOVED_YARDS = 10.f;
-
-// ARRIVAL IS WIDE AND MOVEMENT IS NARROW, for the reasons HEARTH_*_YARDS
-// gives. Wider than the hearth's forty because the summon point is the
-// summoner's position rather than a fixed bind point, and the summoner is
-// itself a bot that may have taken a few steps between the click and the
-// verdict - so the tolerance has to absorb two walkers, not one.
-constexpr float SUMMON_ARRIVED_YARDS = 60.f;
-// ...and how far it may drift and still count as never having moved.
-constexpr float SUMMON_MOVED_YARDS = 10.f;
-
-// HOW FAR A HOME MAY BE FROM THE CAMPAIGN'S OWN INN AND STILL BE THAT INN.
-//
-// The same argument BIND_SAME_SPOT_YARDS makes, one scale up. That one is ten
-// yards, because a character that stepped across a common room between two
-// binds has not moved house. This is the question one level out: is this home
-// THIS TOWN, or is it somewhere else entirely. Nothing turns on the exact
-// value, because on the map this fires for there is no third answer within a
-// thousand yards of it - the next innkeeper is 940 yards off and belongs to
-// the other faction, and every other settlement is farther still. Two hundred
-// and fifty yards is comfortably wider than a town and far narrower than the
-// gap to the next one, which is precisely the property wanted.
-constexpr float CAMPAIGN_HOME_TOWN_YARDS = 250.0f;
-
 // `standing` is where the character was when the packet went out, because a
 // home that did not move is only good news if it was already here. Distance is
 // compared in three dimensions: an inn has floors.

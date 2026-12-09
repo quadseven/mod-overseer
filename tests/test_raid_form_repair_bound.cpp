@@ -5,9 +5,8 @@
  * never walked, and a walk that failed on the way never arrived, so one seat
  * could hold the whole order in IDLE with no end.
  *
- * Compiled against src/overseer_decisions.cpp and nothing else; the gate's
- * module (src/overseer_raid_prep_gates.h, #1840) and the adapter's wiring are
- * pinned by reading their source.
+ * Compiled against src/overseer_decisions.cpp and nothing else; the adapter's
+ * wiring is pinned by reading its source.
  */
 
 #include "overseer_decisions.h"
@@ -93,19 +92,18 @@ int main()
           RaidPreFormRepairStep(40, floor, RAID_HOLD_WAIT_SECONDS, false, false) ==
               RaidFormRepairStep::Unmovable);
 
-    // The gate's bookkeeping lives in the Raid Preparation Gates module
-    // (#1840); its multi-poll behaviour is proven in test_raid_prep_gates.cpp.
-    // These pins check the module asks the decision, latches each give-up
-    // branch, and runs its clock from the first poll it held to the first it
-    // did not; and that the adapter feeds it the seats and applies its answer.
-    std::ifstream moduleIn("src/overseer_raid_prep_gates.h");
-    std::string const module((std::istreambuf_iterator<char>(moduleIn)),
+    // The adapter: the gate asks the decision, holds the order only on a walk,
+    // marks a seat given up on as done, releases only its own repair aim, and
+    // runs its clock from the first poll it held to the first it did not.
+    std::ifstream in("src/mod_overseer.cpp");
+    std::string const source((std::istreambuf_iterator<char>(in)),
                              std::istreambuf_iterator<char>());
-    std::string const gate = Between(module, "inline RaidPrepEffects StepPreFormRepairGates(",
-                                     "inline RaidPrepEffects StepBagRoomGates(");
-    Check("the pre-FORM repair gate is found in the module", !gate.empty());
+    std::string const gate =
+        Between(source, "REPAIR BEFORE FORM.", "// BAG ROOM BEFORE FORM (#1461).");
+    Check("the pre-FORM repair gate is found in the adapter", !gate.empty());
     Check("the gate asks RaidPreFormRepairStep",
-          Has(gate, "RaidPreFormRepairStep(") && Has(gate, "held"));
+          Has(gate, "RaidPreFormRepairStep(") && Has(gate, "repairGateHeld"));
+    Check("the gate reads whether the module steers the seat", Has(gate, "Steerable(member)"));
     Check("an unmovable seat is named and marked done",
           Has(gate, "RaidFormRepairStep::Unmovable") && Has(gate, "does not steer it"));
     Check("a timed-out walk is named and marked done",
@@ -114,43 +112,26 @@ int main()
     // later poll skips it rather than naming it again. Each is read from its own
     // test to its own continue, so the insert in the other branch or in the
     // repair path below cannot stand in for a missing one.
-    std::string const unmovableBranch =
-        Between(gate, "if (step == RaidFormRepairStep::Unmovable)", "continue;");
+    std::string const unmovableBranch = Between(
+        gate, "if (repairStep == OverseerDecisions::RaidFormRepairStep::Unmovable)", "continue;");
     Check("the unmovable branch is found", !unmovableBranch.empty());
     Check("the unmovable branch marks the seat done for the order",
-          Has(unmovableBranch, "state.repairAttempted.insert(seat.name);") &&
-              Has(unmovableBranch, "releaseRepairIfCurrent = true;"));
-    std::string const timedOutBranch =
-        Between(gate, "if (step == RaidFormRepairStep::TimedOut)", "continue;");
+          Has(unmovableBranch, "run.repairAttempted.insert(name);"));
+    std::string const timedOutBranch = Between(
+        gate, "if (repairStep == OverseerDecisions::RaidFormRepairStep::TimedOut)", "continue;");
     Check("the timed-out branch is found", !timedOutBranch.empty());
     Check("the timed-out branch marks the seat done for the order",
-          Has(timedOutBranch, "state.repairAttempted.insert(seat.name);") &&
-              Has(timedOutBranch, "releaseRepairIfCurrent = true;"));
-    Check("only a walk holds the order", Has(gate, "if (step == RaidFormRepairStep::Walk)"));
-    Check("the clock starts on the first poll the gate holds",
-          Has(gate, "else if (!state.repairGateSince)") &&
-              Has(gate, "state.repairGateSince = reading.now;"));
-    Check("the clock clears on the first poll the gate does not hold",
-          Has(gate, "if (!effects.hold)\n        state.repairGateSince = 0;"));
-    Check("the clock lives on the run's gate state", Has(module, "std::time_t repairGateSince{0};"));
-
-    std::ifstream in("src/mod_overseer.cpp");
-    std::string const source((std::istreambuf_iterator<char>(in)),
-                             std::istreambuf_iterator<char>());
-    std::string const adapter =
-        Between(source, "REPAIR BEFORE FORM.", "// BAG ROOM BEFORE FORM (#1461).");
-    Check("the pre-FORM repair gate is found in the adapter", !adapter.empty());
-    Check("the adapter delegates to the module",
-          Has(adapter, "OverseerDecisions::RaidPrepGateKind::PreFormRepair") &&
-              Has(adapter, "StepPrepGates(run.prep, formRepair)"));
-    Check("the adapter reads whether the module steers the seat",
-          Has(adapter, "Steerable(member)"));
-    Check("the run holds only while the module holds",
-          Has(adapter, "bool const repairPending = formRepairEffects.hold;"));
+          Has(timedOutBranch, "run.repairAttempted.insert(name);"));
     Check("only the gate's own repair aim is released",
-          Has(source, "_travelAims.ReleaseIfCurrent(name, \"repair\", effect.reason);"));
-    Check("the gate state lives on the run",
-          Has(source, "OverseerDecisions::RaidPrepGateState prep;"));
+          Has(gate, "ReleaseIfCurrent(name, \"repair\""));
+    Check("only a walk holds the order",
+          Has(gate, "if (repairStep == OverseerDecisions::RaidFormRepairStep::Walk)"));
+    Check("the clock starts on the first poll the gate holds",
+          Has(gate, "else if (!run.repairGateSince)") &&
+              Has(gate, "run.repairGateSince = std::time(nullptr);"));
+    Check("the clock clears on the first poll the gate does not hold",
+          Has(gate, "if (!repairPending)\n                run.repairGateSince = 0;"));
+    Check("the clock lives on the run", Has(source, "time_t repairGateSince{0};"));
 
     if (failures)
         return 1;

@@ -211,35 +211,19 @@ void ThePrePullHoldIsWiredIntoTheRun()
           Has(body, "cannot log pre-pull"));
     Check("the hold is gated on the boss decision",
           Has(body, "RaidPullRepairDecision(bossesDone, false, 0, 300) !=\n"
-                    "                                  OverseerDecisions::RaidPullRepairAction::Ignore"));
-    Check("the run delegates the hold to the prep gates module (#1840)",
-          Has(body, "OverseerDecisions::RaidPrepGateKind::PrePull") &&
-              Has(body, "StepPrepGates(run.prep, pull)"));
-    Check("the brain change is the module's answer",
-          Has(body, "bool const shouldPause = pullEffects.pauseBrain;"));
-    Check("a seat at a repairer pays through the ordinary verb",
-          Has(source, "answer = DoRepair(member, \"all\", status, evidence);"));
-    Check("a seat that cannot pay is logged", Has(source, "could not repair '{}'"));
-
-    // The pull's decisions live in the module: the hold reads every seat, each
-    // seat steps through the seat decision, the clock is read once per poll,
-    // and the brain pauses only while held and not timed out.
-    std::ifstream moduleIn("src/overseer_raid_prep_gates.h");
-    std::stringstream moduleText;
-    moduleText << moduleIn.rdbuf();
-    std::string const module = moduleText.str();
-    std::size_t const pullAt = module.find("inline RaidPrepEffects StepPrePullGates(");
-    Check("the module's pre-pull gate exists", pullAt != std::string::npos);
-    std::string const pull = pullAt == std::string::npos ? "" : module.substr(pullAt);
-    Check("the hold reads every seat", Has(pull, "RaidPullRepairForSeats("));
-    Check("each seat steps through the seat decision", Has(pull, "RaidPullSeatRepairStep("));
+                    "                    OverseerDecisions::RaidPullRepairAction::Ignore"));
+    Check("the hold reads every seat", Has(body, "RaidPullRepairForSeats("));
+    Check("each seat steps through the seat decision", Has(body, "RaidPullSeatRepairStep("));
     Check("the wall clock is read once per poll",
-          Has(pull, "long const held = long(reading.now - state.prePullSince);"));
+          Has(body, "long const heldNow = long(std::time(nullptr) - run.repairHoldSince);"));
+    Check("a seat at a repairer pays through the ordinary verb",
+          Has(body, "DoRepair(member, \"all\", status, evidence)"));
+    Check("a seat that cannot pay is logged", Has(body, "could not repair '{}'"));
     Check("the end of the hold is logged as a timeout or as complete",
-          Has(pull, "timed out after 300 seconds") &&
-              Has(pull, "complete - every seat is at or above"));
+          Has(body, "timed out after 300 seconds") &&
+              Has(body, "complete - every seat is at or above"));
     Check("the brain pauses only while held and not timed out",
-          Has(pull, "bool const shouldPause = effects.hold && !holdTimedOut;"));
+          Has(body, "bool const shouldPause = repairHold && !repairHoldTimedOut;"));
 }
 
 void CheckString(char const* what, std::string const& got, std::string const& want)
@@ -331,19 +315,12 @@ void TheConsumableUseIsWiredIntoThePullHold()
     Check("the consumable pass exists", at != std::string::npos);
     std::size_t const end = at == std::string::npos ? at : source.find("RaidClearStall(", at);
     std::string const body = end == std::string::npos ? "" : source.substr(at, end - at);
+    Check("the pass reads the decision", Has(body, "RaidSeatConsumableStep("));
+    Check("the pass holds the pull", Has(body, "consumableHold = true;"));
     Check("a use is logged with the boss",
           Has(body, "overseer: raid run for family '{}': {} used {} before {}"));
-    Check("a busy seat has not tried the item",
-          Has(body, "run.prep.consumableTried[effect.name].insert(effect.itemEntry);"));
-    // The decision, the hold, and the once-only line live in the module (#1840).
-    std::ifstream moduleIn("src/overseer_raid_prep_gates.h");
-    std::stringstream moduleText;
-    moduleText << moduleIn.rdbuf();
-    std::string const module = moduleText.str();
-    Check("the pass reads the decision", Has(module, "RaidSeatConsumableStep("));
-    Check("the pass holds the pull", Has(module, "consumableHold = true;"));
-    Check("nothing to use is logged", Has(module, "has nothing to use"));
-    Check("the hold includes the consumable pass", Has(module, "consumableHold;"));
+    Check("nothing to use is logged", Has(body, "has nothing to use"));
+    Check("the hold includes the consumable pass", Has(body, "consumableHold;"));
     Check("the use goes through the core handler",
           source.find("session->HandleUseItemOpcode(raw);",
                       source.find("static char const* UseRaidConsumable")) != std::string::npos);
@@ -1199,18 +1176,12 @@ void TheAdapterLogsAndWalksTheBagGate()
     std::stringstream text;
     text << in.rdbuf();
     std::string const source = text.str();
+    Check("the adapter logs each seat's free slots",
+          Has(source, "overseer: raid run for family '{}': free slots {} {}"));
     Check("the adapter reads the gate's floor from config",
           Has(source, "Overseer.Raid.FreeSlotFloor"));
-    Check("the adapter delegates the bag gate to the prep gates module (#1840)",
-          Has(source, "OverseerDecisions::RaidPrepGateKind::BagRoom"));
-    std::ifstream moduleIn("src/overseer_raid_prep_gates.h");
-    std::stringstream moduleText;
-    moduleText << moduleIn.rdbuf();
-    std::string const module = moduleText.str();
-    Check("the gate logs each seat's free slots",
-          Has(module, "\"': free slots \" + seat.name + \" \" +"));
-    Check("each seat steps through the bag decision", Has(module, "RaidSeatBagStep("));
-    Check("the pull hold reads every seat", Has(module, "RaidBagHold("));
+    Check("each seat steps through the bag decision", Has(source, "RaidSeatBagStep("));
+    Check("the pull hold reads every seat", Has(source, "RaidBagHold("));
 }
 
 void TheAdapterArmsTheRunsWing()

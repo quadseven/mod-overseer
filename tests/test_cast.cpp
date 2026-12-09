@@ -41,7 +41,6 @@ using OverseerDecisions::JudgeCast;
 using OverseerDecisions::ParseCastRequest;
 using OverseerDecisions::TownRetry;
 using OverseerDecisions::TownRetryWord;
-using OverseerDecisions::CAST_MOVED_YARDS;
 
 namespace CastRefusal = OverseerDecisions::CastRefusal;
 
@@ -49,12 +48,6 @@ namespace
 {
 
 int failures = 0;
-
-// Pin the tolerance the adapter passes to CastPlaceChanged. If the shared
-// constant moves, this test fails to compile instead of silently passing with
-// the wrong number.
-static_assert(OverseerDecisions::CAST_MOVED_YARDS == 10.f,
-              "CAST_MOVED_YARDS moved; the test that pins it must move with it");
 
 void Check(char const* what, bool got, bool want)
 {
