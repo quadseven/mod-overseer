@@ -70913,6 +70913,9 @@ private:
             // The next row for a death knight settled on a deck lets it go
             // first, whatever the row then does (2026-10-09).
             LiftDeckSettleForRow(targetName, player, kind);
+            // The Is*Row vocabulary tested below is declared in ONE place, in
+            // the order this chain tests it: "the command-kind dispatch
+            // vocabulary" in overseer_decisions.h (#1872).
             if (kind == "naturalize")
                 // BEFORE the online test, and the only kind that is: its
                 // target may be offline, and when it is online it is logged
