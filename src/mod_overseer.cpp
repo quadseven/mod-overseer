@@ -83104,8 +83104,8 @@ private:
     // subject. A member's TYPE has to be complete where the member is declared -
     // only function bodies are compiled as if the class were finished - and
     // HearthCheck is defined in this section. Putting the vector up there
-    // compiles nowhere, and no pull request in this repository compiles this
-    // file (#288), so it would have been found on main.
+    // compiles nowhere, so getting it wrong is caught by the adapter check
+    // on pull requests rather than on main.
     std::vector<HearthCheck> _pendingHearths;
 
     static void HearthPlace(std::ostringstream& o, OverseerDecisions::HomeBind const& p)
@@ -86675,8 +86675,8 @@ private:
     // complete where the member is declared - only function bodies are compiled
     // as if the class were finished - and SummonCheck is defined in this
     // section. The hearth section says the same thing about its own vector, and
-    // it says it because no pull request in this repository compiles this file
-    // (#288), so getting it wrong is found on main and not in review.
+    // it says it because the adapter check compiles this file on pull
+    // requests, so getting it wrong is caught in review rather than on main.
     std::vector<SummonCheck> _pendingSummons;
 
     static void SummonPlace(std::ostringstream& o, OverseerDecisions::HomeBind const& p)
