@@ -204,6 +204,7 @@
  */
 
 #include "AccountMgr.h"
+#include "AllCommandScript.h"
 #include "AuctionHouseMgr.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
@@ -396,6 +397,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -4483,6 +4485,109 @@ std::string LootSourceName(Player const* looter, ObjectGuid source)
         return t ? t->Name1 : "";
     }
     return "";
+}
+
+// THE OPERATOR'S OWN GRANT, NOTED (mod-overseer#964). The watch and the store
+// pair up here. The pinned core hands every matched dot-command to
+// OnTryExecuteCommand (ChatCommand.cpp) before it runs, on the thread that
+// will run it; OverseerCommandScript notes there that the operator's additem
+// verb is in flight, and Player::StoreNewItem calls the module's store hook on
+// that same thread while it lands the item (PlayerStorage.cpp), which is where
+// the successful post-store record is read. Neither moment proves anything
+// alone: the store hook fires for every earned store in the world, and a
+// parsed command is not a grant. Together they are the trusted producer the
+// retired kind='gm' rows never were - a record is written only when an
+// operator's command actually put an item in a character's bags, with the
+// recipient, entry and count read off the item that landed.
+//
+// The note is keyed by thread because the pairing is the same thread: the
+// command runs synchronously, so the next store on that thread is the
+// command's or there is none, and a loot on a map thread never sees it. A
+// watched command that fails (a bad id, no room, an offline target) stores
+// nothing and the note dies at the watch window's edge
+// (OverseerDecisions::OperatorGrantWatchSeconds), so nothing later on the
+// thread is labelled by it. The watch is audit-only in both directions: the
+// hook always answers true, adds no permission and vetoes nothing, and this
+// module still grants nothing (tests/test_natural_only.cpp).
+struct InFlightOperatorGrant
+{
+    std::string invoker;
+    std::time_t notedAt = 0;
+};
+
+std::mutex g_operatorGrantMutex;
+std::unordered_map<std::thread::id, InFlightOperatorGrant> g_operatorGrants;
+
+void NoteOperatorAdditemInFlight(std::string invoker)
+{
+    std::lock_guard<std::mutex> guard(g_operatorGrantMutex);
+    std::time_t const now = std::time(nullptr);
+    // Nothing lives past the window, so the map holds at most one live entry
+    // per thread that has run a watched command.
+    for (auto it = g_operatorGrants.begin(); it != g_operatorGrants.end();)
+    {
+        if (!OverseerDecisions::OperatorGrantStillFresh(it->second.notedAt, now))
+            it = g_operatorGrants.erase(it);
+        else
+            ++it;
+    }
+    g_operatorGrants[std::this_thread::get_id()] =
+        InFlightOperatorGrant{std::move(invoker), now};
+}
+
+// The watch on this thread, consumed: exactly one store is ever matched to a
+// command, and an expired note reads back empty like a missing one.
+InFlightOperatorGrant TakeOperatorAdditemInFlight()
+{
+    std::lock_guard<std::mutex> guard(g_operatorGrantMutex);
+    std::time_t const now = std::time(nullptr);
+    auto it = g_operatorGrants.find(std::this_thread::get_id());
+    if (it == g_operatorGrants.end())
+        return {};
+    InFlightOperatorGrant grant = std::move(it->second);
+    g_operatorGrants.erase(it);
+    if (!OverseerDecisions::OperatorGrantStillFresh(grant.notedAt, now))
+        return {};
+    return grant;
+}
+
+// The durable intervention thought. Roster-gated through RecordEvent like
+// every other recorded kind: the thought store exists for the roster's
+// characters, and a repair to a character off the roster is no more the
+// overseer's business than that character's loot is.
+void RecordOperatorIntervention(Player* recipient, Item* item, uint32 count)
+{
+    if (!recipient || !item)
+        return;
+    InFlightOperatorGrant const grant = TakeOperatorAdditemInFlight();
+    if (grant.invoker.empty())
+        return;
+    ItemTemplate const* proto = item->GetTemplate();
+    if (!proto)
+        return;
+    uint32 const itemGuid = item->GetGUID().GetCounter();
+    // Authorized because only the watch marks a record; completed because the
+    // item is in the bags - a command that failed never reached this hook.
+    OverseerDecisions::OperatorRepairRecord record;
+    record.operatorAuthorized = true;
+    record.completed = true;
+    record.recipient = recipient->GetName();
+    record.entry = item->GetEntry();
+    record.count = count;
+    record.recordId = "item:" + std::to_string(itemGuid);
+    OverseerDecisions::RepairThought const thought =
+        OverseerDecisions::OperatorRepairThoughtFor(record);
+    if (!thought.write)
+        return;
+    EventExtra extra;
+    extra.subjectQuality = proto->Quality;
+    extra.subjectItemLevel = proto->ItemLevel;
+    extra.itemGuid = itemGuid;
+    extra.via = OverseerDecisions::OperatorRepairKind::Via;
+    extra.source = grant.invoker;
+    OverseerDecisions::FitItemStoryColumn(extra.source);
+    RecordEvent(recipient, OverseerDecisions::OperatorRepairKind::Intervention,
+                item->GetEntry(), proto->Name1, "granted by the operator", extra);
 }
 
 // Record a loot or a roll won. `via` is ItemVia::Loot, Need or Greed.
@@ -8694,6 +8799,10 @@ public:
     void OnPlayerStoreNewItem(Player* player, Item* item, uint32 count) override
     {
         NoteStoredItem(player, item, count);
+        // The successful post-store record of an operator's additem, when one
+        // is in flight on this thread; every other store reads back empty and
+        // is attributed exactly as before.
+        RecordOperatorIntervention(player, item, count);
     }
 
     // A LOOT (#567). Player::StoreLootItem calls this after the item is in the
@@ -95425,6 +95534,40 @@ public:
     }
 };
 
+// THE WATCH ON THE OPERATOR'S OWN VERB (mod-overseer#964). The pinned core
+// hands every matched dot-command here before it runs, on the thread that
+// will run it (ChatCommand.cpp's OnTryExecuteCommand dispatch), so this is
+// the moment an intervention's provenance is knowable. Audit-only, in both
+// directions: it reads who is running additem and notes it, and it always
+// answers true. It adds no permission - a session the core would refuse is
+// refused exactly as before - and it vetoes nothing, so a watched command
+// runs precisely as the core would have run it unwatched. The note is
+// consumed by a successful store, in RecordOperatorIntervention, which is
+// the only thing that reads it. See docs/plans/964-operator-repair-thought.md.
+class OverseerCommandScript : public AllCommandScript
+{
+public:
+    OverseerCommandScript() : AllCommandScript("OverseerCommandScript") {}
+
+    bool OnTryExecuteCommand(ChatHandler& handler, std::string_view cmdStr) override
+    {
+        WorldSession* session = handler.GetSession();
+        if (OverseerDecisions::OperatorAdditemIsWatched(
+                std::string(cmdStr), handler.IsConsole(),
+                session && session->GetSecurity() >= SEC_GAMEMASTER))
+        {
+            std::string const invoker = handler.IsConsole()
+                ? std::string("console")
+                : (session && session->GetPlayer()
+                       ? std::string(session->GetPlayer()->GetName())
+                       : std::string("operator"));
+            NoteOperatorAdditemInFlight(invoker);
+        }
+        // Audit-only: the answer is always yes, whatever was watched.
+        return true;
+    }
+};
+
 void Addmod_overseerScripts()
 {
     // Install the crash trace before constructing scripts or starting module work.
@@ -95447,4 +95590,5 @@ void Addmod_overseerScripts()
     new OverseerAuraScript();
     new OverseerAuctionScript();
     new OverseerDatabaseScript();
+    new OverseerCommandScript();
 }

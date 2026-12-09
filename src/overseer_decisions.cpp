@@ -26585,6 +26585,33 @@ bool ParseGmAdditem(std::string const& command, unsigned& entry, unsigned& count
     return true;
 }
 
+bool OperatorAdditemIsWatched(std::string const& commandText, bool console,
+                              bool gameMasterSession)
+{
+    if (!console && !gameMasterSession)
+        return false;
+    std::vector<std::string> words;
+    for (std::string const& w : SplitOn(TrimAscii(commandText), ' '))
+        if (!TrimAscii(w).empty())
+            words.push_back(TrimAscii(w));
+    if (words.empty() || LowerAscii(words[0]) != "additem")
+        return false;
+    // The core resolves ".additem set ..." to the gear-set invoker by the
+    // same second word, so the two agree on which verb this is.
+    if (words.size() >= 2 && LowerAscii(words[1]) == "set")
+        return false;
+    return true;
+}
+
+bool OperatorGrantStillFresh(std::time_t notedAt, std::time_t now)
+{
+    if (notedAt < 0)
+        return false;
+    if (now < notedAt)
+        return false;   // a watch never runs backward
+    return now - notedAt < OperatorGrantWatchSeconds;
+}
+
 GmAttribution GmIssuedInstancesOf(std::string const& target, std::vector<GmIssue> const& issues,
                                   std::vector<GmHolding> const& familyHoldings)
 {

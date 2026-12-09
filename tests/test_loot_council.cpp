@@ -712,6 +712,58 @@ void AnOperatorRepairIsAnAttributedIntervention()
     Expect(!OperatorRepairThoughtFor(r).write, "a repair with no record id writes nothing");
 }
 
+void AnOperatorAdditemWatchMarksOnlyTheOperatorVerb()
+{
+    Expect(OperatorAdditemIsWatched("additem 21841", false, true),
+           "a game master's plain additem is watched");
+    Expect(OperatorAdditemIsWatched("ADDITEM Ugga 21841 2", false, true),
+           "the verb is read case-insensitively");
+    Expect(OperatorAdditemIsWatched("additem   21841", true, false),
+           "the console's additem is watched, extra spaces and all");
+    Expect(!OperatorAdditemIsWatched("additem 21841", false, false),
+           "a session below the game-master line is never watched");
+    Expect(!OperatorAdditemIsWatched("additem set 6719", true, true),
+           "the gear-set verb is not watched");
+    Expect(!OperatorAdditemIsWatched("additem set 6719", false, false),
+           "the gear-set verb is not watched for anyone");
+    Expect(!OperatorAdditemIsWatched("tele group 1", true, true),
+           "another verb is not watched");
+    Expect(!OperatorAdditemIsWatched("", true, true),
+           "an empty command text is not watched");
+    Expect(OperatorAdditemIsWatched("additem", true, true),
+           "a bare additem is watched, and its note dies unused when the verb fails its usage line");
+
+    std::time_t const noted = 1'000'000;
+    Expect(OperatorGrantStillFresh(noted, noted),
+           "a watch is fresh at the moment it is noted");
+    Expect(OperatorGrantStillFresh(noted, noted + OperatorGrantWatchSeconds - 1),
+           "a watch is fresh inside its window");
+    Expect(!OperatorGrantStillFresh(noted, noted + OperatorGrantWatchSeconds),
+           "a watch dies at its window's edge");
+    Expect(!OperatorGrantStillFresh(noted, noted + 10 * OperatorGrantWatchSeconds),
+           "a watch is long dead after its window");
+    Expect(!OperatorGrantStillFresh(noted, noted - 1), "a watch never runs backward");
+    Expect(!OperatorGrantStillFresh(-1, noted), "a watch with no note time is never fresh");
+
+    // The composed path the module runs: the watch marks who ordered it, the
+    // store proves it landed, the record is built from the item that landed,
+    // and the decision answers the intervention's attribution - never the
+    // character's own earned kind.
+    OperatorRepairRecord fromStore;
+    fromStore.operatorAuthorized = true;   // only the watch marks it
+    fromStore.completed = true;            // the item is in the bags
+    fromStore.recipient = "Ugga";
+    fromStore.entry = 21841;
+    fromStore.count = 1;
+    fromStore.recordId = "item:4711";
+    RepairThought const thought = OperatorRepairThoughtFor(fromStore);
+    Expect(thought.write, "a watched, stored repair writes");
+    Expect(thought.kind == OperatorRepairKind::Intervention &&
+               thought.via == OperatorRepairKind::Via && thought.character == "Ugga" &&
+               thought.recordId == "item:4711",
+           "the written thought is the intervention's, for the named recipient");
+}
+
 void SeatRoles()
 {
     Expect(GearRoleForSeat(1, "tank") == GearRole::Tank, "a tank seat tanks");
@@ -944,6 +996,7 @@ int main()
     MandatedBindOnPickupRollsAreExclusive();
     AMandateEndsOnlyInTheNamedHands();
     AnOperatorRepairIsAnAttributedIntervention();
+    AnOperatorAdditemWatchMarksOnlyTheOperatorVerb();
     SeatRoles();
     TheSteerSaysWhichGateTurnedARollAway();
     KeysAndJson();

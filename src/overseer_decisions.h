@@ -8377,6 +8377,29 @@ constexpr std::size_t MaxNameLength = 12;
 
 RepairThought OperatorRepairThoughtFor(OperatorRepairRecord const& record);
 
+// The watch that gives an intervention record its provenance, read at the
+// pinned core's own pre-execution hook (OnTryExecuteCommand, ChatCommand.cpp,
+// dispatched before the command runs on the invoker's thread). The command
+// text arrives with the leading dot already off. True only for the plain
+// additem verb run by the console or a game-master session - the same line
+// the core's default RBAC puts the verb under and the line the camera
+// observer gate already uses. A member cannot produce this: their sessions
+// run below the line, and a watch is a reading of who typed the command, not
+// a new permission. "additem set", the gear-set verb, is told apart the same
+// way the core resolves it, by the second word, and is not watched: its
+// stores are a wholesale hand-out, not a repair, and a store it makes is
+// left unattributed rather than guessed at.
+bool OperatorAdditemIsWatched(std::string const& commandText, bool console,
+                              bool gameMasterSession);
+
+// How long a noted watch stays meaningful. The command runs synchronously on
+// the invoker's thread, so the store that belongs to it lands at once; a
+// watch that outlived its command could only ever label a store that is not
+// the command's, so it dies at the window's edge.
+constexpr int OperatorGrantWatchSeconds = 5;
+
+bool OperatorGrantStillFresh(std::time_t notedAt, std::time_t now);
+
 // The row key: "roll:<roll item guid>" for a group-loot roll, and
 // "ml:<creature raw guid>:<loot slot>" for a master-loot drop.
 std::string LootCouncilRollKey(std::uint64_t rollItemGuid);
