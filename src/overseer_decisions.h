@@ -7120,6 +7120,66 @@ bool KindSharesChatTrigger(std::string const& kind);
 bool HoldForSharedTrigger(std::vector<std::string>& sentThisPoll, std::string const& kind,
                           std::string const& targetName, std::string const& command);
 
+// -------------------- the command-kind dispatch vocabulary (#1872) --
+//
+// ONE PLACE FOR "WHAT KIND OF ROW IS THIS?". DeliverPendingCommands in
+// mod_overseer.cpp asks that question down a single chain of `kind` tests, and
+// every Is*Row classifier it consults is declared below, in the order the
+// chain tests them. THE ORDER IS THE CONTRACT: a `job` row that is a
+// create-account is tested before the plain `job` row, and a `cast` row that is
+// a learn before the plain cast, so this list is the chain's own shape read
+// from the other end. A new kind or sub-verb is one line here and one branch
+// there.
+//
+// It is kept here, rather than beside each parser as it was, because those
+// declarations were spread over thirty thousand lines: a reader of the chain
+// could not see the vocabulary, and a reader of one classifier could not see
+// what else the chain tests. The parsers and their request structs stay where
+// they are, beside the grammar they read.
+//
+// IsRenameRow is tested twice, once for a target that is offline and once for
+// one in the world, and is listed once at its first test.
+bool IsCreateAccountRow(std::string const& command);
+bool IsCreateCharacterRow(std::string const& command);
+bool IsRenameRow(std::string const& command);
+bool IsRetireRow(std::string const& command);
+// True when the row's first word is `enchant-for` (routed before DoTrade's own
+// grammar, so a malformed row still reaches its own parser and is said so).
+bool IsEnchantForRow(std::string const& command);
+// First word is `use-portal`. A malformed row still reaches the parser.
+bool IsPortalUseRow(std::string const& command);
+// First word is one of the two verbs. A malformed row still reaches the
+// parser and is refused in its words.
+bool IsQuestUseRow(std::string const& command);
+bool IsCrossRow(std::string const& command);
+bool IsPartyWalkRow(std::string const& command);
+bool IsHuntRow(std::string const& command);
+bool IsSpawnWalkRow(std::string const& command);
+bool IsDestroyRow(std::string const& command);
+// Is this `kind='mail'` row the walk rather than one of DoMail's five verbs?
+// Decided on the first word only, so a malformed walk still reaches the walk's
+// own parser and is refused with the walk's own sentence.
+bool IsMailWalkRow(std::string const& command);
+bool IsVendorWalkRow(std::string const& command);
+bool IsTrainerWalkRow(std::string const& command);
+bool IsUnlearnSkillRow(std::string const& command);
+bool IsWeaponTrainRow(std::string const& command);
+// Is this `cast` row an item-use row rather than a spell-id row? True only when
+// the first word is exactly `use`. Deliberately NOT "does it contain a colon" or
+// "is the first character not a digit": a malformed spell id must keep reaching
+// ParseCastRequest, whose sentences already say what a cast row looks like.
+bool IsLearnRow(std::string const& command);
+bool IsBattlegroundQueueRow(std::string const& command);
+bool IsBattlegroundLeaveRow(std::string const& command);
+bool IsPartyUpRow(std::string const& command);
+bool IsPartyDisbandRow(std::string const& command);
+// `leave-group` on kind='guild', alone on the row.
+bool IsLeaveGroupRow(std::string const& command);
+// Is this `guild` row the finder run rather than a DoGuild verb? On the first
+// word, the way a walk rides `mail` and `cast`, so no ENUM migration is needed.
+bool IsGuildFinderRow(std::string const& command);
+// ------------------------- end of the dispatch vocabulary --
+
 // ------------------------------------------------------------- gear (#145) --
 //
 // WHAT AN ITEM IS WORTH TO ONE CHARACTER, AND WHETHER IT MAY WEAR IT AT ALL.
@@ -8837,7 +8897,6 @@ std::vector<size_t> ChooseJunkToSell(std::vector<JunkItem> const& items, size_t 
 // core flags as not user-destroyable, a non-empty bag, an item being looted,
 // and anything a quest still needs (QuestItemStillNeeded, for every class,
 // not only class 12).
-bool IsDestroyRow(std::string const& command);
 
 struct DestroySpec
 {
@@ -9084,10 +9143,6 @@ float QuestUseCreatureReach(float spellMaxRangeYards);
 // tamed their beast by the end. The window (CastVerifyWindowMs) and the hold
 // that keeps the hunter still are taken from this, so both cover the channel.
 uint32_t QuestUseSpellMs(uint32_t castMs, uint32_t channelMs);
-
-// First word is one of the two verbs. A malformed row still reaches the
-// parser and is refused in its words.
-bool IsQuestUseRow(std::string const& command);
 
 struct QuestUseRequest
 {
@@ -14216,7 +14271,6 @@ struct RenameRequest
     std::string error;  // the refusal literal when not ok
 };
 
-bool IsRenameRow(std::string const& command);
 RenameRequest ParseRenameRequest(std::string const& command);
 
 // WHEN A RENAME IS REFUSED. The core's rename logs an online character out,
@@ -14363,7 +14417,6 @@ struct RetireRequest
     std::string error;  // the refusal literal when not ok
 };
 
-bool IsRetireRow(std::string const& command);
 RetireRequest ParseRetireRequest(std::string const& command);
 
 // The realm's highest NATURAL level when the operator approved this: nobody
@@ -20075,9 +20128,6 @@ TownRetry CastRefusalRetry(std::string const& detail);
 constexpr char const* USE_PORTAL_VERB = "use-portal";
 constexpr std::uint32_t SPELLCASTER_OBJECT_TYPE = 22;
 
-// First word is `use-portal`. A malformed row still reaches the parser.
-bool IsPortalUseRow(std::string const& command);
-
 struct PortalUseRequest
 {
     bool ok{false};
@@ -20244,12 +20294,6 @@ struct LearnRequest
     char const* error{""};
 };
 
-// Is this `cast` row an item-use row rather than a spell-id row? True only when
-// the first word is exactly `use`. Deliberately NOT "does it contain a colon" or
-// "is the first character not a digit": a malformed spell id must keep reaching
-// ParseCastRequest, whose sentences already say what a cast row looks like.
-bool IsLearnRow(std::string const& command);
-
 LearnRequest ParseLearnRequest(std::string const& command);
 
 // ------------------------------------------ weapon training (wow-overseer#399) --
@@ -20276,8 +20320,6 @@ struct WeaponTrainRequest
     uint32_t skill{0};
     char const* error{""};  // empty when it parsed
 };
-
-bool IsWeaponTrainRow(std::string const& command);
 
 // `train-weapon skill:<id>`, a non-zero id, nothing else.
 WeaponTrainRequest ParseWeaponTrainRequest(std::string const& command);
@@ -20325,7 +20367,6 @@ constexpr char const* AboveCeiling = "live skill value exceeds the command max c
 constexpr char const* StillHeld = "character still has the skill after SetSkill";
 }  // namespace UnlearnSkillRefusal
 
-bool IsUnlearnSkillRow(std::string const& command);
 UnlearnSkillRequest ParseUnlearnSkillRequest(std::string const& command);
 
 enum class UnlearnSkillAction
@@ -23569,11 +23610,6 @@ constexpr uint32_t MAIL_WALK_COMBAT_PAUSE_SECONDS = 180;
 // sooner; the module's expiry sweep lifts it otherwise.
 constexpr uint32_t MAIL_WALK_LINGER_SECONDS = 120;
 
-// Is this `kind='mail'` row the walk rather than one of DoMail's five verbs?
-// Decided on the first word only, so a malformed walk still reaches the walk's
-// own parser and is refused with the walk's own sentence.
-bool IsMailWalkRow(std::string const& command);
-
 struct MailWalkRequest
 {
     float maxYards{MAIL_WALK_MAX_YARDS};
@@ -23862,9 +23898,6 @@ enum class WalkGoal
 // noun in the log.
 char const* WalkGoalWord(WalkGoal goal);
 
-bool IsTrainerWalkRow(std::string const& command);
-bool IsVendorWalkRow(std::string const& command);
-
 struct TrainerWalkRequest
 {
     uint32_t skill{0};
@@ -24110,8 +24143,6 @@ constexpr float SPAWN_WALK_ARRIVE_YARDS = 20.0f;
 // the place radius, and never so tight that a creature's own body keeps the
 // walker out.
 constexpr float SPAWN_WALK_NEAR_MIN_YARDS = 1.0f;
-
-bool IsSpawnWalkRow(std::string const& command);
 
 struct SpawnWalkRequest
 {
@@ -28433,10 +28464,6 @@ struct GuildFinderKin
 
 GuildFinderKinship GuildFinderKinOf(GuildFinderKin const& kin);
 
-// Is this `guild` row the finder run rather than a DoGuild verb? On the first
-// word, the way a walk rides `mail` and `cast`, so no ENUM migration is needed.
-bool IsGuildFinderRow(std::string const& command);
-
 // The row, checked: a portal keyword (lower-case letters and hyphens), then
 // four character names (letters only), none of them the tank's and none twice.
 GuildFinderRequest ParseGuildFinderRequest(std::string const& command,
@@ -30787,7 +30814,6 @@ std::string AuctionHistoryInsertSql(AuctionHistoryRow const& row);
 // its group queues the group; the core then checks every member. Once queued,
 // the invitation is answered by the playerbots `bg status` trigger every bot
 // carries, and inside, the battleground strategies play it.
-bool IsBattlegroundQueueRow(std::string const& command);
 
 struct BattlegroundQueueRequest
 {
@@ -30840,7 +30866,6 @@ TownRetry BattlegroundQueueRetry(std::string const& detail);
 // sends CMSG_BATTLEFIELD_PORT with action 0 to the core's own handler, then
 // reads the queue back. A character inside a battleground is refused, never
 // pulled out.
-bool IsBattlegroundLeaveRow(std::string const& command);
 
 struct BattlegroundLeaveRequest
 {
@@ -31178,10 +31203,6 @@ constexpr float PARTY_RANGE_YARDS = 100.0f;
 // How long a party stands before the module ends it, from the moment it formed.
 constexpr unsigned PARTY_CEILING_SECONDS = 30 * 60;
 
-bool IsPartyUpRow(std::string const& command);
-bool IsPartyWalkRow(std::string const& command);
-bool IsPartyDisbandRow(std::string const& command);
-
 enum class PartyRowError : std::uint8_t
 {
     None,
@@ -31243,9 +31264,6 @@ constexpr char const* MalformedWalk      = "a party-walk row is: party-walk crea
 // itself out of the group, the way a player's /leave does, and nothing else.
 // It never removes anybody else and never disbands.
 constexpr char LEAVE_GROUP_VERB[] = "leave-group";
-
-// `leave-group` on kind='guild', alone on the row.
-bool IsLeaveGroupRow(std::string const& command);
 
 // THE OBSERVER'S OWN LINES (kind='gm', and only for the camera).
 //
@@ -31546,8 +31564,6 @@ constexpr unsigned CROSS_BERTH_WALK_TRIES = 3;
 // Polls of the last few yards to the berth a crossing may spend.
 constexpr unsigned CROSS_FINE_STEP_TRIES = 60;
 
-bool IsCrossRow(std::string const& command);
-
 struct CrossRequest
 {
     char const* error{""};
@@ -31788,8 +31804,6 @@ bool CreatureDeathNote(CreatureDeathBook& book, uint32_t entry, int64_t now);
 
 // True when `entry` is listed: the module does not start a fight with it.
 bool CreaturePullIsSuppressed(CreatureDeathBook const& book, uint32_t entry);
-
-bool IsHuntRow(std::string const& command);
 
 struct HuntRequest
 {
@@ -33264,9 +33278,6 @@ struct EnchantForSpec
     uint32_t spell{0};
 };
 
-// True when the row's first word is `enchant-for` (routed before DoTrade's own
-// grammar, so a malformed row still reaches its own parser and is said so).
-bool IsEnchantForRow(std::string const& command);
 EnchantForSpec ParseEnchantForSpec(std::string const& command);
 
 // What the adapter read. Every field defaults to the refusing answer.
@@ -33385,7 +33396,6 @@ struct CreateCharacterRequest
 
 constexpr unsigned CREATE_CHARACTER_LEVEL_MAX = 60;
 
-bool IsCreateCharacterRow(std::string const& command);
 CreateCharacterRequest ParseCreateCharacterRequest(std::string const& command);
 
 // Whether the core's race id belongs to the Alliance.
@@ -33441,7 +33451,6 @@ unsigned PickCreationAccount(std::vector<CreationAccount> const& accounts, unsig
 // account, and its password is random, made in process and never stored,
 // logged or returned: nobody can log in to it, and a client login, if one is
 // ever wanted, starts from a reset by whoever holds that authority.
-bool IsCreateAccountRow(std::string const& command);
 // The core refuses an account password longer than 16 characters
 // (AccountMgr::CreateAccount answers AOR_PASS_TOO_LONG, MAX_PASS_STR), so the
 // random password this verb makes is exactly that long: the first version made
