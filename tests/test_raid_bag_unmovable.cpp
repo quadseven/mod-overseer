@@ -58,15 +58,19 @@ int main()
     Check("a movable seat still times out",
           RaidSeatBagStep(2, floor, RAID_HOLD_WAIT_SECONDS, true, true) == RaidBagStep::TimedOut);
 
-    // The adapter feeds the decision the module's own steering rule and says,
-    // once per gate, how many seats it will not wait on.
+    // The adapter feeds the gate the module's own steering rule, and the gate
+    // (#1840) says, once per gate, how many seats it will not wait on.
     std::ifstream in("src/mod_overseer.cpp");
     std::string const source((std::istreambuf_iterator<char>(in)),
                              std::istreambuf_iterator<char>());
     Check("the adapter reads whether the module can move each seat",
-          Has(source, "Steerable(member)"));
-    Check("the adapter names the seats it does not wait on",
-          Has(source, "cannot move") && Has(source, "RaidBagStep::Unmovable"));
+          Has(source, "seat.movable = Steerable(member);"));
+    std::ifstream moduleIn("src/overseer_raid_prep_gates.h");
+    std::string const module((std::istreambuf_iterator<char>(moduleIn)),
+                             std::istreambuf_iterator<char>());
+    Check("the gate names the seats it does not wait on",
+          Has(module, "cannot move") && Has(module, "RaidBagStep::Unmovable") &&
+              Has(module, "are not waited for"));
 
     if (failures)
         return 1;

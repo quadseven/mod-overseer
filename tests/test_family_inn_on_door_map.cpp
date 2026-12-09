@@ -33,12 +33,17 @@ using OverseerDecisions::CampaignHomeNeedsRebinding;
 using OverseerDecisions::FamilyInnOnDoorMap;
 using OverseerDecisions::HomeBind;
 using OverseerDecisions::ReadCampaignHome;
+using OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS;
 
 namespace
 {
 
 int failures = 0;
-constexpr float TOWN = 250.0f;   // CAMPAIGN_HOME_TOWN_YARDS in the adapter
+// Pin the tolerance the adapter passes to FamilyInnOnDoorMap and
+// ReadCampaignHome. If the shared constant moves, this test fails to compile
+// instead of silently passing with the wrong number.
+static_assert(OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS == 250.f,
+              "CAMPAIGN_HOME_TOWN_YARDS moved; the test that pins it must move with it");
 constexpr std::uint32_t ULDAMAN_DOOR_MAP = 0;
 constexpr std::uint32_t RAZORFEN_DOWNS_DOOR_MAP = 1;
 
@@ -86,20 +91,20 @@ std::vector<HomeBind> TheUldamanFamily()
 void TheMemberBoundAcrossTheOceanIsOwedAHome()
 {
     std::vector<HomeBind> const family = TheUldamanFamily();
-    CampaignHomeAnchor const anchor = FamilyInnOnDoorMap(family, ULDAMAN_DOOR_MAP, TOWN);
+    CampaignHomeAnchor const anchor = FamilyInnOnDoorMap(family, ULDAMAN_DOOR_MAP, CAMPAIGN_HOME_TOWN_YARDS);
     Check("the family has an inn on the Uldaman door's continent", anchor.known, true);
     Check("that inn is on map 0", anchor.mapId == ULDAMAN_DOOR_MAP, true);
     Check("that inn is Stormwind, where four of five are bound",
           anchor.x < -8800.f && anchor.y > 600.f, true);
 
-    CampaignHome const ugga = ReadCampaignHome(family[4], anchor, TOWN);
+    CampaignHome const ugga = ReadCampaignHome(family[4], anchor, CAMPAIGN_HOME_TOWN_YARDS);
     CheckVerdict("Ugga's Ratchet home is off the door's map", ugga,
                  CampaignHome::OffTheDungeonsMap);
     Check("so Ugga is walked to the family's inn", CampaignHomeNeedsRebinding(ugga), true);
 
     for (std::size_t i = 0; i < 4; ++i)
         Check("a member already bound in Stormwind is left alone",
-              CampaignHomeNeedsRebinding(ReadCampaignHome(family[i], anchor, TOWN)), false);
+              CampaignHomeNeedsRebinding(ReadCampaignHome(family[i], anchor, CAMPAIGN_HOME_TOWN_YARDS)), false);
 }
 
 void OnTheRightContinentAnyInnSuits()
@@ -109,9 +114,9 @@ void OnTheRightContinentAnyInnSuits()
     std::vector<HomeBind> family = TheUldamanFamily();
     HomeBind const thelsamar = Bind(0, -5377.0f, -2973.0f, 323.0f);
     family.push_back(thelsamar);
-    CampaignHomeAnchor const anchor = FamilyInnOnDoorMap(family, ULDAMAN_DOOR_MAP, TOWN);
+    CampaignHomeAnchor const anchor = FamilyInnOnDoorMap(family, ULDAMAN_DOOR_MAP, CAMPAIGN_HOME_TOWN_YARDS);
     CheckVerdict("a home at another inn on the door's map suits",
-                 ReadCampaignHome(thelsamar, anchor, TOWN), CampaignHome::Suits);
+                 ReadCampaignHome(thelsamar, anchor, CAMPAIGN_HOME_TOWN_YARDS), CampaignHome::Suits);
 }
 
 void TheSameFamilyAtARazorfenDownsDoorTurnsTheOtherWay()
@@ -121,12 +126,12 @@ void TheSameFamilyAtARazorfenDownsDoorTurnsTheOtherWay()
     // are the ones owed a home.
     std::vector<HomeBind> const family = TheUldamanFamily();
     CampaignHomeAnchor const anchor =
-        FamilyInnOnDoorMap(family, RAZORFEN_DOWNS_DOOR_MAP, TOWN);
+        FamilyInnOnDoorMap(family, RAZORFEN_DOWNS_DOOR_MAP, CAMPAIGN_HOME_TOWN_YARDS);
     Check("Ratchet is the family's inn on map 1", anchor.known && anchor.mapId == 1, true);
     Check("Grug is owed a home on map 1",
-          CampaignHomeNeedsRebinding(ReadCampaignHome(family[0], anchor, TOWN)), true);
+          CampaignHomeNeedsRebinding(ReadCampaignHome(family[0], anchor, CAMPAIGN_HOME_TOWN_YARDS)), true);
     Check("Ugga is not",
-          CampaignHomeNeedsRebinding(ReadCampaignHome(family[4], anchor, TOWN)), false);
+          CampaignHomeNeedsRebinding(ReadCampaignHome(family[4], anchor, CAMPAIGN_HOME_TOWN_YARDS)), false);
 }
 
 void NoInnOnTheDoorsContinentJudgesNobody()
@@ -135,21 +140,21 @@ void NoInnOnTheDoorsContinentJudgesNobody()
     // to be welcome at, so nobody is walked anywhere, as before.
     std::vector<HomeBind> const family = {Bind(1, 1634.0f, -4439.4f, 15.76f),
                                           Bind(1, -1050.0f, -3665.0f, 24.0f)};
-    CampaignHomeAnchor const anchor = FamilyInnOnDoorMap(family, ULDAMAN_DOOR_MAP, TOWN);
+    CampaignHomeAnchor const anchor = FamilyInnOnDoorMap(family, ULDAMAN_DOOR_MAP, CAMPAIGN_HOME_TOWN_YARDS);
     Check("no inn on map 0", anchor.known, false);
-    CheckVerdict("so nothing is asked", ReadCampaignHome(family[0], anchor, TOWN),
+    CheckVerdict("so nothing is asked", ReadCampaignHome(family[0], anchor, CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::NotAsked);
 
     HomeBind unread;
     Check("an unreadable home is not an inn",
-          FamilyInnOnDoorMap({unread}, ULDAMAN_DOOR_MAP, TOWN).known, false);
+          FamilyInnOnDoorMap({unread}, ULDAMAN_DOOR_MAP, CAMPAIGN_HOME_TOWN_YARDS).known, false);
 }
 
 void TiesGoToTheLeader()
 {
     std::vector<HomeBind> const family = {Bind(0, -5377.0f, -2973.0f, 323.0f),
                                           Bind(0, -8867.8f, 673.7f, 97.9f)};
-    CampaignHomeAnchor const anchor = FamilyInnOnDoorMap(family, ULDAMAN_DOOR_MAP, TOWN);
+    CampaignHomeAnchor const anchor = FamilyInnOnDoorMap(family, ULDAMAN_DOOR_MAP, CAMPAIGN_HOME_TOWN_YARDS);
     Check("one each: the first in the list wins", anchor.known && anchor.x > -5400.f,
           true);
 }
@@ -163,7 +168,7 @@ void ADoorThatNamesATownStillJudgesTheDistance()
     stockades.x = -8867.8f;
     stockades.y = 673.7f;
     CheckVerdict("a home on the right map far from the named town is too far",
-                 ReadCampaignHome(Bind(0, -5377.0f, -2973.0f, 323.0f), stockades, TOWN),
+                 ReadCampaignHome(Bind(0, -5377.0f, -2973.0f, 323.0f), stockades, CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::TooFarFromTheTown);
 }
 

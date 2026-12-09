@@ -36,6 +36,7 @@ using OverseerDecisions::CampaignHomeName;
 using OverseerDecisions::CampaignHomeNeedsRebinding;
 using OverseerDecisions::HomeBind;
 using OverseerDecisions::ReadCampaignHome;
+using OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS;
 
 namespace
 {
@@ -68,9 +69,11 @@ void CheckWord(char const* what, char const* got, char const* want)
     ++failures;
 }
 
-// The tolerance mod_overseer.cpp passes in (CAMPAIGN_HOME_TOWN_YARDS), named
-// here so a failure reads as the rule rather than as a number.
-constexpr float TOWN = 250.f;
+// Pin the tolerance the adapter passes to ReadCampaignHome and
+// CampaignHomeNeedsRebinding. If the shared constant moves, this test fails to
+// compile instead of silently passing with the wrong number.
+static_assert(OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS == 250.f,
+              "CAMPAIGN_HOME_TOWN_YARDS moved; the test that pins it must move with it");
 
 // The home three of the five carry: map 0, area 12, one doorway in the human
 // starting zone, all within 0.68 yards of each other.
@@ -123,11 +126,11 @@ CampaignHomeAnchor DoorWithNoTown()
 void TheWrongContinentIsTheFailureThisExistsFor()
 {
     CheckVerdict("the Elwynn bind does not suit a Kalimdor door",
-                 ReadCampaignHome(ElwynnBind(), RatchetInn(), TOWN),
+                 ReadCampaignHome(ElwynnBind(), RatchetInn(), CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::OffTheDungeonsMap);
     Check("and it is answered by walking to an inn",
           CampaignHomeNeedsRebinding(
-              ReadCampaignHome(ElwynnBind(), RatchetInn(), TOWN)),
+              ReadCampaignHome(ElwynnBind(), RatchetInn(), CAMPAIGN_HOME_TOWN_YARDS)),
           true);
 }
 
@@ -139,18 +142,18 @@ void NoDistanceIsTakenAcrossAMapBoundary()
     HomeBind nearNumbers = RatchetBind();
     nearNumbers.mapId = 0;
     CheckVerdict("coordinates that happen to be close on another map are still another map",
-                 ReadCampaignHome(nearNumbers, RatchetInn(), TOWN),
+                 ReadCampaignHome(nearNumbers, RatchetInn(), CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::OffTheDungeonsMap);
 }
 
 void TheOneBindThatWorksSuits()
 {
     CheckVerdict("the home the corridor was measured from suits",
-                 ReadCampaignHome(RatchetBind(), RatchetInn(), TOWN),
+                 ReadCampaignHome(RatchetBind(), RatchetInn(), CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::Suits);
     Check("and nothing is walked anywhere for it",
           CampaignHomeNeedsRebinding(
-              ReadCampaignHome(RatchetBind(), RatchetInn(), TOWN)),
+              ReadCampaignHome(RatchetBind(), RatchetInn(), CAMPAIGN_HOME_TOWN_YARDS)),
           false);
 }
 
@@ -163,10 +166,10 @@ void TheRightMapIsNotEnoughOnItsOwn()
     HomeBind farInn = RatchetBind();
     farInn.x += 3000.f;
     CheckVerdict("an inn a continent's-worth of ground away is still not this town",
-                 ReadCampaignHome(farInn, RatchetInn(), TOWN),
+                 ReadCampaignHome(farInn, RatchetInn(), CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::TooFarFromTheTown);
     Check("and it is answered by walking, like the wrong map is",
-          CampaignHomeNeedsRebinding(ReadCampaignHome(farInn, RatchetInn(), TOWN)),
+          CampaignHomeNeedsRebinding(ReadCampaignHome(farInn, RatchetInn(), CAMPAIGN_HOME_TOWN_YARDS)),
           true);
 
     // Just inside the line: somewhere else in the same town is the same town.
@@ -175,7 +178,7 @@ void TheRightMapIsNotEnoughOnItsOwn()
     HomeBind acrossTown = RatchetBind();
     acrossTown.y += 200.f;
     CheckVerdict("the far side of the same town is the same town",
-                 ReadCampaignHome(acrossTown, RatchetInn(), TOWN),
+                 ReadCampaignHome(acrossTown, RatchetInn(), CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::Suits);
 }
 
@@ -188,18 +191,18 @@ void AnInnHasFloorsAndThatDoesNotMatterHere()
     HomeBind upstairs = RatchetBind();
     upstairs.z += 40.f;
     CheckVerdict("height alone does not put a home in another town",
-                 ReadCampaignHome(upstairs, RatchetInn(), TOWN),
+                 ReadCampaignHome(upstairs, RatchetInn(), CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::Suits);
 }
 
 void ADoorThatNamesNoTownJudgesNobody()
 {
     CheckVerdict("no town, no opinion",
-                 ReadCampaignHome(ElwynnBind(), DoorWithNoTown(), TOWN),
+                 ReadCampaignHome(ElwynnBind(), DoorWithNoTown(), CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::NotAsked);
     Check("and nobody is walked anywhere for it",
           CampaignHomeNeedsRebinding(
-              ReadCampaignHome(ElwynnBind(), DoorWithNoTown(), TOWN)),
+              ReadCampaignHome(ElwynnBind(), DoorWithNoTown(), CAMPAIGN_HOME_TOWN_YARDS)),
           false);
 
     // ASKED BEFORE THE HOME IS EVEN LOOKED AT. A campaign that names no town is
@@ -207,7 +210,7 @@ void ADoorThatNamesNoTownJudgesNobody()
     // reading nobody wanted.
     HomeBind const unread;
     CheckVerdict("an unread home against no town is still not-asked",
-                 ReadCampaignHome(unread, DoorWithNoTown(), TOWN),
+                 ReadCampaignHome(unread, DoorWithNoTown(), CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::NotAsked);
 }
 
@@ -217,10 +220,10 @@ void AReadingNobodyTookIsNotAVerdict()
     Check("an unread home defaults to unknown rather than to map zero", unread.known,
           false);
     CheckVerdict("an unread home against a real town is unreadable",
-                 ReadCampaignHome(unread, RatchetInn(), TOWN),
+                 ReadCampaignHome(unread, RatchetInn(), CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::Unreadable);
     Check("and it is not walked anywhere on a reading nobody took",
-          CampaignHomeNeedsRebinding(ReadCampaignHome(unread, RatchetInn(), TOWN)),
+          CampaignHomeNeedsRebinding(ReadCampaignHome(unread, RatchetInn(), CAMPAIGN_HOME_TOWN_YARDS)),
           false);
 }
 
@@ -238,9 +241,9 @@ void ADoorApproachedFromMapZeroIsNotSpecialCased()
     elwynnInn.y = -132.493f;
     elwynnInn.z = 83.5312f;
     CheckVerdict("map 0 is a real map and the rule is equality",
-                 ReadCampaignHome(ElwynnBind(), elwynnInn, TOWN), CampaignHome::Suits);
+                 ReadCampaignHome(ElwynnBind(), elwynnInn, CAMPAIGN_HOME_TOWN_YARDS), CampaignHome::Suits);
     CheckVerdict("and a Kalimdor home does not suit a map 0 door either",
-                 ReadCampaignHome(RatchetBind(), elwynnInn, TOWN),
+                 ReadCampaignHome(RatchetBind(), elwynnInn, CAMPAIGN_HOME_TOWN_YARDS),
                  CampaignHome::OffTheDungeonsMap);
 }
 
