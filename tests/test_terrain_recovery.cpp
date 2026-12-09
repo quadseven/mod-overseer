@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 
 using OverseerDecisions::BelowTerrainNeedsRecovery;
 using OverseerDecisions::FloorUnderfoot;
@@ -258,7 +259,11 @@ void ANonFlatOpenTerrainMismatchIsReportedOnceAfterItPersists()
     reading.terrainZ = 20.f;
     reading.planeFlat = false;
     reading.movementMeasured = true;
-    reading.falling = false;
+    // The observation cases below are about the clock, so the character is a
+    // measured fall: a measured character that is not falling is the #725
+    // layered-ground answer and does not start an observation (see the next
+    // test).
+    reading.falling = true;
 
     BelowTerrainObservationLimits const limits{3.f, 5, 3, 5.f};
     BelowTerrainObservationState state;
@@ -280,6 +285,84 @@ void ANonFlatOpenTerrainMismatchIsReportedOnceAfterItPersists()
           state.lastMovementStep == "generator=point job='class walk'", true);
     verdict = ObserveTerrainMismatch(state, reading, false, "", limits, 1006);
     Check("the same episode reports only once", verdict.report, false);
+}
+
+void AMeasuredNotFallingReadingDoesNotObserveAndAFallStartsFresh()
+{
+    TerrainReading reading = Here(10.f, 0.f, false);
+    reading.surfaceValid = false;
+    reading.onOpenMap = true;
+    reading.terrainValid = true;
+    reading.terrainZ = 20.f;
+    reading.movementMeasured = true;
+    reading.falling = false;
+    BelowTerrainObservationLimits const limits{3.f, 5, 3, 5.f};
+    BelowTerrainObservationState state;
+
+    auto verdict = ObserveTerrainMismatch(
+        state, reading, false, "generator=point job='class walk'", limits, 1000);
+    Check("a measured not-falling reading does not observe", verdict.observing,
+          false);
+    Check("a measured not-falling reading leaves no episode timer",
+          state.since == 0, true);
+
+    // The character starts falling at the same place: that is a new episode
+    // and it reports at its own sustained bound, not as already reported.
+    reading.falling = true;
+    verdict = ObserveTerrainMismatch(state, reading, false, "", limits, 1001);
+    Check("a later fall at the same place starts observing", verdict.observing,
+          true);
+    Check("the new fall episode does not report immediately", verdict.report,
+          false);
+    verdict = ObserveTerrainMismatch(state, reading, false, "", limits, 1004);
+    Check("the new fall episode stays inside its sample gap", verdict.observing,
+          true);
+    Check("the new fall episode does not report early", verdict.report, false);
+    verdict = ObserveTerrainMismatch(state, reading, false, "", limits, 1006);
+    Check("the new fall episode reports at its own bound", verdict.report, true);
+}
+
+void ANonFiniteReadingDoesNotObserveAndAnUnmeasuredOneStillDoes()
+{
+    BelowTerrainObservationLimits const limits{3.f, 5, 3, 5.f};
+
+    // A measured not-falling reading that also fails the finite guard is
+    // still not an observation; the two gates are separate but both decline.
+    TerrainReading nonFinite = Here(10.f, 0.f, false);
+    nonFinite.surfaceValid = false;
+    nonFinite.onOpenMap = true;
+    nonFinite.terrainValid = true;
+    nonFinite.terrainZ = 20.f;
+    nonFinite.movementMeasured = true;
+    nonFinite.falling = false;
+    nonFinite.x = std::numeric_limits<float>::quiet_NaN();
+    BelowTerrainObservationState nonFiniteState;
+    auto verdict = ObserveTerrainMismatch(nonFiniteState, nonFinite, false,
+                                          "generator=point", limits, 1000);
+    Check("a non-finite measured not-falling reading does not observe",
+          verdict.observing, false);
+    Check("a non-finite reading leaves no episode timer",
+          nonFiniteState.since == 0, true);
+
+    // A missing movement measurement must not buy silence: the same no-ground
+    // reading keeps observing and still reaches its sustained report.
+    TerrainReading unmeasured = Here(10.f, 0.f, false);
+    unmeasured.surfaceValid = false;
+    unmeasured.onOpenMap = true;
+    unmeasured.terrainValid = true;
+    unmeasured.terrainZ = 20.f;
+    unmeasured.movementMeasured = false;
+    BelowTerrainObservationState unmeasuredState;
+    verdict = ObserveTerrainMismatch(unmeasuredState, unmeasured, false,
+                                     "generator=point", limits, 1000);
+    Check("an unmeasured reading still observes", verdict.observing, true);
+    Check("an unmeasured reading does not report immediately", verdict.report,
+          false);
+    ObserveTerrainMismatch(unmeasuredState, unmeasured, false, "", limits, 1003);
+    verdict = ObserveTerrainMismatch(unmeasuredState, unmeasured, false, "",
+                                     limits, 1005);
+    Check("an unmeasured reading still reaches its sustained report",
+          verdict.report, true);
 }
 
 void ARecentMovementStepBeforeTheMismatchIsRetained()
@@ -1470,6 +1553,8 @@ void ACatchIsStillOnlyAChangeOfHeight()
 int main()
 {
     ANonFlatOpenTerrainMismatchIsReportedOnceAfterItPersists();
+    AMeasuredNotFallingReadingDoesNotObserveAndAFallStartsFresh();
+    ANonFiniteReadingDoesNotObserveAndAnUnmeasuredOneStillDoes();
     ARecentMovementStepBeforeTheMismatchIsRetained();
     ASampleGapResetsTheObservationAndDiscardsStaleMovement();
     ANewPlaceOrGroundedReadingStartsAFreshObservation();

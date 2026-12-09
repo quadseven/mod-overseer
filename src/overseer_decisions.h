@@ -1226,6 +1226,10 @@ struct BelowTerrainObservationVerdict
     time_t seconds{0};
 };
 
+// A reading whose movement was measured and is not falling does not observe:
+// that is the #725 answer that the character is standing on layered geometry,
+// not a character below the world, and a real fall later at the same place
+// starts a fresh episode rather than inheriting one already marked reported.
 BelowTerrainObservationVerdict ObserveTerrainMismatch(
     BelowTerrainObservationState& state, TerrainReading const& reading,
     bool standingOnGround, std::string const& movementStep,
@@ -1254,6 +1258,14 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
 std::string TerrainMismatchReadings(TerrainReading const& reading,
                                     bool gatedProbesRan);
 
+// IS THE CHARACTER'S OWN MOVEMENT SAYING IT IS STANDING ON SOMETHING (#725)?
+// TRUE only when the adapter measured the movement and it is not falling. The
+// height probes cannot see layered geometry, so a missing floor or polygon is
+// unknown rather than evidence; this flag is the instrument that says the
+// character is held up. FALSE when falling or when nothing measured the
+// movement, because an unmeasured movement must never buy silence.
+bool MeasuredNotFalling(TerrainReading const& reading);
+
 // IS A SUSTAINED-MISMATCH REPORT WORTH SAYING, ONCE THE PROBES HAVE RUN (#1604)?
 // `probed` is the reading with Detour and the look down filled in for the
 // report, which the recovery gate only asks for where the overhead surface is
@@ -1266,12 +1278,14 @@ std::string TerrainMismatchReadings(TerrainReading const& reading,
 // a local navmesh polygon and a floor 0.0 to 0.4 yards from the character,
 // and the character was not falling.
 //
-// FALSE means an instrument found the ground the character stands on, so the
-// raw terrain is the wrong thing to believe. It is the same answer the
-// recovery step already uses (ReadingStandsOnTheGround), named for the report
-// so the two cannot drift. TRUE leaves every other reading, including a
-// character with no polygon and no floor in reach that is not falling, exactly
-// as reported before: that case is not proven to be ground.
+// FALSE means the reading is not proof of a character below the world. There
+// are two ways: an instrument found the ground the character stands on
+// (ReadingStandsOnTheGround), or the character's own measured movement says it
+// is not falling and therefore standing on layered geometry the probes do not
+// see (MeasuredNotFalling, #725). #1775 fixed the first way and left the
+// second reporting; the live reads of 2026-12-07 and 2026-12-08 found it
+// repeating at place B with `falling no`. TRUE leaves a measured fall and an
+// unmeasured reading reported.
 bool TerrainMismatchReportIsWarranted(TerrainReading const& probed,
                                       float footingReach);
 
