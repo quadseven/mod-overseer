@@ -74,9 +74,12 @@ int main()
                            Member("c", 5400.f, false, true)},
                           LIMITS, false) == "c");
 
-    // A stalled walker inside the foot limit is left to its own walk.
-    Check("a stalled walker inside the foot limit is not fetched",
-          PickFetchTarget({Member("a", 1000.f, false, true)}, LIMITS, false).empty());
+    // A stalled walker inside the foot limit but outside the gathered line
+    // now has a fetch owner. Inside the gathered line, follow owns it.
+    Check("a stalled walker in the blind band is fetched",
+          PickFetchTarget({Member("a", 1000.f, false, true)}, LIMITS, false) == "a");
+    Check("a stalled walker at the gathered line is not fetched",
+          PickFetchTarget({Member("a", 500.f, false, true)}, LIMITS, false).empty());
 
     // The regroup wait still owns the leader while it is under way.
     Check("a regroup wait in progress still refuses a fetch",

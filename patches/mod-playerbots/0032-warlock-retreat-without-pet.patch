@@ -1,0 +1,87 @@
+Subject: [PATCH] retreat endangered warlocks without a living pet
+
+A warlock without a living pet and with medium-or-lower health or low mana
+should retreat while in combat. The shared combat strategy gives this
+response priority 96, above the emergency life tap at 95 and ordinary
+rotation, while keeping invalid-target handling at 99. The existing flee
+with pet action works without a pet and has no melee-only usefulness gate.
+
+The trigger stops when a living pet returns, combat ends, or health and mana
+recover. No thresholds or summoning behavior change.
+
+diff --git a/src/Ai/Class/Warlock/Strategy/GenericWarlockStrategy.cpp b/src/Ai/Class/Warlock/Strategy/GenericWarlockStrategy.cpp
+index 25d3f23..b76cf23 100644
+--- a/src/Ai/Class/Warlock/Strategy/GenericWarlockStrategy.cpp
++++ b/src/Ai/Class/Warlock/Strategy/GenericWarlockStrategy.cpp
+@@ -20,6 +20,9 @@ void GenericWarlockStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+ {
+     CombatStrategy::InitTriggers(triggers);
+ 
++    // A petless warlock with depleted resources must make space before its rotation.
++    triggers.push_back(new TriggerNode("warlock retreat", { NextAction("flee with pet", 96.0f) }));
++
+     triggers.push_back(
+         new TriggerNode(
+             "low mana",
+diff --git a/src/Ai/Class/Warlock/WarlockAiObjectContext.cpp b/src/Ai/Class/Warlock/WarlockAiObjectContext.cpp
+index ad7a90e..5209ed4 100644
+--- a/src/Ai/Class/Warlock/WarlockAiObjectContext.cpp
++++ b/src/Ai/Class/Warlock/WarlockAiObjectContext.cpp
+@@ -183,6 +183,7 @@ public:
+         creators["curse of exhaustion"] = &WarlockTriggerFactoryInternal::curse_of_exhaustion;
+         creators["curse of tongues"] = &WarlockTriggerFactoryInternal::curse_of_tongues;
+         creators["curse of weakness"] = &WarlockTriggerFactoryInternal::curse_of_weakness;
++        creators["warlock retreat"] = &WarlockTriggerFactoryInternal::warlock_retreat;
+         creators["wrong pet"] = &WarlockTriggerFactoryInternal::wrong_pet;
+         creators["rain of fire channel check"] = &WarlockTriggerFactoryInternal::rain_of_fire_channel_check;
+     }
+@@ -231,6 +232,7 @@ private:
+     static Trigger* curse_of_exhaustion(PlayerbotAI* botAI) { return new CurseOfExhaustionTrigger(botAI); }
+     static Trigger* curse_of_tongues(PlayerbotAI* botAI) { return new CurseOfTonguesTrigger(botAI); }
+     static Trigger* curse_of_weakness(PlayerbotAI* botAI) { return new CurseOfWeaknessTrigger(botAI); }
++    static Trigger* warlock_retreat(PlayerbotAI* botAI) { return new WarlockRetreatTrigger(botAI); }
+     static Trigger* wrong_pet(PlayerbotAI* botAI) { return new WrongPetTrigger(botAI); }
+     static Trigger* rain_of_fire_channel_check(PlayerbotAI* botAI) { return new RainOfFireChannelCheckTrigger(botAI); }
+ };
+diff --git a/src/Ai/Class/Warlock/WarlockTriggers.cpp b/src/Ai/Class/Warlock/WarlockTriggers.cpp
+index e0e0f39..10965ef 100644
+--- a/src/Ai/Class/Warlock/WarlockTriggers.cpp
++++ b/src/Ai/Class/Warlock/WarlockTriggers.cpp
+@@ -76,6 +76,19 @@ bool UnendingBreathOnPartyTrigger::IsActive()
+     return BuffOnPartyTrigger::IsActive() && AI_VALUE2(bool, "swimming", "self target");
+ }
+ 
++bool WarlockRetreatTrigger::IsActive()
++{
++    if (!bot->IsInCombat())
++        return false;
++
++    Pet* pet = bot->GetPet();
++    if (pet && pet->IsAlive())
++        return false;
++
++    return AI_VALUE2(uint8, "health", "self target") <= sPlayerbotAIConfig.MediumHealth ||
++           AI_VALUE2(uint8, "mana", "self target") <= sPlayerbotAIConfig.LowMana;
++}
++
+ bool DemonicEmpowermentTrigger::IsActive()
+ {
+     Pet* pet = bot->GetPet();
+diff --git a/src/Ai/Class/Warlock/WarlockTriggers.h b/src/Ai/Class/Warlock/WarlockTriggers.h
+index a15a886..4484d2d 100644
+--- a/src/Ai/Class/Warlock/WarlockTriggers.h
++++ b/src/Ai/Class/Warlock/WarlockTriggers.h
+@@ -131,6 +131,13 @@ public:
+     HasHealthstoneTrigger(PlayerbotAI* botAI) : WarlockConjuredItemTrigger(botAI, "healthstone") {}
+ };
+ 
++class WarlockRetreatTrigger : public Trigger
++{
++public:
++    WarlockRetreatTrigger(PlayerbotAI* botAI) : Trigger(botAI, "warlock retreat", 1) {}
++    bool IsActive() override;
++};
++
+ class WrongPetTrigger : public Trigger
+ {
+ public:

@@ -150,6 +150,35 @@ void TheGateReadsItsRowsInOrder()
     Check("already there before route", Is(D::CrossGate(f), R::AlreadyThere));
 }
 
+void ADeathKnightStartingZoneExitNeedsQuests()
+{
+    D::CrossFacts facts = Fine();
+    facts.originMap = D::DEATH_KNIGHT_START_MAP_ID;
+    facts.routeKnown = false;
+
+    char const* reason = D::CrossGate(facts);
+    Check("leaving the enclave names the quest exit",
+          Is(reason, "no transport is known that serves both maps. "
+                     "Finish the death knight starting quests to leave the Scarlet Enclave."));
+    Check("the quest exit refusal is permanent", !D::CrossRefusalRetryable(reason));
+
+    facts.rideRequest = true;
+    Check("a ride inside the enclave keeps the ordinary no-route refusal",
+          Is(D::CrossGate(facts), D::CrossRefusal::NoRoute));
+}
+
+void AFailedBoatCrossingNamesTheDarkPortalLevel()
+{
+    std::string const priced = "no transport's path names both maps";
+    Check("a level 53 character gets the Dark Portal requirement after a failed boat search",
+          D::CrossNoRouteReason(priced, 530, 53) ==
+              priced + ". For Outland, the Dark Portal requires level 58.");
+    Check("a character at level 58 keeps the boat diagnostic",
+          D::CrossNoRouteReason(priced, 530, 58) == priced);
+    Check("other maps keep the boat diagnostic",
+          D::CrossNoRouteReason(priced, 0, 53) == priced);
+}
+
 void ARefusalSaysWhetherAskingAgainCanHelp()
 {
     namespace R = D::CrossRefusal;
@@ -187,6 +216,17 @@ void TheResultCarriesFiveFields()
 // carries (the faction filter, from ReadCrewWelcome over the crew's reaction
 // toward the walker), and whether each end has a berth level with the deck.
 // The gate's `routeKnown` is "PriceCrossings picked one".
+//
+// THE WORLD MOVES UNDER A PINNED TABLE (#1813). The rows below carry the
+// measurement of the dev worldserver's start-up "crossing catalogue" line of
+// 2026-12-09, where three boats the 2026-10 survey left with one berth now
+// read both ("The Iron Eagle", "The Bravery", "Elune's Blessing": each "has 2
+// stop(s), 2 of them with a surveyed berth level with its deck"). With that,
+// an Alliance walker on Kalimdor asking for map 530 prices Elune's Blessing
+// (Auberdine to Valaar's Berth on Azuremyst, whose Exodar holds the Alliance
+// shaman trainers), which is the route #1813 asked about; the case is checked
+// below. When the catalogue changes again, the test fails here first: re-read
+// the start-up lines and re-pin the rows with their date.
 struct Boat
 {
     char const* name;
@@ -225,10 +265,10 @@ void EachTransportInTheCatalogueIsARouteForItsOwnFactionOnly()
     // and is checked below, apart from the two sides.
     Boat const table[] = {
         {"Zeppelin (The Thundercaller)", 164871, true, true, true},
-        {"Zeppelin (The Iron Eagle)", 175080, true, true, false},
+        {"Zeppelin (The Iron Eagle)", 175080, true, true, true},
         {"Ship (The Lady Mehley)", 176231, true, true, true},
-        {"Ship (The Bravery)", 176310, false, true, false},
-        {"Ship, Night Elf (Elune's Blessing)", 181646, false, true, false},
+        {"Ship (The Bravery)", 176310, false, true, true},
+        {"Ship, Night Elf (Elune's Blessing)", 181646, false, true, true},
         {"Zeppelin, Horde (The Mighty Wind)", 186238, true, true, true},
     };
     for (Boat const& b : table)
@@ -258,6 +298,39 @@ void EachTransportInTheCatalogueIsARouteForItsOwnFactionOnly()
     Check("no offers is no route", D::PriceCrossings({}, limits).pick < 0);
 }
 
+// THE TICKET'S CASE (#1813): an Alliance character crossing from Kalimdor to
+// map 530. The row is carried in two legs: the Rut'theran boat first, a
+// same-map ride to the Auberdine stop (test_crossing_island.cpp holds that
+// decision), then the asked-for map crossed from there - which now prices
+// Elune's Blessing, the world's own Auberdine to Valaar's Berth boat, on the
+// 2026-12-09 survey the route table above pins. A Horde walker on the same
+// offer is refused by name, and a level 53 character whose boat search still
+// fails keeps #1852's Dark Portal sentence (checked by
+// AFailedBoatCrossingNamesTheDarkPortalLevel above).
+void AnAllianceCharacterCrossesFromKalimdorToMap530()
+{
+    Boat const elunesBlessing{"Ship, Night Elf (Elune's Blessing)", 181646, false, true, true};
+
+    D::CrossRequest const toOutland = D::ParseCrossRequest("cross-to-map map:530");
+    Check("the ticket's row parses", !*toOutland.error && toOutland.map == 530);
+    D::IslandFirstLeg const island =
+        D::CrossIslandFirst(1, D::DARNASSUS_ZONE, toOutland);
+    Check("a Darnassus character rides the Rut'theran boat first",
+          island.first && island.leg.ride && island.leg.map == 1);
+
+    Check("the Alliance crossing prices the Azuremyst boat",
+          RouteKnown(elunesBlessing, false));
+    D::CrossingPriceLimits limits;
+    limits.yardsPerSecond = 7.f;
+    D::CrossingPrice const horde =
+        D::PriceCrossings({OfferFor(elunesBlessing, true)}, limits);
+    Check("the Horde walker is refused the Alliance boat", horde.pick < 0);
+    Check("the refusal names whose boat it is",
+          horde.verdicts.size() == 1 &&
+              std::string(D::OfferVerdictName(horde.verdicts[0])) ==
+                  "the other side's transport");
+}
+
 }  // namespace
 
 int main()
@@ -266,9 +339,12 @@ int main()
     TheRowNamesOneMap();
     EachGateRowRefusesByName();
     TheGateReadsItsRowsInOrder();
+    ADeathKnightStartingZoneExitNeedsQuests();
+    AFailedBoatCrossingNamesTheDarkPortalLevel();
     ARefusalSaysWhetherAskingAgainCanHelp();
     TheResultCarriesFiveFields();
     EachTransportInTheCatalogueIsARouteForItsOwnFactionOnly();
+    AnAllianceCharacterCrossesFromKalimdorToMap530();
     if (failures)
     {
         std::printf("%d failure(s)\n", failures);

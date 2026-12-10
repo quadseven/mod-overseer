@@ -883,12 +883,19 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
     bool standingOnGround, std::string const& movementStep,
     BelowTerrainObservationLimits const& limits, time_t now)
 {
+    // THE FINITE GUARD AND THE INSTRUMENTATION GATE ARE SEPARATE. A
+    // non-finite coordinate is not a reading at all. The movement flags only
+    // take a reading away from observing when the adapter measured them, so
+    // an unmeasured reading keeps observing and still reaches the sustained
+    // report rather than buying silence with a missing flag (#1604).
+    bool const finiteReading = std::isfinite(reading.z) &&
+                               std::isfinite(reading.terrainZ) &&
+                               std::isfinite(reading.x) &&
+                               std::isfinite(reading.y);
+    bool const measuredNotFalling = MeasuredNotFalling(reading);
     bool const validReading = reading.onOpenMap && reading.terrainValid &&
-                              !standingOnGround &&
-                              std::isfinite(reading.z) &&
-                              std::isfinite(reading.terrainZ) &&
-                              std::isfinite(reading.x) &&
-                              std::isfinite(reading.y);
+                              !standingOnGround && finiteReading &&
+                              !measuredNotFalling;
     if (!validReading || limits.toleranceYards <= 0.f)
     {
         state = BelowTerrainObservationState{};
@@ -962,9 +969,16 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
     return {true, report, seconds};
 }
 
+bool MeasuredNotFalling(TerrainReading const& reading)
+{
+    return reading.movementMeasured && !reading.falling;
+}
+
 bool TerrainMismatchReportIsWarranted(TerrainReading const& probed,
                                       float footingReach)
 {
+    if (MeasuredNotFalling(probed))
+        return false;
     return !ReadingStandsOnTheGround(probed, footingReach);
 }
 
@@ -1019,12 +1033,16 @@ std::string TerrainMismatchReadings(TerrainReading const& reading,
 }
 
 UnmeasuredLeaderGround ClassifyUnmeasuredLeaderGround(bool leaderFalling,
-                                                      bool polygonAtItsFeet)
+                                                      bool polygonAtItsFeet,
+                                                      bool polygonInWiderExtent)
 {
     if (leaderFalling)
         return UnmeasuredLeaderGround::WaitForLanding;
-    return polygonAtItsFeet ? UnmeasuredLeaderGround::AimAtLeader
-                            : UnmeasuredLeaderGround::Unmeasurable;
+    if (polygonAtItsFeet)
+        return UnmeasuredLeaderGround::AimAtLeader;
+    if (polygonInWiderExtent)
+        return UnmeasuredLeaderGround::AimAtNearestGround;
+    return UnmeasuredLeaderGround::Unmeasurable;
 }
 
 namespace
@@ -1689,6 +1707,29 @@ unsigned WadeRepeats(bool hadEarlier, long long secondsSinceEarlier, long long w
     return earlierRepeats < cap ? earlierRepeats + 1 : cap;
 }
 
+unsigned ActiveWadeRepeats(bool hadLast, long long secondsSinceLast, long long windowSeconds,
+                           unsigned lastRepeats)
+{
+    if (!hadLast || secondsSinceLast < 0 || secondsSinceLast > windowSeconds)
+        return 0;
+    return lastRepeats;
+}
+
+bool LegCrossesLethalLiquid(std::vector<bool> const& lethalSamples)
+{
+    for (bool const lethal : lethalSamples)
+        if (lethal)
+            return true;
+    return false;
+}
+
+bool MayResumeAfterWade(unsigned repeats, unsigned cap, bool legCrossesLava)
+{
+    if (cap == 0 || repeats < cap)
+        return true;
+    return !legCrossesLava;
+}
+
 bool WaterIsSwimDeep(float depthYards)
 {
     return depthYards > HELD_WATER_SWIM_DEPTH_YARDS;
@@ -1710,7 +1751,8 @@ float TriggerReachYards(float radius, float length, float width, float height)
 
 bool ExplorationKnockDue(ExplorationKnockFacts const& facts)
 {
-    if (!facts.alive || !facts.incomplete || facts.explored || !facts.sameMap || facts.teleport)
+    if (!facts.headless || !facts.alive || !facts.incomplete || facts.explored ||
+        !facts.sameMap || facts.teleport)
         return false;
     if (facts.reachYards <= 0.f)
         return false;
@@ -8189,6 +8231,24 @@ int FirstOpenBankBagPosition(uint32_t bought, std::array<bool, BANK_BAG_POSITION
     return -1;
 }
 
+int SmallerBankBagToSwap(uint32_t bought, std::array<BankBagHeld, BANK_BAG_POSITIONS> const& held,
+                         uint32_t incomingSlots)
+{
+    uint32_t const usable = bought < BANK_BAG_POSITIONS ? bought : BANK_BAG_POSITIONS;
+    int pick = -1;
+    for (uint32_t i = 0; i < usable; ++i)
+    {
+        BankBagHeld const& bag = held[i];
+        if (!bag.present)
+            return -1;
+        if (!bag.empty || !bag.general || bag.slots >= incomingSlots)
+            continue;
+        if (pick < 0 || bag.slots < held[pick].slots)
+            pick = static_cast<int>(i);
+    }
+    return pick;
+}
+
 uint32_t NearestBanker(std::vector<BankerCandidate> const& candidates)
 {
     uint32_t pick = 0;
@@ -8985,7 +9045,8 @@ bool FamilyLinked(std::vector<std::string> const& memberJobs)
 
 bool FamilyReLinks(FamilyReLinkFacts const& facts)
 {
-    return facts.anyMemberInRun || facts.summonAsked || FamilyLinked(facts.memberJobs);
+    return facts.anyMemberInRun || facts.summonAsked || facts.runRequested ||
+           FamilyLinked(facts.memberJobs);
 }
 
 bool ReleasesItsOwnErrand(bool wasWalkingOwnErrand, bool familyReLinks,
@@ -9416,12 +9477,12 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
             // STILL WALKING BACK, so the family is not gathered yet. UNLESS IT
             // IS NOT WALKING: a member that has stood still for the whole stall
             // window is never going to gather, and waiting for it forever left
-            // every held member behind it unfetched. It is judged on the same
-            // line a held member is, so one inside the foot limit is left to
-            // its own walk.
+            // every held member behind it unfetched. An unheld member still
+            // separated inside the foot limit needs a different arrival line:
+            // the leader gathers it at gatheredYards before returning to follow.
             if (member.stalledWalkingBack)
             {
-                if (member.yards <= limits.footLimitYards)
+                if (!member.heldOffLethalLeg && member.yards <= limits.gatheredYards)
                     continue;
             }
             else
@@ -9431,10 +9492,13 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
                 continue;
             }
         }
-        // A held member inside the line is one whose hold lifts this poll. For
-        // one held off a lethal leg (#697) the line is beside the leader.
+        // A held member inside the line is one whose hold lifts this poll. An
+        // unheld stalled member is gathered at the follow line. For one held
+        // off a lethal leg (#697) the line is beside the leader.
         float const lifts = member.heldOffLethalLeg && limits.lethalArrivalYards > 0.f
                                 ? limits.lethalArrivalYards
+                            : !member.heldTooFar && member.stalledWalkingBack
+                                ? limits.gatheredYards
                                 : limits.footLimitYards;
         if (member.stoodDown || member.yards <= lifts)
             continue;
@@ -9447,16 +9511,27 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
     return pick;
 }
 
+char const* PassiveFollowWord(bool leaderSeen, bool sameMap, float yards, float gatheredYards)
+{
+    if (!leaderSeen)
+        return "leader position unknown";
+    if (!sameMap || yards > gatheredYards)
+        return "separated from the leader";
+    return "following";
+}
+
 FetchStep ReadFetch(FetchFacts const& facts, FetchLimits const& limits)
 {
     if (!facts.leaderFree || !facts.targetFetchable || facts.aimRefused)
         return FetchStep::Abandon;
     float const arrives = facts.targetHeldOffLethalLeg && limits.lethalArrivalYards > 0.f
                               ? limits.lethalArrivalYards
+                          : facts.targetNeedsGathering ? limits.gatheredYards
                               : limits.footLimitYards;
     if (facts.targetYards >= 0.f && facts.targetYards <= arrives)
         return FetchStep::Arrived;
-    if (facts.fetchingForSeconds >= limits.ceilingSeconds)
+    if (facts.endedAims >= FETCH_ENDED_AIM_LIMIT ||
+        facts.fetchingForSeconds >= limits.ceilingSeconds)
         return FetchStep::GiveUp;
     return FetchStep::Continue;
 }
@@ -18403,6 +18478,11 @@ bool RaidRunOwnsTheParty(RaidRunPhase phase)
            phase != RaidRunPhase::Restage;
 }
 
+bool GuildFinderMayLeaveRaid(bool inItsFamilyRaid, RaidRunPhase phase)
+{
+    return inItsFamilyRaid && !RaidRunOwnsTheParty(phase);
+}
+
 bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner)
 {
     return !claimHeld || claimOwner == TravelOwner::TownTrip;
@@ -23168,6 +23248,25 @@ ExitEffects ExitStep(ExitReading const& reading)
     return effects;
 }
 
+ExitFinalizationEffect ExitFinalized(ExitFinalizationReading const& reading)
+{
+    ExitFinalizationEffect effect;
+    bool allOutside = !reading.members.empty();
+    for (ExitFinalizedMember const& m : reading.members)
+        allOutside = allOutside && m.outside;
+    effect.complete = allOutside;
+    if (!allOutside)
+        return effect;
+
+    effect.outcome = reading.leaderClientLost
+        ? "client_lost"
+        : OverseerDecisions::DungeonRunExitOutcome(
+              reading.provedComplete, reading.stalled, reading.evacuated);
+    effect.reason = reading.stalled ? reading.stalledReason
+        : "the failed exit recovered by hearth; every member is outside";
+    return effect;
+}
+
 HearthRegroupPlan PlanHearthRegroup(std::vector<HearthRegroupMember> const& family,
                                     uint32_t doorMapId, float innYards)
 {
@@ -25068,11 +25167,45 @@ GuildFinderFamilySeat GuildFinderFamilySeatOf(GuildFinderFamilyFacts const& fact
         return GuildFinderFamilySeat::NotFamily;
     if (facts.familyCampaign)
         return GuildFinderFamilySeat::Campaign;
+    if (facts.familyCarry)
+        return GuildFinderFamilySeat::Lent;
     if (facts.head)
         return GuildFinderFamilySeat::Head;
     if (facts.seat != GuildSeat::Tank && facts.seat != GuildSeat::Healer)
         return GuildFinderFamilySeat::DamageSeat;
     return GuildFinderFamilySeat::Lent;
+}
+
+bool GuildFinderFamilyCarryReady(bool source, std::vector<GuildFinderFamilyCarryMember> const& members,
+                                 std::string const& passiveCarrier)
+{
+    if (!source || members.size() != 5 || passiveCarrier.empty())
+        return false;
+    std::string family;
+    std::uint32_t guildId = 0;
+    unsigned own = 0, guests = 0, heads = 0, passive = 0;
+    for (GuildFinderFamilyCarryMember const& member : members)
+    {
+        if (!member.guildId || (guildId && member.guildId != guildId))
+            return false;
+        guildId = member.guildId;
+        if (member.family.empty())
+        {
+            if (member.level >= 50 || member.level == 0 || member.seat != GuildSeat::Damage)
+                return false;
+            ++guests;
+            continue;
+        }
+        if (!family.empty() && family != member.family)
+            return false;
+        family = member.family;
+        if (member.level != 60 || member.job != "guild carry")
+            return false;
+        ++own;
+        heads += member.head;
+        passive += member.name == passiveCarrier && member.seat == GuildSeat::Damage;
+    }
+    return own == 4 && guests == 1 && heads == 1 && passive == 1;
 }
 
 char const* GuildFinderFamilySeatWord(GuildFinderFamilySeat seat)
@@ -26958,6 +27091,14 @@ bool EndLeaderIntent(LeaderIntentState& state, LeaderIntentKind kind,
     return true;
 }
 
+bool DungeonRunRequested(std::vector<LeaderIntentRequest> const& onTheTable)
+{
+    for (LeaderIntentRequest const& ask : onTheTable)
+        if (ask.kind == LeaderIntentKind::DungeonRun)
+            return true;
+    return false;
+}
+
 std::vector<LeaderIntentRequest> LeaderIntentsOnTheTable(LeaderIntentState const& state,
                                                          std::time_t now,
                                                          LeaderIntentLimits const& limits,
@@ -27600,7 +27741,6 @@ TownRetry BattlegroundQueueRetry(std::string const& detail)
         "no such battleground",
         "no bracket of that battleground holds this level",
         "level is not allowed into that battleground",
-        "a group member is queued by its leader",
     };
     for (char const* literal : NEVER)
         if (detail == literal)
@@ -27988,15 +28128,20 @@ bool ParseObserveRow(std::string const& command, ObserveRow& out)
     for (std::string& w : words)
         for (char& ch : w)
             ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    if (words.size() == 2 && words[0] == "appear")
+    if (words.size() == 2 && (words[0] == "appear" || words[0] == WATCH_VERB))
     {
         if (name.size() < 2 || name.size() > 12)
             return false;
         for (char ch : name)
             if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')))
                 return false;
-        out.verb = ObserveVerb::Appear;
+        out.verb = words[0] == "appear" ? ObserveVerb::Appear : ObserveVerb::Watch;
         out.name = name;
+        return true;
+    }
+    if (words.size() == 1 && words[0] == UNWATCH_VERB)
+    {
+        out.verb = ObserveVerb::Unwatch;
         return true;
     }
     if (words.size() == 3 && words[0] == "instance" && words[1] == "unbind" && words[2] == "all")
@@ -28022,6 +28167,59 @@ char const* ObserveGate(ObserveFacts const& facts)
 bool ObserveIsBot(bool headlessSession, bool /*hasPlayerbotAI*/)
 {
     return headlessSession;
+}
+
+WatchVerdict DecideWatch(WatchFacts const& facts)
+{
+    WatchVerdict v;
+    if (char const* wall = ObserveGate(facts.watcher); *wall)
+        v.reason = wall;
+    else if (!facts.targetInWorld)
+        v.reason = WatchRefusal::TargetOffline;
+    else if (facts.targetIsWatcher)
+        v.reason = WatchRefusal::TargetIsWatcher;
+    else if (facts.targetInArena)
+        v.reason = WatchRefusal::Arena;
+    else if (facts.watcherMap != facts.targetMap || facts.watcherInstance != facts.targetInstance)
+        v.reason = WatchRefusal::OtherMap;
+    else if (facts.watcherOnVehicle)
+        v.reason = WatchRefusal::OnVehicle;
+    else
+        v.action = WatchAction::Attach;
+    return v;
+}
+
+std::uint64_t WatchBook::Attach(std::uint64_t watcher, std::uint64_t target)
+{
+    std::uint64_t const was = Release(watcher);
+    _watches[watcher] = target;
+    return was;
+}
+
+std::uint64_t WatchBook::Release(std::uint64_t watcher)
+{
+    auto const it = _watches.find(watcher);
+    if (it == _watches.end())
+        return 0;
+    std::uint64_t const target = it->second;
+    _watches.erase(it);
+    return target;
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> WatchBook::Leave(std::uint64_t leaver)
+{
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
+    for (auto it = _watches.begin(); it != _watches.end();)
+    {
+        if (it->first == leaver || it->second == leaver)
+        {
+            out.emplace_back(it->first, it->second);
+            it = _watches.erase(it);
+        }
+        else
+            ++it;
+    }
+    return out;
 }
 
 char const* LeaveGroupGate(LeaveGroupFacts const& facts)
@@ -28348,12 +28546,26 @@ char const* CrossGate(CrossFacts const& f)
     if (f.busy)
         return R::Busy;
     if (!f.routeKnown)
+    {
+        if (!f.rideRequest && f.originMap == DEATH_KNIGHT_START_MAP_ID)
+            return "no transport is known that serves both maps. "
+                   "Finish the death knight starting quests to leave the Scarlet Enclave.";
         return R::NoRoute;
+    }
     if (f.campaignArmed)
         return R::Campaign;
     if (f.crossingsUnderWay >= f.atOnce)
         return R::AtCap;
     return "";
+}
+
+std::string CrossNoRouteReason(std::string const& detail, std::uint32_t destinationMap,
+                               unsigned level)
+{
+    // The pinned playerbots DarkPortalAzerothAction requires level 58.
+    if (destinationMap == Classic::OUTLAND_MAP_ID && level < 58)
+        return detail + ". For Outland, the Dark Portal requires level 58.";
+    return detail;
 }
 
 bool CrossRefusalRetryable(std::string const& reason)
@@ -30775,7 +30987,11 @@ DeathLoopHoldStep DeathLoopHoldStepFor(DeathLoopHoldWhy why, bool tookItOff, boo
         return tookItOff ? DeathLoopHoldStep::Forget : DeathLoopHoldStep::Nothing;
     if (otherHoldInForce)
         return DeathLoopHoldStep::Nothing;
-    if (why == DeathLoopHoldWhy::Holds)
+    // A bound that passes does NOT end the hold (wow-overseer#2871). The
+    // member still stands in the flagged zone - LeftZone is decided before the
+    // bound - so handing `new rpg` back here is what walks it back into the
+    // deaths that were counted. The flag owns the exit, and it is finite.
+    if (why == DeathLoopHoldWhy::Holds || why == DeathLoopHoldWhy::BoundPassed)
         return carriesNewRpg ? DeathLoopHoldStep::TakeOff : DeathLoopHoldStep::Nothing;
     if (!tookItOff)
         return DeathLoopHoldStep::Nothing;

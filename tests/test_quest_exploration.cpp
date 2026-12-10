@@ -1,6 +1,6 @@
 /*
- * A roster character standing in a quest's exploration trigger is credited
- * (wow-overseer#3205).
+ * A bot standing in a quest's exploration trigger is credited (wow-overseer#3205,
+ * #1856).
  *
  * THE FINDING. The Dead Fields (437) needs Essence of Nightlash and the
  * exploration of area trigger 173. On the dev realm 248 characters held it,
@@ -59,6 +59,7 @@ bool Has(std::string const& text, char const* needle)
 ExplorationKnockFacts AtNightlash()
 {
     ExplorationKnockFacts facts;
+    facts.headless = true;
     facts.alive = true;
     facts.incomplete = true;
     facts.sameMap = true;
@@ -85,7 +86,17 @@ int main()
     Check("a character beside Nightlash is knocked through trigger 173",
           ExplorationKnockDue(AtNightlash()), true);
 
+    // THE BOT OFF THE ROSTER (#1856). A bot with no client is knocked the same
+    // way, and a person at a keyboard, who has a client to send the packet, is not.
+    Check("a bot off the roster beside its trigger is knocked", ExplorationKnockDue(AtNightlash()),
+          true);
+
     // EVERY REFUSAL.
+    {
+        ExplorationKnockFacts f = AtNightlash();
+        f.headless = false;
+        Check("a character with a client is never knocked", ExplorationKnockDue(f), false);
+    }
     {
         ExplorationKnockFacts f = AtNightlash();
         f.explored = true;
@@ -152,8 +163,15 @@ int main()
           Has(body, "bot->GetSession()->HandleAreaTriggerOpcode(packet);"), true);
     Check("the drive never credits the quest itself",
           Has(body, "AreaExploredOrEventHappens("), false);
-    Check("only roster characters are knocked",
+    Check("the roster is still knocked",
           Has(body, "SELECT name FROM overseer_roster WHERE enabled = 1"), true);
+    Check("every other online character is looked at",
+          Has(body, "ObjectAccessor::GetPlayers()"), true);
+    Check("only a bot is knocked, never a person",
+          Has(body, "GET_PLAYERBOT_AI(entry.second)") && Has(body, "facts.headless = GET_PLAYERBOT_AI(bot)"),
+          true);
+    Check("the drive never moves a character itself", Has(body, "MovePoint("), false);
+    Check("the drive never uses the roster travel column", Has(body, "travel_npc"), false);
 
     if (failures)
     {
