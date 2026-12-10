@@ -260,6 +260,14 @@ public:
             record.stoodItUp = true;
         if (result.dismounted)
             record.dismountedIt = true;
+        // Whatever this re-assert took off or put on is debt the release owes
+        // too, the same four flags a fresh placement records.
+        if (result.plan.addStay)
+            record.addedStay = true;
+        if (result.plan.dropFollow)
+            record.removedFollow = true;
+        if (result.plan.dropNewRpg)
+            record.removedNewRpg = true;
         if (result.plan.dropMount)
             record.removedMount = true;
         if (result.pinned)

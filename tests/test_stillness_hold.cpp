@@ -140,6 +140,27 @@ void AReassertKeepsThePlacingVerbAndTakesBackWhatWasHandedBack()
     CHECK(EffectsAre(port, {"Cy -new rpg", "Cy stop", "Cy clear-chase-follow", "Cy pin"}));
 }
 
+void AReassertRecordsTheStrategiesItTookSoTheReleaseGivesThemBack()
+{
+    InMemoryHoldPort port;
+    StillnessHoldRegister holds;
+    port.characters["Gus"] = Quester();  // follow off when the hold is placed
+    holds.Hold(port, "Gus", "stage", 600, true, T0);
+    CHECK(!holds.Find("Gus")->removedFollow);
+
+    // Follow is handed back mid-hold and the re-assert takes it off again.
+    port.characters["Gus"].hasFollow = true;
+    port.effects.clear();
+    auto const again = holds.Hold(port, "Gus", "summon", 45, true, T0 + 10);
+    CHECK(again.outcome == HoldOutcome::Reasserted);
+    CHECK(holds.Find("Gus")->removedFollow);
+
+    // The release repays what the placement took and what the re-assert took.
+    port.effects.clear();
+    CHECK(holds.Release(port, "Gus", "stage").outcome == ReleaseOutcome::Released);
+    CHECK(EffectsAre(port, {"Gus -stay", "Gus +follow", "Gus +new rpg"}));
+}
+
 void ExpiredUncollectedDebtIsCarriedToTheNextVerb()
 {
     InMemoryHoldPort port;
@@ -372,6 +393,7 @@ int main()
     APlacedHoldTakesItsStrategiesInOrderAndReleaseGivesThemBack();
     AHoldThatLetsItEatLeavesStandAndMountAlone();
     AReassertKeepsThePlacingVerbAndTakesBackWhatWasHandedBack();
+    AReassertRecordsTheStrategiesItTookSoTheReleaseGivesThemBack();
     ExpiredUncollectedDebtIsCarriedToTheNextVerb();
     AReleaseIsFencedToItsOwnVerb();
     AReleaseWithNoBotAIDropsTheRecordAndChangesNothing();
