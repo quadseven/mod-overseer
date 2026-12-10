@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+decisions = Path(os.environ.get("OVERSEER_DECISIONS_OBJECT", ROOT / "src/overseer_decisions.cpp"))
 source = (ROOT / "src/mod_overseer.cpp").read_text()
 lease = source[source.index("    struct GuildCarryLease"):source.index("    // Is `name` one of a guild run")]
 harness = r'''
@@ -94,6 +95,6 @@ with tempfile.TemporaryDirectory(prefix="guild-carry-") as directory:
     cpp = folder / "replay.cpp"
     cpp.write_text(harness)
     binary = folder / "replay"
-    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", str(ROOT / "src"), str(cpp), str(ROOT / "src/overseer_decisions.cpp"), "-o", str(binary)], check=True, timeout=120)
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", str(ROOT / "src"), str(cpp), str(decisions), "-o", str(binary)], check=True, timeout=120)
     subprocess.run([str(binary)], check=True, timeout=10)
 print("guild carry runtime replay passed")

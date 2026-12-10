@@ -349,6 +349,8 @@
 // header so that something other than this translation unit can reach them -
 // see overseer_decisions.h for why that was worth a file.
 #include "overseer_decisions.h"
+#include "overseer_loot_council.h"
+#include "overseer_raid_prep_gates.h"
 #include "overseer_disenchant.h"
 #include "overseer_faction_home.h"
 #include "overseer_disenchant_store.h"
@@ -2958,7 +2960,8 @@ constexpr float DUNGEON_GATHER_PROGRESS_YARDS = 10.0f * DUNGEON_STAGING_STALL_YA
 // the map test answers all five. The distance test is here for the shape every
 // later roster starts in: a member bound at SOME inn on the right map, which is
 // on the right continent and still not somewhere the door can be walked to from.
-constexpr float CAMPAIGN_HOME_TOWN_YARDS = 250.0f;
+// The number itself is OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS, defined
+// beside the rule so the tests that pin it read the same one.
 
 // HOW LONG A MEMBER MAY BE WALKING TO THAT INN BEFORE THE ERRAND IS GIVEN UP.
 //
@@ -4411,17 +4414,46 @@ void RecordLootWon(Player* looter, OverseerDecisions::LootedItem const& noted, u
                OverseerDecisions::LootWonDetail(via, count, source), extra);
 }
 
+// Record the first final-boss kill for the guild leading this raid. The
+// leader must be present in this exact copy of the instance.
+void RecordRaidFirstClear(Player* killer, Creature* killed, Map const* map)
+{
+    uint32 const mapId = map->GetId();
+    uint32 const bossEntry = killed->GetEntry();
+    if (!map->IsRaid() || !OverseerDecisions::RaidFinalBossKeyword(mapId, bossEntry))
+        return;
+    Group* const group = killer->GetGroup();
+    if (!group || !group->isRaidGroup())
+        return;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* const leader = ref->GetSource();
+        if (leader && leader->GetGUID() == group->GetLeaderGUID() &&
+            leader->IsInWorld() && leader->FindMap() == map)
+        {
+            std::string const sql = OverseerDecisions::RaidFirstClearEvidenceSql(
+                mapId, bossEntry, leader->GetGuildId());
+            if (!sql.empty())
+                CharacterDatabase.Execute(sql.c_str());
+            return;
+        }
+    }
+}
+
 // A BOSS'S DEATH, TOLD APART FROM ANY OTHER CREATURE'S (#971). The core's own
 // encounter list for the map is asked first, the same DungeonEncounter.dbc rows
 // that credit the run's encounter mask (MapEncounterMask), then the template's
 // dungeon-boss flag. Both are static data, safe to read on a map thread.
 void RecordBossKill(Player* killer, Creature* killed)
 {
-    if (!killer || !killed || !OnRoster(killer->GetName()))
+    if (!killer || !killed)
         return;
     Map const* map = killed->FindMap();
     bool const inDungeon = map && map->IsDungeon();
     if (!inDungeon)
+        return;
+    RecordRaidFirstClear(killer, killed, map);
+    if (!OnRoster(killer->GetName()))
         return;
     std::string encounterName;
     bool credited = false;
@@ -12258,15 +12290,16 @@ private:
         }
     }
 
-    // A QUEST'S EXPLORATION TRIGGER IS KNOCKED ON FOR A ROSTER CHARACTER
-    // (wow-overseer#3205). Exploration credit comes only from
+    // A QUEST'S EXPLORATION TRIGGER IS KNOCKED ON FOR A BOT (wow-overseer#3205,
+    // #1856). Exploration credit comes only from
     // WorldSession::HandleAreaTriggerOpcode, which a game client's
-    // CMSG_AREATRIGGER reaches on stepping into the trigger; a roster character
-    // has no client and is never credited. Once a second, on the terrain poll:
-    // for each quest in a roster character's log that names an exploration
-    // trigger (areatrigger_involvedrelation, read once), when the character
-    // stands within the trigger's reach, this sends the packet the client would
-    // have, through the same handler StepThroughAreaTrigger uses for a door.
+    // CMSG_AREATRIGGER reaches on stepping into the trigger; a bot has no client
+    // and is never credited. Once a second, on the terrain poll: for each quest
+    // in a bot's log that names an exploration trigger
+    // (areatrigger_involvedrelation, read once), when the bot stands within the
+    // trigger's reach, this sends the packet the client would have, through the
+    // same handler StepThroughAreaTrigger uses for a door. The roster is looked
+    // at first, then every other online bot; a person is never knocked.
     // The handler keeps its own checks (IsInAreaTriggerRadius, alive, quest
     // incomplete) and calls AreaExploredOrEventHappens itself. Nothing is
     // granted that a client walking in would not get, and a teleport trigger
@@ -12290,19 +12323,22 @@ private:
         }
         if (_explorationTriggers.empty())
             return;
-        std::vector<std::string> names;
+        // THE ROSTER, AS BEFORE, AND THEN EVERY OTHER BOT ONLINE (#1856). A bot
+        // off the roster walks its quests on its own ordinary movement and never
+        // has a client to send CMSG_AREATRIGGER, so it is knocked the same way once
+        // it stands within reach. The decision refuses a person (facts.headless).
+        std::set<std::string> rostered;
         if (QueryResult result = CharacterDatabase.Query(
                 "SELECT name FROM overseer_roster WHERE enabled = 1"))
         {
             do
-                names.push_back(result->Fetch()[0].Get<std::string>());
+                rostered.insert(result->Fetch()[0].Get<std::string>());
             while (result->NextRow());
         }
-        for (std::string const& name : names)
+        auto const Knock = [&](Player* bot)
         {
-            Player* bot = ObjectAccessor::FindPlayerByName(name);
             if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !bot->GetSession())
-                continue;
+                return;
             for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
             {
                 uint32 const questId = bot->GetQuestSlotQuestId(slot);
@@ -12318,6 +12354,7 @@ private:
                         continue;
                     auto const status = bot->getQuestStatusMap().find(questId);
                     OverseerDecisions::ExplorationKnockFacts facts;
+                    facts.headless = GET_PLAYERBOT_AI(bot) != nullptr;
                     facts.alive = bot->IsAlive();
                     facts.incomplete = bot->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE;
                     facts.explored =
@@ -12337,11 +12374,22 @@ private:
                     if (after != bot->getQuestStatusMap().end() && after->second.Explored)
                         LOG_INFO("module.overseer",
                                  "overseer: '{}' stood in area trigger {} and is credited with "
-                                 "exploring for quest {} (wow-overseer#3205)",
-                                 name, id, questId);
+                                 "exploring for quest {} (wow-overseer#3205, #1856)",
+                                 bot->GetName(), id, questId);
                 }
             }
-        }
+        };
+        for (std::string const& name : rostered)
+            Knock(ObjectAccessor::FindPlayerByName(name));
+        // Copied first: a knock runs the area-trigger handler, which must not be
+        // walking the online-player map while it does.
+        std::vector<Player*> online;
+        for (auto const& entry : ObjectAccessor::GetPlayers())
+            if (entry.second && GET_PLAYERBOT_AI(entry.second) &&
+                !rostered.count(entry.second->GetName()))
+                online.push_back(entry.second);
+        for (Player* bot : online)
+            Knock(bot);
     }
 
     static void KeepHeldCharactersStill()
@@ -14167,7 +14215,7 @@ private:
     //
     // WHERE EACH HALF ACTUALLY LIVES. The DDL is in this module's
     // data/sql/characters/base/, which reaches a container only through the
-    // DB-IMPORT image: production/oke/manifests/wow/30-db-import.yaml:117 says
+    // DB-IMPORT image: path/to/wow/30-db-import.yaml:117 says
     // it outright - "only db-import gets `COPY data data`, so the worldserver
     // has no SQL" - and that is why the worldserver is started with
     // AC_PLAYERBOTS_UPDATES_ENABLE_DATABASES=0 (50-worldserver.yaml:407). The
@@ -23744,21 +23792,9 @@ private:
         } while (result->NextRow());
     }
 
-    // Step 4: the heuristic decides a row nobody answered in time. The row
-    // itself is updated, only while still open, so a site answer that landed
-    // first wins and the next read carries whichever did.
-    void LapseCouncil(time_t now)
+    struct SqlCouncilStore final : OverseerLootCouncil::CouncilStore
     {
-        std::vector<std::string> lapsed;
-        for (auto const& [rollKey, open] : _councilOpenRolls)
-            if (!open.decided &&
-                now - open.openedAt >= OverseerDecisions::LOOT_COUNCIL_ROLL_WAIT_SECONDS)
-                lapsed.push_back(OverseerDecisions::LootCouncilRollKey(rollKey));
-        for (auto const& [key, drop] : _councilDrops)
-            if (!drop.decided &&
-                now - drop.openedAt >= OverseerDecisions::LOOT_COUNCIL_MASTER_WAIT_SECONDS)
-                lapsed.push_back(key);
-        for (std::string const& key : lapsed)
+        void TryDecideWithHeuristic(std::string const& key) override
         {
             CharacterDatabase.DirectExecute(
                 "UPDATE overseer_loot_council SET status = 'decided', recipient = heuristic, "
@@ -23769,6 +23805,13 @@ private:
                      "overseer: loot council heard nothing on {} in time, so the heuristic "
                      "decides it", key);
         }
+    };
+
+    // Step 4: allow the heuristic to decide rows still open at their deadline.
+    void LapseCouncil(time_t now)
+    {
+        SqlCouncilStore store;
+        OverseerLootCouncil::LapseCouncil(now, _councilOpenRolls, _councilDrops, store);
     }
 
     // A decided drop's corpse, reached through any raid member on its map:
@@ -23841,16 +23884,7 @@ private:
                 continue;
             }
 
-            std::vector<std::string> order;
-            if (!drop.recipient.empty())
-                order.push_back(drop.recipient);
-            for (std::string const& name : drop.ranked)
-                if (name != drop.recipient)
-                    order.push_back(name);
             Player* master = ObjectAccessor::FindPlayer(group->GetMasterLooterGuid());
-            if (master && std::find(order.begin(), order.end(), master->GetName()) == order.end())
-                order.push_back(master->GetName());
-
             if (!master || !master->IsAtLootRewardDistance(creature))
             {
                 if (!drop.masterAwaySaid)
@@ -23864,23 +23898,20 @@ private:
                 continue;
             }
 
-            std::string given;
-            uint32 itemGuid = 0;
-            std::string refusals;
-            for (std::string const& name : order)
-            {
-                Player* target = ObjectAccessor::FindPlayerByName(name);
-                std::string why;
-                if (MasterLootGive(group, creature, drop.slot, target, why))
+            OverseerLootCouncil::HandOver const hand = OverseerLootCouncil::HandOverDrop(
+                drop.recipient, drop.ranked, master ? master->GetName() : std::string(),
+                [&](std::string const& name, std::string& why)
                 {
-                    given = name;
-                    itemGuid = static_cast<uint32>(std::strtoul(why.c_str(), nullptr, 10));
-                    break;
-                }
-                if (why == "the drop is gone")
-                    break;
-                refusals += (refusals.empty() ? "" : "; ") + name + ": " + why;
-            }
+                    Player* target = ObjectAccessor::FindPlayerByName(name);
+                    if (MasterLootGive(group, creature, drop.slot, target, why))
+                        return OverseerLootCouncil::GiveResult::Given;
+                    return why == "the drop is gone" ? OverseerLootCouncil::GiveResult::DropGone
+                                                     : OverseerLootCouncil::GiveResult::Refused;
+                });
+            std::string const& given = hand.given;
+            uint32 const itemGuid =
+                static_cast<uint32>(std::strtoul(hand.itemGuid.c_str(), nullptr, 10));
+            std::string const& refusals = hand.refusals;
 
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(drop.itemId);
             std::string const itemName = proto ? proto->Name1 : std::to_string(drop.itemId);
@@ -29752,9 +29783,12 @@ private:
             auto const refused = _catchUpRefused.find(member.name);
             if (refused != _catchUpRefused.end())
                 member.aimRefusedBecause = refused->second;
-            // THE LEADER IS GOING BACK FOR IT (2026-09-23). DriveFetch ran
-            // earlier in this poll, so this is this poll's answer.
-            member.beingFetched = member.name == FetchTargetOf(leaderName);
+            // THE LEADER IS ACTUALLY GOING BACK FOR IT (2026-09-23).
+            // DriveFetch ran earlier in this poll. A pending recovery behind
+            // another travel owner is recorded but is not a walk the regroup
+            // may count as fetching this member.
+            member.beingFetched = LeaderIsFetching(leaderName) &&
+                                  member.name == FetchTargetOf(leaderName);
             // ITS OWN ERRAND (#1517): the leader is never held for it.
             member.onItsOwnErrand = WalksItsOwnErrand(member.name);
             // NOR FOR A MEMBER ROAMING ALONE INSIDE ITS BAND (#1518).
@@ -29950,6 +29984,10 @@ private:
     struct Fetch
     {
         std::string target;
+        // An unheld follower inside the foot limit is gathered at the follow
+        // line; reaching the foot limit cannot finish this recovery.
+        bool needsGathering{false};
+        bool deferredSaid{false};
         time_t since{0};
         // Last family poll that confirmed this fetch is still wanted.
         time_t lastMarked{0};
@@ -29968,7 +30006,10 @@ private:
 
     bool LeaderIsFetching(std::string const& leaderName) const
     {
-        return _fetches.find(leaderName) != _fetches.end();
+        auto const fetch = _fetches.find(leaderName);
+        // A pending recovery behind an errand has no claim on the travel
+        // column. The run and catch-up drives may keep their own aims.
+        return fetch != _fetches.end() && fetch->second.aimed;
     }
 
     // Who this leader is going back for, or empty.
@@ -30025,7 +30066,15 @@ private:
         auto const walk = _dungeonEscorts.find(leaderName);
         if (walk != _dungeonEscorts.end() && walk->second.catchUp)
         {
-            EndOneEscort(leaderName, walk->second.granted);
+            // A newer errand may already have replaced this aim. Its travel
+            // column and new-rpg strategy belong to that owner, not this fetch.
+            std::string const column = TravelAimBook::CurrentTravelNpc(leaderName);
+            OverseerDecisions::TravelOwner columnOwner{};
+            bool const ours = _travelAims.ClaimedBy(leaderName, column,
+                                                     columnOwner) &&
+                              columnOwner == OverseerDecisions::TravelOwner::CatchUp;
+            if (column.empty() || ours)
+                EndOneEscort(leaderName, walk->second.granted);
             _dungeonEscorts.erase(walk);
         }
         LOG_INFO("module.overseer",
@@ -30104,7 +30153,9 @@ private:
             facts.leaderFree = leaderFree;
             facts.targetFetchable = target && target->IsInWorld() && target->IsAlive() &&
                                     target->GetGroup() == group &&
-                                    target->GetMapId() == leader->GetMapId();
+                                    target->GetMapId() == leader->GetMapId() &&
+                                    !WalksItsOwnErrand(fetch.target) &&
+                                    !RoamsAlone(fetch.target);
             if (facts.targetFetchable)
                 facts.targetYards = target->GetDistance2d(leader);
             auto const walk = _dungeonEscorts.find(leaderName);
@@ -30118,6 +30169,7 @@ private:
             facts.aimRefused = !fetch.refusal.empty();
             facts.fetchingForSeconds = std::time(nullptr) - fetch.since;
             facts.targetHeldOffLethalLeg = HeldOffLethalLeg(fetch.target);
+            facts.targetNeedsGathering = fetch.needsGathering;
             OverseerDecisions::FetchStep const step =
                 OverseerDecisions::ReadFetch(facts, FETCH_LIMITS);
             switch (step)
@@ -30129,7 +30181,10 @@ private:
                     // one finds the family regrouping and waits for it.
                     EndFetch(leaderName,
                              "it is " + std::to_string(static_cast<uint32>(facts.targetYards)) +
-                                 (facts.targetHeldOffLethalLeg
+                                 (facts.targetNeedsGathering
+                                      ? std::string(" yards away, within the gathered line, "
+                                                    "so follow owns the rest")
+                                  : facts.targetHeldOffLethalLeg
                                       ? std::string(" yards away, beside the family, so its hold "
                                                     "lifts and it follows (#697)")
                                       : std::string(" yards away, back within the line a "
@@ -30140,12 +30195,13 @@ private:
                 case OverseerDecisions::FetchStep::GiveUp:
                     EndFetch(leaderName,
                              facts.endedAims >= OverseerDecisions::FETCH_ENDED_AIM_LIMIT
-                                 ? std::string("the fetch aim ended three times")
+                                 ? std::string("the fetch aim ended three times; the member's "
+                                               "catch-up is retried after stand-down")
                                  : "the fetch ran " +
                                  std::to_string(static_cast<uint32>(FETCH_CEILING_SECONDS / 60)) +
-                                 " minutes without getting within " +
-                                 std::to_string(static_cast<uint32>(CATCH_UP_FOOT_LIMIT_YARDS)) +
-                                 " yards of it",
+                                 " minutes without gathering it; the current intent or travel "
+                                 "refusal is in the leader intent line, and the member's "
+                                 "catch-up is retried after stand-down",
                              OverseerDecisions::LeaderIntentEnd::Failed);
                     return;
                 case OverseerDecisions::FetchStep::Abandon:
@@ -30156,22 +30212,54 @@ private:
                                                "a dungeon run")
                              : !facts.targetFetchable
                                  ? std::string("it is dead, out of the world, out of the "
-                                               "party or on another map")
-                                 : "the leader's aim at it was refused - " + fetch.refusal,
+                                               "party, on another map or on its own errand; "
+                                               "the member's own drive acts next")
+                                 : "the leader's aim at it was refused - " + fetch.refusal +
+                                       "; the member's catch-up is retried after stand-down",
                              OverseerDecisions::LeaderIntentEnd::Failed);
                     return;
                 case OverseerDecisions::FetchStep::Continue:
                     break;
             }
-            // Still his: renewed every poll. Taken by a higher-ranked intent
-            // (the run, an operator order, Jev's pick), the fetch lets go.
-            if (!AskForLeader(leaderName, OverseerDecisions::LeaderIntentKind::FetchMember,
+            // The pending recovery keeps its one deadline across errands. The
+            // actual leader intent and travel aim are released while another
+            // owner has the column, then asked for again on the next poll.
+            if (_travelAims.FenceRefuses(leaderName, "fetch:" + fetch.target,
+                                         OverseerDecisions::TravelOwner::CatchUp) ||
+                !AskForLeader(leaderName, OverseerDecisions::LeaderIntentKind::FetchMember,
                               "fetch", fetch.target,
                               "walks back for '" + fetch.target + "'"))
             {
-                EndFetch(leaderName, "another intent took the leader - see the leader intent line");
+                // Keep the same clock while a short errand or standing order
+                // owns the leader. Never steer across its travel-column fence.
+                fetch.lastMarked = std::time(nullptr);
+                EndForLeader(leaderName, OverseerDecisions::LeaderIntentKind::FetchMember,
+                             "fetch", OverseerDecisions::LeaderIntentEnd::Abandoned,
+                             "gathering waits for the current intent or travel column");
+                if (!fetch.deferredSaid)
+                {
+                    LOG_INFO("module.overseer",
+                             "overseer: '{}' defers gathering '{}' to the current leader "
+                             "intent or travel column; retry next family poll, then record "
+                             "failure at the fetch ceiling",
+                             leaderName, fetch.target);
+                    fetch.deferredSaid = true;
+                }
+                if (hasAim)
+                {
+                    std::string const column = TravelAimBook::CurrentTravelNpc(leaderName);
+                    OverseerDecisions::TravelOwner columnOwner{};
+                    bool const ours = _travelAims.ClaimedBy(leaderName, column,
+                                                             columnOwner) &&
+                                      columnOwner == OverseerDecisions::TravelOwner::CatchUp;
+                    if (column.empty() || ours)
+                        EndOneEscort(leaderName, walk->second.granted);
+                    _dungeonEscorts.erase(walk);
+                    fetch.aimed = false;
+                }
                 return;
             }
+            fetch.deferredSaid = false;
             fetch.lastMarked = std::time(nullptr);
             if (!fetch.aimed || !hasAim)
             {
@@ -30252,12 +30340,21 @@ private:
         if (runAnswer == OverseerDecisions::FetchRunAnswer::Refuse)
             return;
 
-        // NOT STARTED WHEN IT CANNOT BE CARRIED OUT (wow-overseer#335
-        // follow-up). The walk back is a claim on the leader's travel column,
+        // THE WALK IS NOT AIMED WHEN THE COLUMN REFUSES IT (wow-overseer#335
+        // follow-up). The pending recovery still keeps its one deadline so a
+        // succession of short errands cannot reset the gap owner's clock. The
+        // walk back is a claim on the leader's travel column,
         // and the column's fences refuse it while the bridge's own errand sits
         // there. Measured 2026-09-26: "goes back for 'Og'" at 02:12:07, the aim
         // refused the same second, "stops going back" at 02:12:37 - a start
         // and a stop for a walk that never began. Said once per column.
+        bool const held = HeldWaitingForLeader(pick);
+        Fetch& fetch = _fetches[leaderName];
+        fetch = Fetch{};
+        fetch.target = pick;
+        fetch.needsGathering = !held;
+        fetch.since = std::time(nullptr);
+        fetch.lastMarked = fetch.since;
         if (_travelAims.FenceRefuses(leaderName, "fetch:" + pick,
                                      OverseerDecisions::TravelOwner::CatchUp))
         {
@@ -30271,23 +30368,20 @@ private:
                          "waits for that errand to end",
                          leaderName, pick, column);
             }
+            fetch.deferredSaid = true;
             return;
         }
         _fetchFenceSaid.erase(leaderName);
         // WHY HIM: held where he stands, or walking back and getting nowhere.
-        bool const held = HeldWaitingForLeader(pick);
         if (!AskForLeader(leaderName, OverseerDecisions::LeaderIntentKind::FetchMember, "fetch",
                           pick,
                           "'" + pick +
                               (held ? "' is held too far away to walk back itself"
                                     : "' is far away and its walk back is not closing the gap")))
+        {
+            fetch.deferredSaid = true;
             return;
-
-        Fetch& fetch = _fetches[leaderName];
-        fetch = Fetch{};
-        fetch.target = pick;
-        fetch.since = std::time(nullptr);
-        fetch.lastMarked = fetch.since;
+        }
         bool const lethalLeg = HeldOffLethalLeg(pick);
         LOG_WARN("module.overseer",
                  "overseer: '{}' goes back for '{}', which is {} yards away because "
@@ -30299,8 +30393,9 @@ private:
                  lethalLeg ? OverseerDecisions::LoneLegReasonWord(_lethalLegHeld[pick].why)
                  : held    ? "that is too far to walk and no flight carries it"
                            : "its own walk back has stopped closing the gap",
-                 static_cast<uint32>(lethalLeg ? FOLLOW_CATCH_UP_DONE_YARDS
-                                               : CATCH_UP_FOOT_LIMIT_YARDS),
+                 static_cast<uint32>(!held ? FOLLOW_CATCH_UP_YARDS
+                                      : lethalLeg ? FOLLOW_CATCH_UP_DONE_YARDS
+                                                  : CATCH_UP_FOOT_LIMIT_YARDS),
                  static_cast<uint32>(FETCH_CEILING_SECONDS / 60),
                  runAnswer == OverseerDecisions::FetchRunAnswer::RegatherFirst
                      ? ", and the dungeon run at BARRIER goes back to GATHERING to let "
@@ -41310,11 +41405,11 @@ private:
             return named;
 
         if (!knowsFaction)
-            return OverseerDecisions::FamilyInnOnDoorMap(binds, portal.outsideMapId,
-                                                         CAMPAIGN_HOME_TOWN_YARDS);
-        return OverseerDecisions::UnnamedDoorHomeAnchor(binds, portal.insideMapId,
-                                                        portal.outsideMapId, horde,
-                                                        CAMPAIGN_HOME_TOWN_YARDS);
+            return OverseerDecisions::FamilyInnOnDoorMap(
+                binds, portal.outsideMapId, OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS);
+        return OverseerDecisions::UnnamedDoorHomeAnchor(
+            binds, portal.insideMapId, portal.outsideMapId, horde,
+            OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS);
     }
 
     std::vector<std::string> MembersOwedAHome(std::vector<std::string> const& members,
@@ -41335,8 +41430,8 @@ private:
 
             OverseerDecisions::HomeBind const home = ReadHomeBind(bot);
             OverseerDecisions::CampaignHome const verdict =
-                OverseerDecisions::ReadCampaignHome(home, anchor,
-                                                    CAMPAIGN_HOME_TOWN_YARDS);
+                OverseerDecisions::ReadCampaignHome(
+                    home, anchor, OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS);
             if (!OverseerDecisions::CampaignHomeNeedsRebinding(verdict))
                 continue;
 
@@ -51096,6 +51191,31 @@ private:
             names.push_back(name);
             seats.push_back(GuildSeat::Damage);
         }
+        bool familyCarrySource = false;
+        if (QueryResult source = CharacterDatabase.Query(
+                "SELECT source FROM overseer_command WHERE id = {}", id))
+            familyCarrySource = source->Fetch()[0].Get<std::string>() == "overseer:family-carry";
+        bool familyCarry = false;
+        if (familyCarrySource)
+        {
+            std::map<std::string, std::string> const jobs = LoadJobs();
+            std::vector<OverseerDecisions::GuildFinderFamilyCarryMember> shape;
+            for (std::size_t i = 0; i < names.size(); ++i)
+            {
+                std::string const& name = names[i];
+                Player* const p = ObjectAccessor::FindPlayerByName(name);
+                std::string const family = OnRoster(name) ? FamilyOfCharacter(name) : "";
+                auto const job = jobs.find(name);
+                shape.push_back({name, family, job == jobs.end() ? "" : job->second,
+                                 p ? p->GetGuildId() : 0u,
+                                 static_cast<std::uint8_t>(p ? p->GetLevel() : 0),
+                                 !family.empty() && family == name, seats[i]});
+            }
+            familyCarry = OverseerDecisions::GuildFinderFamilyCarryReady(
+                true, shape, request.carried);
+            if (!familyCarry)
+                return refuse("the explicit family carry has no valid four-seat family and under-level guildmate");
+        }
         for (GuildRun const& run : _guildRuns)
             for (std::string const& name : names)
                 if (std::find(run.names.begin(), run.names.end(), name) != run.names.end())
@@ -51140,6 +51260,7 @@ private:
                 // nobody of it is lent.
                 family.head = familyHead.empty() || familyHead == name;
                 family.familyCampaign = InAFamilyCampaign(name);
+                family.familyCarry = familyCarry;
                 family.seat = seats[i];
             }
             OverseerDecisions::GuildFinderFamilySeat const familySeat =
@@ -51212,10 +51333,16 @@ private:
                 raid.emplace_back(p, groupLeader);
         }
 
-        for (std::size_t i = 0; i < players.size(); ++i)
-            for (auto const& loan : lent)
-                if (loan.first == players[i] && !SendLentMemberOff(loan.first, loan.second, id, seats[i]))
-                    return refuse("'" + names[i] + "' could not leave its family's party");
+        // Release followers before the head: removing the head first changes
+        // the old party's leader, so later followers would no longer satisfy
+        // InItsFamilyParty and the transfer would stop halfway through.
+        for (int headPass = 0; headPass != 2; ++headPass)
+            for (std::size_t i = 0; i < players.size(); ++i)
+                for (auto const& loan : lent)
+                    if (loan.first == players[i] &&
+                        (loan.first->GetName() == loan.second) == (headPass == 1) &&
+                        !SendLentMemberOff(loan.first, loan.second, id, seats[i]))
+                        return refuse("'" + names[i] + "' could not leave its family's party");
         for (std::size_t i = 0; i < players.size(); ++i)
             for (auto const& loan : raid)
                 if (loan.first == players[i] && !SendRaidMemberOff(loan.first, loan.second, id, seats[i]))
@@ -56742,6 +56869,7 @@ private:
         facts.campaignArmed = InAFamilyCampaign(name) || FamilyCrossing(FamilyOfCharacter(name));
         facts.crossingsUnderWay = CrossJobsUnderWay();
         facts.atOnce = CrossAtOnce();
+        facts.originMap = who->GetMapId();
         facts.routeKnown = true;
         std::string routeDetails;
         if (facts.inWorld && !facts.onTargetMap && facts.isBot)
@@ -56769,7 +56897,11 @@ private:
         if (char const* wall = D::CrossGate(facts); *wall)
         {
             if (std::string(wall) == D::CrossRefusal::NoRoute && !routeDetails.empty())
+            {
+                if (!request.ride)
+                    routeDetails = D::CrossNoRouteReason(routeDetails, request.map, who->GetLevel());
                 return refuseWith(wall, routeDetails);
+            }
             return refuse(wall);
         }
 
@@ -57110,12 +57242,17 @@ private:
             case OverseerDecisions::CrossingAction::Refuse:
                 if (memo.jobRow)
                 {
+                    std::string const reason =
+                        !memo.rideSameMap && !route.world.transportFound &&
+                                step.leg == OverseerDecisions::CrossingLeg::WalkToBerth
+                            ? OverseerDecisions::CrossNoRouteReason(why, destination, p->GetLevel())
+                            : why;
                     LOG_WARN("module.overseer",
                              "overseer: '{}' cannot sail from map {} to map {} - refused at "
                              "'{}': {}",
                              name, origin, destination,
-                             OverseerDecisions::CrossingLegName(step.leg), why);
-                    FinishCrossJob(name, OverseerDecisions::CrossEnd::Refused, why,
+                             OverseerDecisions::CrossingLegName(step.leg), reason);
+                    FinishCrossJob(name, OverseerDecisions::CrossEnd::Refused, reason,
                                    route.world.berthGuarded);
                     break;
                 }
@@ -59374,12 +59511,11 @@ private:
         // Why nobody was summoned, said when it changes.
         std::string stoneSaid;
 
-        // Seats already given their pre-FORM repair attempt for this order.
-        std::set<std::string> repairAttempted;
-        std::set<std::string> repairWalkSaid;
-        // When the pre-FORM repair gate first held, so its wait is bounded
-        // (#1757, RaidPreFormRepairStep); 0 while the gate is open.
-        time_t repairGateSince{0};
+        // The raid preparation gates' own multi-poll state (#1840): the
+        // pre-FORM repair gate (#1757), the bag-room gate (#1461, #1767), and
+        // the pre-pull repair, consumable and dungeon-brain hold (#1460). The
+        // module in overseer_raid_prep_gates.h owns its invariants.
+        OverseerDecisions::RaidPrepGateState prep;
         // Raiders given a walk to the staging point in ASSEMBLE (#765), so the
         // walk is released when the phase ends and said once per seat.
         std::set<std::string> seatsWalking;
@@ -59395,27 +59531,73 @@ private:
         std::set<std::string> doorStepSaid;
         std::set<std::string> doorStepRefusedSaid;
         unsigned durabilityBossesDone{std::numeric_limits<unsigned>::max()};
-        unsigned repairHoldBossesDone{std::numeric_limits<unsigned>::max()};
-        time_t repairHoldSince{0};
-        bool repairHoldDecisionSaid{false};
-        bool repairBrainPaused{false};
-        time_t repairHoldRefusedAt{0};
-        // The bag-room gate (#1461): one key per gate (pre-FORM, or the boss
-        // count after a kill), the clock it started on, and what was said.
-        unsigned bagGateKey{std::numeric_limits<unsigned>::max()};
-        time_t bagGateSince{0};
-        std::set<std::string> bagSlotsSaid;
-        std::set<std::string> bagWalkSaid;
-        // Seats released and named as timed out in this gate, with the free
-        // slots they had then (mod-overseer#1767).
-        std::map<std::string, unsigned> bagTimedOutSaid;
-        std::set<std::string> bagUnmovableSaid;
-        size_t bagUnmovableCounted{0};
-        // Consumable item entries already used for this pull, per seat, and the
-        // seats already logged as having nothing to use (#1460).
-        std::map<std::string, std::set<uint32>> consumableTried;
-        std::set<std::string> consumableNothingSaid;
     };
+
+    // The module's one-shot lines for this poll, in the order it decided them.
+    static void LogRaidPrep(OverseerDecisions::RaidPrepEffects const& effects)
+    {
+        for (OverseerDecisions::RaidPrepLog const& line : effects.logs)
+        {
+            if (line.level == OverseerDecisions::RaidPrepLogLevel::Warn)
+                LOG_WARN("module.overseer", "{}", line.text);
+            else
+                LOG_INFO("module.overseer", "{}", line.text);
+        }
+    }
+
+    // Applies the repair gates' seat effects (#1757, pre-pull): a release of
+    // the gate's own `repair` aim, a walk claim, or a repair at the counter
+    // through the ordinary verb, read back and named the way the inline loops
+    // named it.
+    void ApplyRaidPrepRepairs(OverseerDecisions::RaidPrepEffects const& effects,
+                              std::string const& family, uint32 repairFloor,
+                              unsigned bossesDone)
+    {
+        for (OverseerDecisions::RaidPrepSeatEffect const& effect : effects.seats)
+        {
+            std::string const& name = effect.name;
+            if (effect.releaseRepairIfCurrent)
+                _travelAims.ReleaseIfCurrent(name, "repair", effect.reason);
+            if (effect.claimRepair)
+                _travelAims.Claim(name, "repair", OverseerDecisions::TravelOwner::Run);
+            if (!effect.doRepair)
+                continue;
+            Player* member = ObjectAccessor::FindPlayerByName(name);
+            char const* answer = "seat is not in the world";
+            uint32 afterPct = effect.lowestPct;
+            if (member && member->IsInWorld())
+            {
+                HoldAtTheCounter(member, name);
+                char const* status = "error";
+                std::string evidence;
+                answer = DoRepair(member, "all", status, evidence);
+                afterPct = LowestDurabilityPct(member);
+            }
+            _travelAims.Release(name, effect.reason);
+            ReleaseCounterHold(name, effect.reason.c_str());
+            bool const stillShort = OverseerDecisions::RaidSeatNeedsRepair(afterPct, repairFloor);
+            if (effect.repairGate == OverseerDecisions::RaidPrepRepairGate::PrePull)
+            {
+                if (stillShort)
+                    LOG_WARN("module.overseer",
+                             "overseer: raid run for family '{}' could not repair '{}' "
+                             "before encounter {} ({}% remains): {}",
+                             family, name, bossesDone + 1, afterPct,
+                             answer ? answer : "repair was partial or unaffordable");
+            }
+            else if (stillShort)
+                LOG_WARN("module.overseer",
+                         "overseer: raid run for family '{}' could not bring '{}' "
+                         "to the {}% repair floor (lowest {}% after repair): {}",
+                         family, name, repairFloor, afterPct,
+                         answer ? answer : "repair was partial or unaffordable");
+            else
+                LOG_INFO("module.overseer",
+                         "overseer: raid run for family '{}' repaired '{}' from {}% "
+                         "to {}% before FORM",
+                         family, name, effect.lowestPct, afterPct);
+        }
+    }
 
     // THE BAG-ROOM GATE (#1461). Reads each seat's free slots (logged once per
     // seat per gate), walks a seat under the floor to a vendor and holds it
@@ -59427,106 +59609,56 @@ private:
     {
         uint32 const floorSlots = sConfigMgr->GetOption<uint32>(
             "Overseer.Raid.FreeSlotFloor", OverseerDecisions::RAID_FREE_SLOT_FLOOR_DEFAULT, false);
-        if (run.bagGateKey != gateKey)
-        {
-            run.bagGateKey = gateKey;
-            run.bagGateSince = std::time(nullptr);
-            run.bagSlotsSaid.clear();
-            run.bagWalkSaid.clear();
-            run.bagTimedOutSaid.clear();
-            run.bagUnmovableSaid.clear();
-            run.bagUnmovableCounted = 0;
-        }
-        long const heldNow = long(std::time(nullptr) - run.bagGateSince);
-        std::vector<unsigned> seatFree;
+        OverseerDecisions::RaidPrepReading reading;
+        reading.kind = OverseerDecisions::RaidPrepGateKind::BagRoom;
+        reading.family = family;
+        reading.gateKey = gateKey;
+        reading.floorPct = floorSlots;
+        reading.ordered = true;
+        reading.active = true;
+        reading.now = std::time(nullptr);
         for (auto const& [name, subgroup] : seats)
         {
             (void)subgroup;
+            OverseerDecisions::RaidPrepSeatReading seat;
+            seat.name = name;
             Player* member = ObjectAccessor::FindPlayerByName(name);
-            if (!member || !member->IsInWorld())
-                continue;
-            unsigned const freeSlots = member->GetFreeInventorySpace();
-            // A seat this module does not steer cannot be walked to a vendor:
-            // the aim would be claimed and never carried out (#1547). It is
-            // left out of the hold, so the pull does not wait on it.
-            bool const movable = Steerable(member);
-            if (movable)
-                seatFree.push_back(freeSlots);
-            if (run.bagSlotsSaid.insert(name).second)
-                LOG_INFO("module.overseer",
-                         "overseer: raid run for family '{}': free slots {} {}", family, name,
-                         freeSlots);
-            if (floorSlots == 0)
-                continue;
-            bool oneIsNearby = false;
-            float nearestYards = -1.f;
-            bool const inReach = OverseerDecisions::RaidSeatNeedsRoom(freeSlots, floorSlots) &&
-                                 CounterInReach(member, OverseerDecisions::CounterRole::Vendor,
-                                                oneIsNearby, nearestYards);
-            auto const timedOut = run.bagTimedOutSaid.find(name);
-            bool const timedOutAlready =
-                timedOut != run.bagTimedOutSaid.end() && timedOut->second == freeSlots;
-            auto const step = OverseerDecisions::RaidSeatBagStep(
-                freeSlots, floorSlots, heldNow, inReach, movable, timedOutAlready);
-            switch (step)
+            seat.present = member && member->IsInWorld();
+            if (seat.present)
             {
-                case OverseerDecisions::RaidBagStep::Unmovable:
-                    if (run.bagUnmovableSaid.insert(name).second)
-                        LOG_INFO("module.overseer",
-                                 "overseer: raid run for family '{}' cannot move '{}' to a "
-                                 "vendor ({} free, floor {}): this module does not steer it, so "
-                                 "the pull does not wait for it",
-                                 family, name, freeSlots, floorSlots);
-                    break;
-                case OverseerDecisions::RaidBagStep::Ready:
-                    if (HasCounterHold(name))
-                        ReleaseCounterHold(name, "raid bag room freed");
-                    _travelAims.Release(name, "raid bag room freed");
-                    break;
-                case OverseerDecisions::RaidBagStep::TimedOut:
-                    if (HasCounterHold(name))
-                        ReleaseCounterHold(name, "raid bag room hold timed out");
-                    _travelAims.Release(name, "raid bag room hold timed out");
-                    run.bagTimedOutSaid[name] = freeSlots;
-                    LOG_WARN("module.overseer",
-                             "overseer: raid run for family '{}' could not free bag room "
-                             "for '{}' ({} free, floor {}); the pull goes on",
-                             family, name, freeSlots, floorSlots);
-                    break;
-                case OverseerDecisions::RaidBagStep::Settled:
-                    // Released and named on an earlier poll of this gate; the
-                    // run may sit in IDLE for hours, so nothing is redone here.
-                    break;
-                case OverseerDecisions::RaidBagStep::Walk:
-                    _travelAims.Claim(name, "vendor", OverseerDecisions::TravelOwner::Run);
-                    if (run.bagWalkSaid.insert(name).second)
-                        LOG_INFO("module.overseer",
-                                 "overseer: raid run for family '{}' bag walk for '{}' - {} "
-                                 "free slots, floor {}",
-                                 family, name, freeSlots, floorSlots);
-                    break;
-                case OverseerDecisions::RaidBagStep::Stand:
-                    HoldAtTheCounter(member, name);
-                    break;
+                seat.freeSlots = member->GetFreeInventorySpace();
+                // A seat this module does not steer cannot be walked to a
+                // vendor: the aim would be claimed and never carried out
+                // (#1547). It is left out of the hold.
+                seat.movable = Steerable(member);
+                // The vendor sweep runs only for a seat under the floor.
+                bool oneIsNearby = false;
+                float nearestYards = -1.f;
+                seat.vendorInReach =
+                    floorSlots != 0 &&
+                    OverseerDecisions::RaidSeatNeedsRoom(seat.freeSlots, floorSlots) &&
+                    CounterInReach(member, OverseerDecisions::CounterRole::Vendor, oneIsNearby,
+                                   nearestYards);
             }
+            reading.seats.push_back(std::move(seat));
         }
-        if (run.bagUnmovableSaid.size() != run.bagUnmovableCounted)
+        OverseerDecisions::RaidPrepEffects const effects =
+            OverseerDecisions::StepPrepGates(run.prep, reading);
+        LogRaidPrep(effects);
+        for (OverseerDecisions::RaidPrepSeatEffect const& effect : effects.seats)
         {
-            run.bagUnmovableCounted = run.bagUnmovableSaid.size();
-            LOG_INFO("module.overseer",
-                     "overseer: raid run for family '{}': {} of {} seats under the free-slot "
-                     "floor cannot move to a vendor and are not waited for",
-                     family, run.bagUnmovableCounted, seats.size());
+            std::string const& name = effect.name;
+            if (effect.releaseBagCounter && HasCounterHold(name))
+                ReleaseCounterHold(name, effect.reason.c_str());
+            if (effect.releaseBagAim)
+                _travelAims.Release(name, effect.reason);
+            if (effect.claimVendor)
+                _travelAims.Claim(name, "vendor", OverseerDecisions::TravelOwner::Run);
+            if (effect.holdAtCounter)
+                if (Player* member = ObjectAccessor::FindPlayerByName(name))
+                    HoldAtTheCounter(member, name);
         }
-        bool const hold = OverseerDecisions::RaidBagHold(seatFree, floorSlots, heldNow);
-        if (!hold)
-            for (auto const& [name, subgroup] : seats)
-            {
-                (void)subgroup;
-                if (HasCounterHold(name))
-                    ReleaseCounterHold(name, "raid bag room gate ended");
-            }
-        return hold;
+        return effects.hold;
     }
 
     std::map<std::string, RaidRunState> _raidRuns;
@@ -60849,105 +60981,47 @@ private:
             // reads durability back after the core handler returns.
             uint32 const repairFloor = std::min<uint32>(
                 100, sConfigMgr->GetOption<uint32>("Overseer.Raid.RepairFloorPct", 70, false));
-            bool repairPending = false;
-            // The gate's clock runs from the first poll it held (#1757).
-            long const repairGateHeld =
-                run.repairGateSince ? long(std::time(nullptr) - run.repairGateSince) : 0;
-            if (facts.ordered && run.phase == RaidRunPhase::Idle && repairFloor <= 100)
-            {
+            // THE GATE IS BOUNDED (#1757): a seat this module does not steer is
+            // not waited for, and a walk that has not reached a repairer by the
+            // end of the gate's wait is given up on. The module owns the clock
+            // and the attempted set; this reads the seats and acts on its answer.
+            OverseerDecisions::RaidPrepReading formRepair;
+            formRepair.kind = OverseerDecisions::RaidPrepGateKind::PreFormRepair;
+            formRepair.family = roster.family;
+            formRepair.floorPct = repairFloor;
+            formRepair.ordered = facts.ordered;
+            formRepair.active =
+                facts.ordered && run.phase == RaidRunPhase::Idle && repairFloor <= 100;
+            formRepair.now = std::time(nullptr);
+            if (formRepair.active)
                 for (auto const& [name, subgroup] : seats)
                 {
                     (void)subgroup;
-                    if (run.repairAttempted.count(name))
-                        continue;
+                    OverseerDecisions::RaidPrepSeatReading seat;
+                    seat.name = name;
                     Player* member = ObjectAccessor::FindPlayerByName(name);
-                    if (!member || !member->IsInWorld())
+                    seat.present = member && member->IsInWorld();
+                    if (seat.present && !run.prep.repairAttempted.count(name))
                     {
-                        run.repairAttempted.insert(name);
-                        LOG_WARN("module.overseer",
-                                 "overseer: raid run for family '{}' cannot check '{}' for "
-                                 "pre-FORM repair because the seat is not in the world",
-                                 roster.family, name);
-                        continue;
+                        seat.lowestDurabilityPct = LowestDurabilityPct(member);
+                        if (OverseerDecisions::RaidSeatNeedsRepair(seat.lowestDurabilityPct,
+                                                                   repairFloor))
+                        {
+                            seat.movable = Steerable(member);
+                            bool oneIsNearby = false;
+                            float nearestYards = -1.f;
+                            seat.repairerInReach = CounterInReach(
+                                member, OverseerDecisions::CounterRole::Repairer, oneIsNearby,
+                                nearestYards);
+                        }
                     }
-                    uint32 const lowestPct = LowestDurabilityPct(member);
-                    if (!OverseerDecisions::RaidSeatNeedsRepair(lowestPct, repairFloor))
-                        continue;
-
-                    // THE GATE IS BOUNDED (#1757): a seat this module does not
-                    // steer is not waited for, and a walk that has not reached a
-                    // repairer by the end of the gate's wait is given up on.
-                    // Either is marked done for the order and named once.
-                    bool oneIsNearby = false;
-                    float nearestYards = -1.f;
-                    bool const repairerInReach = CounterInReach(
-                        member, OverseerDecisions::CounterRole::Repairer, oneIsNearby,
-                        nearestYards);
-                    auto const repairStep = OverseerDecisions::RaidPreFormRepairStep(
-                        lowestPct, repairFloor, repairGateHeld, repairerInReach,
-                        Steerable(member));
-                    if (repairStep == OverseerDecisions::RaidFormRepairStep::Unmovable)
-                    {
-                        run.repairAttempted.insert(name);
-                        _travelAims.ReleaseIfCurrent(name, "repair",
-                                                     "raid pre-FORM repair: seat not steered");
-                        LOG_INFO("module.overseer",
-                                 "overseer: raid run for family '{}' cannot move '{}' to a "
-                                 "repairer (lowest durability {}%, floor {}%): this module "
-                                 "does not steer it, so FORM does not wait for it",
-                                 roster.family, name, lowestPct, repairFloor);
-                        continue;
-                    }
-                    if (repairStep == OverseerDecisions::RaidFormRepairStep::TimedOut)
-                    {
-                        run.repairAttempted.insert(name);
-                        _travelAims.ReleaseIfCurrent(name, "repair",
-                                                     "raid pre-FORM repair walk timed out");
-                        LOG_WARN("module.overseer",
-                                 "overseer: raid run for family '{}' gave up the pre-FORM "
-                                 "repair walk for '{}' after {} s (lowest durability {}%, "
-                                 "floor {}%); the raid forms without it",
-                                 roster.family, name, repairGateHeld, lowestPct, repairFloor);
-                        continue;
-                    }
-                    if (repairStep == OverseerDecisions::RaidFormRepairStep::Walk)
-                    {
-                        repairPending = true;
-                        _travelAims.Claim(name, "repair", OverseerDecisions::TravelOwner::Run);
-                        if (run.repairWalkSaid.insert(name).second)
-                            LOG_INFO("module.overseer",
-                                     "overseer: raid run for family '{}' repair walk for '{}' - "
-                                     "lowest durability {}%, floor {}%",
-                                     roster.family, name, lowestPct, repairFloor);
-                        continue;
-                    }
-
-                    HoldAtTheCounter(member, name);
-                    char const* status = "error";
-                    std::string evidence;
-                    char const* answer = DoRepair(member, "all", status, evidence);
-                    uint32 const afterPct = LowestDurabilityPct(member);
-                    run.repairAttempted.insert(name);
-                    _travelAims.Release(name, "raid pre-FORM repair completed");
-                    ReleaseCounterHold(name, "raid pre-FORM repair completed");
-                    if (OverseerDecisions::RaidSeatNeedsRepair(afterPct, repairFloor))
-                        LOG_WARN("module.overseer",
-                                 "overseer: raid run for family '{}' could not bring '{}' "
-                                 "to the {}% repair floor (lowest {}% after repair): {}",
-                                 roster.family, name, repairFloor, afterPct,
-                                 answer ? answer : "repair was partial or unaffordable");
-                    else
-                        LOG_INFO("module.overseer",
-                                 "overseer: raid run for family '{}' repaired '{}' from {}% "
-                                 "to {}% before FORM",
-                                 roster.family, name, lowestPct, afterPct);
-                    repairPending = true;
+                    formRepair.seats.push_back(std::move(seat));
                 }
-            }
-            if (!repairPending)
-                run.repairGateSince = 0;
-            else if (!run.repairGateSince)
-                run.repairGateSince = std::time(nullptr);
+            OverseerDecisions::RaidPrepEffects const formRepairEffects =
+                OverseerDecisions::StepPrepGates(run.prep, formRepair);
+            LogRaidPrep(formRepairEffects);
+            ApplyRaidPrepRepairs(formRepairEffects, roster.family, repairFloor, 0);
+            bool const repairPending = formRepairEffects.hold;
             if (repairPending)
                 continue;
 
@@ -61143,171 +61217,100 @@ private:
 
             // Hold the dungeon brain only before Majordomo and Ragnaros. Seats
             // use the ordinary repair verb at a repairer; the hold expires after
-            // five minutes even if one cannot afford the repair.
-            bool repairHold = false;
-            bool repairHoldTimedOut = false;
-            if (run.phase == RaidRunPhase::Clear && facts.ordered &&
-                OverseerDecisions::RaidPullRepairDecision(bossesDone, false, 0, 300) !=
-                    OverseerDecisions::RaidPullRepairAction::Ignore)
+            // five minutes even if one cannot afford the repair. The module
+            // decides the hold, the once-only lines and the brain; this reads
+            // the seats, repairs, uses, and asks the dungeon module.
+            if (run.phase == RaidRunPhase::Clear)
             {
-                if (run.repairHoldBossesDone != bossesDone)
-                {
-                    run.repairHoldBossesDone = bossesDone;
-                    run.repairHoldSince = std::time(nullptr);
-                    run.repairAttempted.clear();
-                    run.repairWalkSaid.clear();
-                    run.repairHoldDecisionSaid = false;
-                    run.repairBrainPaused = false;
-                    run.repairHoldRefusedAt = 0;
-                    run.consumableTried.clear();
-                    run.consumableNothingSaid.clear();
-                }
-                // One clock read per poll, so the per-seat timeout below and the
-                // hold decision after the loop can never disagree across a
-                // second boundary.
-                long const heldNow = long(std::time(nullptr) - run.repairHoldSince);
-                repairHoldTimedOut = OverseerDecisions::RaidPullRepairDecision(
-                                         bossesDone, true, heldNow, 300) ==
-                                     OverseerDecisions::RaidPullRepairAction::TimedOut;
-                std::vector<unsigned> seatPcts;
-                for (auto const& [name, subgroup] : seats)
-                {
-                    (void)subgroup;
-                    Player* member = ObjectAccessor::FindPlayerByName(name);
-                    if (!member || !member->IsInWorld())
-                        continue;
-                    uint32 const pct = LowestDurabilityPct(member);
-                    seatPcts.push_back(pct);
-                    bool const attempted = run.repairAttempted.count(name) > 0;
-                    auto step = OverseerDecisions::RaidPullSeatRepairStep(
-                        pct, repairFloor, repairHoldTimedOut, attempted, false);
-                    if (step == OverseerDecisions::RaidPullSeatStep::Ready ||
-                        step == OverseerDecisions::RaidPullSeatStep::TimedOut)
-                        continue;
-                    repairHold = true;
-                    if (step == OverseerDecisions::RaidPullSeatStep::Attempted)
-                        continue;
-                    // The repairer sweep runs only for a seat still owed the repair verb.
-                    bool oneIsNearby = false;
-                    float nearestYards = -1.f;
-                    // True means a repairer is in reach: the step is then Repair
-                    // and the seat repairs below; false means Walk to one first.
-                    bool const repairerInReach = CounterInReach(
-                        member, OverseerDecisions::CounterRole::Repairer, oneIsNearby,
-                        nearestYards);
-                    step = OverseerDecisions::RaidPullSeatRepairStep(
-                        pct, repairFloor, repairHoldTimedOut, attempted, repairerInReach);
-                    if (step == OverseerDecisions::RaidPullSeatStep::Walk)
+                OverseerDecisions::RaidPrepReading pull;
+                pull.kind = OverseerDecisions::RaidPrepGateKind::PrePull;
+                pull.family = roster.family;
+                pull.gateKey = bossesDone;
+                pull.floorPct = repairFloor;
+                pull.ordered = facts.ordered;
+                pull.active = facts.ordered &&
+                              OverseerDecisions::RaidPullRepairDecision(bossesDone, false, 0, 300) !=
+                                  OverseerDecisions::RaidPullRepairAction::Ignore;
+                pull.clearPhase = true;
+                pull.hasHead = head != nullptr;
+                pull.bagHold = bagHold;
+                pull.now = std::time(nullptr);
+                if (pull.active)
+                    for (auto const& [name, subgroup] : seats)
                     {
-                        _travelAims.Claim(name, "repair", OverseerDecisions::TravelOwner::Run);
-                        if (run.repairWalkSaid.insert(name).second)
-                            LOG_INFO("module.overseer",
-                                     "overseer: raid run for family '{}' pre-pull repair walk "
-                                     "for '{}' - lowest durability {}%, floor {}%",
-                                     roster.family, name, pct, repairFloor);
-                        continue;
+                        (void)subgroup;
+                        OverseerDecisions::RaidPrepSeatReading seat;
+                        seat.name = name;
+                        Player* member = ObjectAccessor::FindPlayerByName(name);
+                        seat.present = member && member->IsInWorld();
+                        if (seat.present)
+                        {
+                            seat.alive = member->IsAlive();
+                            seat.inCombat = member->IsInCombat();
+                            seat.lowestDurabilityPct = LowestDurabilityPct(member);
+                            // The repairer sweep runs only for a seat still owed
+                            // the repair verb.
+                            if (OverseerDecisions::RaidSeatNeedsRepair(seat.lowestDurabilityPct,
+                                                                       repairFloor) &&
+                                !run.prep.repairAttempted.count(name))
+                            {
+                                bool oneIsNearby = false;
+                                float nearestYards = -1.f;
+                                seat.repairerInReach = CounterInReach(
+                                    member, OverseerDecisions::CounterRole::Repairer,
+                                    oneIsNearby, nearestYards);
+                            }
+                            if (seat.alive)
+                                for (auto const& entry : OverseerDecisions::RaidConsumableTable())
+                                {
+                                    uint32 const have = member->GetItemCount(entry.itemEntry, false);
+                                    if (have)
+                                        seat.carried[entry.itemEntry] = have;
+                                    if (Aura const* aura = member->GetAura(entry.auraSpell))
+                                    {
+                                        int32 const ms = aura->GetDuration();
+                                        seat.auraSecondsLeft[entry.auraSpell] =
+                                            ms < 0 ? 24L * 3600L : long(ms / 1000);
+                                    }
+                                }
+                        }
+                        pull.seats.push_back(std::move(seat));
                     }
-                    HoldAtTheCounter(member, name);
-                    char const* status = "error";
-                    std::string evidence;
-                    char const* answer = DoRepair(member, "all", status, evidence);
-                    uint32 const afterPct = LowestDurabilityPct(member);
-                    run.repairAttempted.insert(name);
-                    _travelAims.Release(name, "raid pre-pull repair completed");
-                    ReleaseCounterHold(name, "raid pre-pull repair completed");
-                    if (OverseerDecisions::RaidSeatNeedsRepair(afterPct, repairFloor))
-                        LOG_WARN("module.overseer",
-                                 "overseer: raid run for family '{}' could not repair '{}' "
-                                 "before encounter {} ({}% remains): {}",
-                                 roster.family, name, bossesDone + 1, afterPct,
-                                 answer ? answer : "repair was partial or unaffordable");
-                }
+                OverseerDecisions::RaidPrepEffects const pullEffects =
+                    OverseerDecisions::StepPrepGates(run.prep, pull);
+                LogRaidPrep(pullEffects);
+                ApplyRaidPrepRepairs(pullEffects, roster.family, repairFloor, bossesDone);
                 // CONSUMABLES (#1460). Each seat that carries a listed
                 // consumable and lacks its aura, or has under ten minutes left,
                 // uses it out of combat. A seat with nothing listed is logged
                 // once and never holds the pull; the same five minutes end it.
-                bool consumableHold = false;
-                for (auto const& [name, subgroup] : seats)
+                for (OverseerDecisions::RaidPrepSeatEffect const& effect : pullEffects.seats)
                 {
-                    (void)subgroup;
-                    Player* member = ObjectAccessor::FindPlayerByName(name);
-                    if (!member || !member->IsInWorld() || !member->IsAlive())
+                    if (!effect.useConsumable)
                         continue;
-                    OverseerDecisions::RaidConsumableSeatFacts cf;
-                    cf.inCombat = member->IsInCombat();
-                    cf.tried = run.consumableTried[name];
-                    for (auto const& entry : OverseerDecisions::RaidConsumableTable())
-                    {
-                        uint32 const have = member->GetItemCount(entry.itemEntry, false);
-                        if (have)
-                            cf.carried[entry.itemEntry] = have;
-                        if (Aura const* aura = member->GetAura(entry.auraSpell))
-                        {
-                            int32 const ms = aura->GetDuration();
-                            cf.auraSecondsLeft[entry.auraSpell] =
-                                ms < 0 ? 24L * 3600L : long(ms / 1000);
-                        }
-                    }
-                    auto const decision = OverseerDecisions::RaidSeatConsumableStep(
-                        cf, OverseerDecisions::RAID_CONSUMABLE_MIN_REMAINING_SECONDS);
-                    if (decision.step == OverseerDecisions::RaidConsumableStep::NothingToUse &&
-                        run.consumableNothingSaid.insert(name).second)
-                        LOG_INFO("module.overseer",
-                                 "overseer: raid run for family '{}': {} has nothing to use "
-                                 "before {}",
-                                 roster.family, name,
-                                 OverseerDecisions::RaidPullBossName(bossesDone));
-                    if (!OverseerDecisions::RaidConsumableHoldsPull(decision.step) ||
-                        repairHoldTimedOut)
-                        continue;
-                    consumableHold = true;
-                    if (decision.step != OverseerDecisions::RaidConsumableStep::Use)
-                        continue;
-                    Item* item = member->GetItemByEntry(decision.item->itemEntry);
+                    Player* member = ObjectAccessor::FindPlayerByName(effect.name);
+                    Item* item = member ? member->GetItemByEntry(effect.itemEntry) : nullptr;
                     char const* refusal = item ? UseRaidConsumable(member, item)
                                                : "item is no longer carried";
+                    // A busy seat has not tried the item; it is asked again.
                     if (refusal && std::strcmp(refusal, "seat is busy") == 0)
                         continue;
-                    run.consumableTried[name].insert(decision.item->itemEntry);
+                    run.prep.consumableTried[effect.name].insert(effect.itemEntry);
                     if (refusal)
                         LOG_WARN("module.overseer",
                                  "overseer: raid run for family '{}': {} could not use {} "
                                  "before {}: {}",
-                                 roster.family, name, decision.item->name,
+                                 roster.family, effect.name, effect.itemName,
                                  OverseerDecisions::RaidPullBossName(bossesDone), refusal);
                     else
                         LOG_INFO("module.overseer",
                                  "overseer: raid run for family '{}': {} used {} before {}",
-                                 roster.family, name, decision.item->name,
+                                 roster.family, effect.name, effect.itemName,
                                  OverseerDecisions::RaidPullBossName(bossesDone));
                 }
-                auto const action = OverseerDecisions::RaidPullRepairForSeats(
-                    bossesDone, seatPcts, repairFloor, heldNow, 300);
-                if (!run.repairHoldDecisionSaid &&
-                    action != OverseerDecisions::RaidPullRepairAction::Hold)
+                if (pullEffects.brainChangeRequested)
                 {
-                    if (action == OverseerDecisions::RaidPullRepairAction::TimedOut)
-                        LOG_WARN("module.overseer",
-                                 "overseer: raid run for family '{}' repair hold before "
-                                 "encounter {} timed out after 300 seconds",
-                                 roster.family, bossesDone + 1);
-                    else
-                        LOG_INFO("module.overseer",
-                                 "overseer: raid run for family '{}' repair hold before "
-                                 "encounter {} complete - every seat is at or above {}%",
-                                 roster.family, bossesDone + 1, repairFloor);
-                    run.repairHoldDecisionSaid = true;
-                }
-                repairHold = action == OverseerDecisions::RaidPullRepairAction::Hold ||
-                             consumableHold;
-            }
-            repairHold = repairHold || bagHold;
-            if (run.phase == RaidRunPhase::Clear && head)
-            {
-                bool const shouldPause = repairHold && !repairHoldTimedOut;
-                if (shouldPause != run.repairBrainPaused &&
-                    std::time(nullptr) - run.repairHoldRefusedAt >= 30)
-                {
+                    bool const shouldPause = pullEffects.pauseBrain;
                     bool any = false;
                     bool allAccepted = true;
                     if (group)
@@ -61329,10 +61332,10 @@ private:
                         }
                     }
                     if (any && allAccepted)
-                        run.repairBrainPaused = shouldPause;
+                        run.prep.brainPaused = shouldPause;
                     else
                     {
-                        run.repairHoldRefusedAt = std::time(nullptr);
+                        run.prep.brainRefusedAt = std::time(nullptr);
                         LOG_WARN("module.overseer",
                                  "overseer: raid run for family '{}' could not {} the "
                                  "dungeon brain for its repair hold; retrying",
@@ -63868,30 +63871,39 @@ private:
                 auto const episode = _exitHearths.find(family);
                 if (episode != _exitHearths.end())
                 {
-                    bool allOutside = !members.empty();
+                    // BUILD THE READING: who the adapter observed outside the
+                    // instance map, then let the pure module decide whether the
+                    // episode is over and what outcome and reason to record.
+                    OverseerDecisions::ExitFinalizationReading reading;
                     for (std::string const& name : members)
                     {
+                        OverseerDecisions::ExitFinalizedMember m;
+                        m.name = name;
                         Player* member = ObjectAccessor::FindPlayerByName(name);
-                        allOutside = allOutside && member && member->IsInWorld() &&
-                                     member->GetMapId() != episode->second.mapId;
+                        m.outside = member && member->IsInWorld() &&
+                                    member->GetMapId() != episode->second.mapId;
+                        reading.members.push_back(std::move(m));
                     }
+                    reading.provedComplete = episode->second.run.provedComplete;
+                    reading.stalled = !episode->second.run.stalledReason.empty();
+                    reading.evacuated = episode->second.run.evacuated;
+                    reading.leaderClientLost = episode->second.run.leaderClientLostOutcome;
+                    reading.stalledReason = episode->second.run.stalledReason;
+
+                    // THE PURE DECISION. Nothing here touches the world or the
+                    // database.
+                    OverseerDecisions::ExitFinalizationEffect effect =
+                        OverseerDecisions::ExitFinalized(reading);
+
                     DungeonPortal const* completedPortal =
                         FindDungeonPortal(episode->second.run.portalKeyword);
-                    if (allOutside && completedPortal)
+                    if (effect.complete && completedPortal)
                     {
                         coord = episode->second.run;
                         uint32 const finishedRunId = episode->second.runId;
                         _exitHearths.erase(episode);
                         EndRunAndDecide(coord, leaderName, *completedPortal, finishedRunId,
-                                        coord.leaderClientLostOutcome
-                                            ? "client_lost"
-                                            : OverseerDecisions::DungeonRunExitOutcome(
-                                                  coord.provedComplete,
-                                                  !coord.stalledReason.empty(), coord.evacuated),
-                                        coord.stalledReason.empty()
-                                            ? std::string("the failed exit recovered by hearth; "
-                                                          "every member is outside")
-                                            : coord.stalledReason,
+                                        effect.outcome.c_str(), effect.reason,
                                         IsDungeonJob(leaderJob), &members);
                         return;
                     }
@@ -70673,6 +70685,9 @@ private:
             // The next row for a death knight settled on a deck lets it go
             // first, whatever the row then does (2026-10-09).
             LiftDeckSettleForRow(targetName, player, kind);
+            // The Is*Row vocabulary tested below is declared in ONE place, in
+            // the order this chain tests it: "the command-kind dispatch
+            // vocabulary" in overseer_decisions.h (#1872).
             if (kind == "naturalize")
                 // BEFORE the online test, and the only kind that is: its
                 // target may be offline, and when it is online it is logged
@@ -71866,6 +71881,7 @@ private:
         static std::vector<std::string> const modes = {
             "quest", "farm", "dungeon", "grind", "gear hunt", "craft", "fish",
             "town run", "train", "raid prep", "rest", "bank", "reputation", "guild business",
+            "guild carry",
         };
         return modes;
     }
@@ -73994,6 +74010,13 @@ private:
             std::string bankerName;
             bool haveInventoryResult = false;
             InventoryResult inventoryResult = EQUIP_ERR_OK;
+            // The bag a place-bag swapped out of the bank (#1857); set only
+            // once both sides of the swap have been read back.
+            bool haveDisplaced = false;
+            uint32 displacedGuid = 0;
+            uint32 displacedEntry = 0;
+            std::string displacedName;
+            uint32 displacedSlots = 0;
         } ev;
 
         auto describe = [&](char const* outcome, char const* reason)
@@ -74023,6 +74046,11 @@ private:
             if (ev.haveInventoryResult)
                 o << ",\"inventory_result\":" << int32(ev.inventoryResult)
                   << ",\"inventory_result_name\":" << J(InventoryResultName(ev.inventoryResult));
+            if (ev.haveDisplaced)
+                o << ",\"displaced\":{\"guid\":" << ev.displacedGuid
+                  << ",\"entry\":" << ev.displacedEntry
+                  << ",\"name\":" << J(ev.displacedName)
+                  << ",\"slots\":" << ev.displacedSlots << "}";
             o << ",\"request\":" << J(command) << "}";
             out = o.str();
         };
@@ -74170,6 +74198,17 @@ private:
         // asked of CanBankItem with that exact slot, the same question
         // SwapItem asks, so the refusal has a name. Then read back: the bag is
         // at that position, or this row says it is not.
+        //
+        // WHEN EVERY BOUGHT POSITION HOLDS A BAG (#1857), a bigger bag replaces
+        // the smallest empty general bag smaller than it, chosen by
+        // SmallerBankBagToSwap. SwapItem asks two questions before it moves
+        // anything (PlayerStorage.cpp, the "impossible merge/fill, do real
+        // swap" block): CanBankItem with swap set for the incoming bag at the
+        // bank position, and CanStoreItem with swap set for the displaced bag
+        // at the incoming bag's carried position. Both are asked here first so
+        // a refusal has a name, and both sides are read back afterwards. The
+        // displaced bag is empty, so the item-exchange branch of SwapItem
+        // never runs.
         if (request.verb == OverseerDecisions::BankVerb::PlaceBag)
         {
             Item* item = FindCarriedItem(who, true, request.itemGuid);
@@ -74193,25 +74232,57 @@ private:
             if (!item->ToBag()->IsEmpty())
                 return refuse("bag not empty", "a bag with items in it cannot be moved");
 
+            uint32 const bought = uint32(std::max(0, ev.bankSlots));
             std::array<bool, OverseerDecisions::BANK_BAG_POSITIONS> occupied{};
+            std::array<OverseerDecisions::BankBagHeld, OverseerDecisions::BANK_BAG_POSITIONS> held{};
             for (uint32 i = 0; i < OverseerDecisions::BANK_BAG_POSITIONS; ++i)
-                occupied[i] = who->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(BANK_SLOT_BAG_START + i)) != nullptr;
-            int const open = OverseerDecisions::FirstOpenBankBagPosition(uint32(std::max(0, ev.bankSlots)), occupied);
-            if (open < 0)
+            {
+                Item* there = who->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(BANK_SLOT_BAG_START + i));
+                occupied[i] = there != nullptr;
+                if (!there)
+                    continue;
+                Bag* thereBag = there->ToBag();
+                ItemTemplate const* thereProto = there->GetTemplate();
+                held[i].present = true;
+                held[i].empty = thereBag && thereBag->IsEmpty();
+                held[i].general = thereProto && thereProto->Class == ITEM_CLASS_CONTAINER &&
+                                  thereProto->SubClass == ITEM_SUBCLASS_CONTAINER;
+                held[i].slots = thereProto ? thereProto->ContainerSlots : 0;
+            }
+            int position = OverseerDecisions::FirstOpenBankBagPosition(bought, occupied);
+            bool const swapping = position < 0;
+            if (swapping)
+                position = OverseerDecisions::SmallerBankBagToSwap(bought, held, proto->ContainerSlots);
+            if (position < 0)
                 return refuse(ev.bankSlots > 0 ? "no open bank bag slot" : "no bank bag slot bought",
-                              ev.bankSlots > 0 ? "every bought bank bag slot holds a bag"
+                              ev.bankSlots > 0 ? "every bought bank bag slot holds a bag that cannot be swapped"
                                                : "no bank bag slot is bought");
-            uint8 const slot = uint8(BANK_SLOT_BAG_START + open);
+            uint8 const slot = uint8(BANK_SLOT_BAG_START + position);
+            uint16 const src = item->GetPos();
+            uint16 const dst = uint16((INVENTORY_SLOT_BAG_0 << 8) | slot);
+
+            Item* displaced = swapping ? who->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) : nullptr;
+            if (swapping && !displaced)
+                return refuse("no bag to swap", "the chosen bank bag slot holds no bag");
+            ObjectGuid const displacedGuid = displaced ? displaced->GetGUID() : ObjectGuid::Empty;
 
             ItemPosCountVec dest;
-            InventoryResult const msg = who->CanBankItem(INVENTORY_SLOT_BAG_0, slot, dest, item, false);
+            InventoryResult msg = who->CanBankItem(INVENTORY_SLOT_BAG_0, slot, dest, item, swapping);
             ev.haveInventoryResult = true;
             ev.inventoryResult = msg;
             if (msg != EQUIP_ERR_OK)
                 return refuse("bank cannot take the bag", "the bank bag slot cannot take the bag");
+            if (swapping)
+            {
+                ItemPosCountVec back;
+                msg = who->CanStoreItem(uint8(src >> 8), uint8(src & 255), back, displaced, true);
+                ev.inventoryResult = msg;
+                if (msg != EQUIP_ERR_OK)
+                    return refuse("bags cannot take the displaced bag",
+                                  "the carried slot cannot take the displaced bag");
+            }
 
-            uint16 const dst = uint16((INVENTORY_SLOT_BAG_0 << 8) | slot);
-            who->SwapItem(item->GetPos(), dst);
+            who->SwapItem(src, dst);
 
             Item* moved = who->GetItemByGuid(itemGuid);
             ev.moneyAfter = who->GetMoney();
@@ -74221,10 +74292,30 @@ private:
                 return "the core did not put the bag in the bank bag slot";
             }
             ev.to = PlaceOf(moved);
-            LOG_INFO("module.overseer",
-                     "overseer: '{}' placed {} (item {}, {} slots) in bank bag slot {} at {} ({})",
-                     who->GetName(), ev.itemName, ev.itemGuid, proto->ContainerSlots, open + 1,
-                     ev.bankerName, ev.bankerEntry);
+            if (swapping)
+            {
+                Item* back = who->GetItemByGuid(displacedGuid);
+                if (!back || back->GetPos() != src)
+                {
+                    describe("refused", "the displaced bag did not land in the carried slot");
+                    return "the core did not put the displaced bag in the carried slot";
+                }
+                ItemTemplate const* backProto = back->GetTemplate();
+                ev.haveDisplaced = true;
+                ev.displacedGuid = displacedGuid.GetCounter();
+                ev.displacedEntry = back->GetEntry();
+                ev.displacedName = backProto ? backProto->Name1 : "";
+                ev.displacedSlots = backProto ? backProto->ContainerSlots : 0;
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' swapped {} (item {}, {} slots) into bank bag slot {} for {} (item {}, {} slots) at {} ({})",
+                         who->GetName(), ev.itemName, ev.itemGuid, proto->ContainerSlots, position + 1,
+                         ev.displacedName, ev.displacedGuid, ev.displacedSlots, ev.bankerName, ev.bankerEntry);
+            }
+            else
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' placed {} (item {}, {} slots) in bank bag slot {} at {} ({})",
+                         who->GetName(), ev.itemName, ev.itemGuid, proto->ContainerSlots, position + 1,
+                         ev.bankerName, ev.bankerEntry);
             describe("placed", "");
             status = "delivered";
             return "";
@@ -76120,11 +76211,9 @@ private:
         }
     };
 
-    // How far two homes may be apart and still be the same inn. Bigger than
-    // INTERACTION_DISTANCE, because a character that steps around the common
-    // room between two binds has not moved house; far smaller than the gap
-    // between any two inns in the game, so a real move can never read as one.
-    static constexpr float BIND_SAME_SPOT_YARDS = 10.f;
+    // How far two homes may be apart and still be the same inn is
+    // OverseerDecisions::BIND_SAME_SPOT_YARDS, beside the read-back it judges:
+    // bigger than INTERACTION_DISTANCE, far smaller than the gap between inns.
 
     static OverseerDecisions::HomeBind ReadHomeBind(Player* who)
     {
@@ -76273,7 +76362,8 @@ private:
 
         // ---- believe nothing; read the home back ------------------------------
         ev.after = ReadHomeBind(who);
-        ev.outcome = BindReadBack(ev.before, ev.after, ev.standing, BIND_SAME_SPOT_YARDS);
+        ev.outcome = BindReadBack(ev.before, ev.after, ev.standing,
+                                  OverseerDecisions::BIND_SAME_SPOT_YARDS);
         return nullptr;
     }
 
@@ -82689,19 +82779,9 @@ private:
     // is the only way to be casting the same thing the core is.
     static constexpr uint32 HEARTHSTONE_ITEM_ENTRY = 6948;
 
-    // How close to the home a character has to read back before it has
-    // arrived. Wide, and not because the spell is imprecise:
-    // Spell::EffectTeleportUnits lands the character on m_homebindX/Y/Z
-    // exactly. It is wide because nothing stands still afterwards. The
-    // judgement is taken a margin after the cast ends and the thing being
-    // judged is a bot with a drive of its own, so a character that landed at
-    // its inn and took a few steps must not read as having gone elsewhere.
-    static constexpr float HEARTH_ARRIVED_YARDS = 40.f;
-
-    // ...and how far a character may drift and still count as never having
-    // left. Narrower, because this answers a different question: not "is it
-    // there" but "did it go anywhere at all".
-    static constexpr float HEARTH_MOVED_YARDS = 10.f;
+    // The hearth's read-back tolerances are OverseerDecisions::HEARTH_ARRIVED_YARDS
+    // and OverseerDecisions::HEARTH_MOVED_YARDS, argued beside the read-backs
+    // they feed.
 
     // What the world needs AFTER the cast time is up: the teleport is applied
     // at the end of the tick the cast completes on (Player::Update wraps itself
@@ -82787,8 +82867,8 @@ private:
     // subject. A member's TYPE has to be complete where the member is declared -
     // only function bodies are compiled as if the class were finished - and
     // HearthCheck is defined in this section. Putting the vector up there
-    // compiles nowhere, and no pull request in this repository compiles this
-    // file (#288), so it would have been found on main.
+    // compiles nowhere, so getting it wrong is caught by the adapter check
+    // on pull requests rather than on main.
     std::vector<HearthCheck> _pendingHearths;
 
     static void HearthPlace(std::ostringstream& o, OverseerDecisions::HomeBind const& p)
@@ -83046,7 +83126,8 @@ private:
         // NOWHERE TO GO. Refused before the packet because no reading taken
         // afterwards could tell an arrival from a failure, and because finding
         // that out would spend an hour of cooldown to travel zero yards.
-        if (HearthWouldMoveNobody(ev.from, ev.home, HEARTH_ARRIVED_YARDS))
+        if (HearthWouldMoveNobody(ev.from, ev.home,
+                                  OverseerDecisions::HEARTH_ARRIVED_YARDS))
             return refuse("home is where the character already stands");
 
         ev.castMs = spell->CalcCastTime(who);
@@ -83306,8 +83387,10 @@ private:
             check.ev.now = ReadStandingPlace(bot);
             check.ev.cooldownAtVerdict =
                 check.ev.spellId && bot->HasSpellCooldown(check.ev.spellId) ? 1 : 0;
-            check.ev.verdict = HearthReadBack(check.ev.from, check.ev.home, check.ev.now,
-                                              HEARTH_ARRIVED_YARDS, HEARTH_MOVED_YARDS);
+            check.ev.verdict = HearthReadBack(
+                check.ev.from, check.ev.home, check.ev.now,
+                OverseerDecisions::HEARTH_ARRIVED_YARDS,
+                OverseerDecisions::HEARTH_MOVED_YARDS);
 
             // The hold this row may have placed comes off before the verdict
             // is written, so a character that hearthed does not stand at its
@@ -83328,6 +83411,19 @@ private:
                              "after {}ms",
                              check.id, check.targetName, check.ev.from.mapId,
                              check.ev.now.mapId, check.ev.waitedMs);
+                    // A LANDED HEARTH INVALIDATES A HOLD PLACED ON WHERE IT
+                    // STOOD (wow-overseer#3183). A stranded member's "too far
+                    // to walk back" hold is measured from the spot it stood on.
+                    // The strand-hearth escalation in the app sends it home
+                    // precisely so a flight can carry it from there, but the
+                    // hold kept it standing at its bind until its fifteen-minute
+                    // retry, so the flight was never asked for. The module's own
+                    // lethal-leg hearth already ends the hold on landing for the
+                    // same reason. End it here for every hearth that lands, and
+                    // let the next party poll judge the catch-up from the bind.
+                    EndFarHold(check.targetName,
+                               "its hearthstone landed somewhere new, so the catch-up "
+                               "leg is judged again from there (wow-overseer#3183)");
                     // Home on a deck of Acherus, a death knight settles at its
                     // bind point for its next row (2026-10-09).
                     SettleOnTheDeck(bot, "hearth");
@@ -83474,8 +83570,8 @@ private:
     static constexpr uint32 CAST_WINDOW_CEILING_MS = 40000;
 
     // Drift, not a teleport. A bot with a drive of its own takes a step or two
-    // between the cast and the verdict; the same number HEARTH_MOVED_YARDS is.
-    static constexpr float CAST_MOVED_YARDS = 10.f;
+    // between the cast and the verdict; the tolerance is
+    // OverseerDecisions::CAST_MOVED_YARDS, the same number HEARTH_MOVED_YARDS is.
 
     // How far to look for the object a spell made. Spell::EffectTransmitted
     // places it within the spell's own range of the caster, which for a portal
@@ -84149,8 +84245,8 @@ private:
             if (bot)
             {
                 check.ev.now = ReadStandingPlace(bot);
-                read.placeChanged =
-                    CastPlaceChanged(check.ev.from, check.ev.now, CAST_MOVED_YARDS);
+                read.placeChanged = CastPlaceChanged(
+                    check.ev.from, check.ev.now, OverseerDecisions::CAST_MOVED_YARDS);
 
                 if (check.ev.objectExpected)
                 {
@@ -84866,7 +84962,7 @@ private:
         bool const moved =
             mage && run.way == OverseerDecisions::MageTravelWay::Teleport &&
             OverseerDecisions::CastPlaceChanged(run.from, ReadStandingPlace(mage),
-                                                CAST_MOVED_YARDS);
+                                                OverseerDecisions::CAST_MOVED_YARDS);
         LOG_INFO("module.overseer",
                  "overseer: MAGE TRAVEL RESULT - '{}' cast {} for '{}' and {}", run.mage,
                  MageSpellWord(run.spellId), traveller,
@@ -85166,7 +85262,8 @@ private:
             if (bot)
             {
                 check.now = ReadStandingPlace(bot);
-                read.placeChanged = CastPlaceChanged(check.from, check.now, CAST_MOVED_YARDS);
+                read.placeChanged =
+                    CastPlaceChanged(check.from, check.now, OverseerDecisions::CAST_MOVED_YARDS);
             }
             switch (JudgeCast(read))
             {
@@ -86158,13 +86255,10 @@ private:
     // claim sweep with nothing to say.
     static constexpr uint32 SUMMON_SETTLE_CEILING_MS = 20000;
 
-    // ARRIVAL IS WIDE AND MOVEMENT IS NARROW, for the reasons HEARTH_*_YARDS
-    // gives. Wider than the hearth's forty because the summon point is the
-    // SUMMONER'S position rather than a fixed bind point, and the summoner is
-    // itself a bot that may have taken a few steps between the click and the
-    // verdict - so the tolerance has to absorb two walkers, not one.
-    static constexpr float SUMMON_ARRIVED_YARDS = 60.f;
-    static constexpr float SUMMON_MOVED_YARDS = 10.f;
+    // Arrival is wide and movement is narrow, for the reasons
+    // OverseerDecisions::SUMMON_ARRIVED_YARDS and
+    // OverseerDecisions::SUMMON_MOVED_YARDS argue beside the read-backs they
+    // feed.
 
     // How far this executor looks for a stone before saying there is none. The
     // GATE is not this number: the gate is GameObject::GetInteractionDistance,
@@ -86356,8 +86450,8 @@ private:
     // complete where the member is declared - only function bodies are compiled
     // as if the class were finished - and SummonCheck is defined in this
     // section. The hearth section says the same thing about its own vector, and
-    // it says it because no pull request in this repository compiles this file
-    // (#288), so getting it wrong is found on main and not in review.
+    // it says it because the adapter check compiles this file on pull
+    // requests, so getting it wrong is caught in review rather than on main.
     std::vector<SummonCheck> _pendingSummons;
 
     static void SummonPlace(std::ostringstream& o, OverseerDecisions::HomeBind const& p)
@@ -87417,7 +87511,8 @@ private:
 
         // NOWHERE TO GO. Refused before the packet because no reading taken
         // afterwards could tell an arrival from having never moved.
-        if (SummonWouldMoveNobody(ev.from, ev.at, SUMMON_ARRIVED_YARDS))
+        if (SummonWouldMoveNobody(ev.from, ev.at,
+                                  OverseerDecisions::SUMMON_ARRIVED_YARDS))
             return refuse("the character to summon is already at the summon point");
 
         // ---- the second clicker ----------------------------------------------
@@ -87713,7 +87808,7 @@ private:
         check.ev.at = ReadStandingPlace(summoner);
         check.ev.from = ReadStandingPlace(summoned);
         if (OverseerDecisions::SummonWouldMoveNobody(check.ev.from, check.ev.at,
-                                                     SUMMON_ARRIVED_YARDS))
+                                                     OverseerDecisions::SUMMON_ARRIVED_YARDS))
             return giveUp("error", "the character to summon is already at the summon point");
 
         if (char const* wall = DriveTheStoneClick(summoner, summoned, helper, stone, check.ev))
@@ -88058,8 +88153,10 @@ private:
                 check.ev.deadAtVerdict = summoned->IsAlive() ? 0 : 1;
                 check.ev.inCombatAtVerdict = summoned->IsInCombat() ? 1 : 0;
             }
-            check.ev.verdict = SummonReadBack(check.ev.from, check.ev.at, check.ev.now,
-                                              SUMMON_ARRIVED_YARDS, SUMMON_MOVED_YARDS);
+            check.ev.verdict = SummonReadBack(
+                check.ev.from, check.ev.at, check.ev.now,
+                OverseerDecisions::SUMMON_ARRIVED_YARDS,
+                OverseerDecisions::SUMMON_MOVED_YARDS);
 
             char const* status = "error";
             char const* detail = "";

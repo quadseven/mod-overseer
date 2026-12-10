@@ -26,6 +26,12 @@ _Avoid_: Roster guild, NPC guild
 A temporary **Natural Guild** substitute slotted into a **Family** dungeon party while a regular member sits out on another job.
 _Avoid_: Guest, fill, alt
 
+**roster**:
+The set of named characters the **Bridge** drives.
+_Avoid_: team, party (a party is a formed group inside a run)
+
+### Movement, Claims & Holds
+
 **Bridge**:
 The outside control plane that writes commands, lineups, and errands into shared tables and reads back snapshots, events, and run outcomes.
 _Avoid_: Website, backend, controller
@@ -33,8 +39,6 @@ _Avoid_: Website, backend, controller
 **Steerable**:
 The state of a character that is both online in the world and eligible to be driven under the realm's client or headless policy.
 _Avoid_: Online, connected
-
-### Movement, Claims & Holds
 
 **Travel Column**:
 The single shared destination slot on a character that both this module's drives and the **Bridge** may write, carrying role counters, positional aims, or **Guard Aims**.
@@ -98,6 +102,26 @@ _Avoid_: Underworld, void, bad mesh
 
 ### Errands, Dungeons, Raids & Verification
 
+**Command row**:
+One instruction for one named character, written by the **Bridge** and answered in place with a status and a detail line.
+_Avoid_: command, order, job (a job is one kind of it)
+
+**kind**:
+Which surface carries a **Command row** out: bot speech, chat speech, a read-only **probe**, an item hand-over, a quest share, a vendor sale, a bank action, an auction action, or mail. The game-master kind is retired.
+_Avoid_: type, verb, category
+
+**delivered**:
+The terminal status on a **Command row** meaning the worldserver carried it out. It is not proof that the world changed.
+_Avoid_: done, complete, success
+
+**error**:
+The terminal status on a **Command row** the module refused or could not carry out, always with a detail line that names the reason.
+_Avoid_: failed, rejected
+
+**probe**:
+A read-only **Command row** that answers from the live character rather than from stored state.
+_Avoid_: query, check, ping
+
 **Town Trip**:
 A need-driven **Family** journey to a repair, vendor, bank, or auction counter where the **Family Head** walks first, followers fan out at the counter, and before-and-after **Read-Back Proof** verifies progress.
 _Avoid_: Vendor run, shopping trip
@@ -105,6 +129,10 @@ _Avoid_: Vendor run, shopping trip
 **Raid Seat**:
 One of up to forty assigned slots in a **Bridge** raid lineup carrying subgroup, role, and combat duty across a raid run's formation, assembly, staging, entry, hold, and clear phases.
 _Avoid_: Raider, member, slot
+
+**raid run**:
+The same attempt for a raid, with seats, bosses and a timeline of what was credited.
+_Avoid_: raid (that is the activity)
 
 **Dungeon Brain**:
 The upstream instance-clearing engine armed once a party is assembled inside a dungeon or raid, supervised by watchdogs and paused during pre-pull preparation gates.
@@ -121,6 +149,14 @@ _Avoid_: Hold (unqualified), zone ban
 **Free Inventory Space**:
 The count of empty item slots inside equipped bags, distinct from empty container slots on the character bar.
 _Avoid_: Free bag slots
+
+**staging point**:
+Where a formed group waits, with a height above it, before it walks to the instance door.
+_Avoid_: gathering point, start position
+
+**snapshot**:
+A presence row for an online **roster** member, replaced as presence changes and expired after logout.
+_Avoid_: status, heartbeat
 
 **Read-Back Proof**:
 A post-action measurement of live world state confirming that a command or errand actually changed the world, because a delivered status only proves invocation.

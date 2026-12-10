@@ -19,6 +19,8 @@ using OverseerDecisions::GuildFinderFamilyFacts;
 using OverseerDecisions::GuildFinderFamilySeat;
 using OverseerDecisions::GuildFinderFamilySeatOf;
 using OverseerDecisions::GuildFinderFamilySeatWord;
+using OverseerDecisions::GuildFinderFamilyCarryMember;
+using OverseerDecisions::GuildFinderFamilyCarryReady;
 using OverseerDecisions::GuildFinderMayLeaveRaid;
 using OverseerDecisions::GuildSeat;
 using OverseerDecisions::RaidRunPhase;
@@ -90,6 +92,46 @@ void NeverADamageSeat()
     Check("with a word", *GuildFinderFamilySeatWord(GuildFinderFamilySeat::DamageSeat) != '\0');
 }
 
+void AnExplicitFamilyCarrySeatsItsHeadAndDamage()
+{
+    GuildFinderFamilyFacts head = Family(GuildSeat::Tank);
+    head.head = true;
+    head.familyCarry = true;
+    Check("the explicit carry may seat its head",
+          GuildFinderFamilySeatOf(head) == GuildFinderFamilySeat::Lent);
+    GuildFinderFamilyFacts damage = Family(GuildSeat::Damage);
+    damage.familyCarry = true;
+    Check("the explicit carry may seat family damage",
+          GuildFinderFamilySeatOf(damage) == GuildFinderFamilySeat::Lent);
+    damage.familyCampaign = true;
+    Check("an active campaign still refuses the carry",
+          GuildFinderFamilySeatOf(damage) == GuildFinderFamilySeat::Campaign);
+}
+
+void OnlyTheWholeValidatedCarryGetsTheException()
+{
+    std::vector<GuildFinderFamilyCarryMember> members = {
+        {"Head", "Head", "guild carry", 1, 60, true, GuildSeat::Tank},
+        {"Heal", "Head", "guild carry", 1, 60, false, GuildSeat::Healer},
+        {"One", "Head", "guild carry", 1, 60, false, GuildSeat::Damage},
+        {"Two", "Head", "guild carry", 1, 60, false, GuildSeat::Damage},
+        {"Guest", "", "quest", 1, 47, false, GuildSeat::Damage},
+    };
+    Check("one actual under-level guildmate with four capped family members",
+          GuildFinderFamilyCarryReady(true, members, "Two"));
+    Check("ordinary source cannot claim a family carry",
+          !GuildFinderFamilyCarryReady(false, members, "Two"));
+    members[4].level = 50;
+    Check("a guest at 50 gets no carry", !GuildFinderFamilyCarryReady(true, members, "Two"));
+    members[4].level = 47;
+    members[0].head = false;
+    Check("the head must be seated", !GuildFinderFamilyCarryReady(true, members, "Two"));
+    members[0].head = true;
+    members[3].job = "quest";
+    Check("all family seats must hold the real carry job",
+          !GuildFinderFamilyCarryReady(true, members, "Two"));
+}
+
 void ARaidSeatMayLeaveWhenTheRunRests()
 {
     Check("a member in its family raid may leave it in IDLE",
@@ -125,6 +167,8 @@ int main()
     NeverFromACampaign();
     NeverTheHead();
     NeverADamageSeat();
+    AnExplicitFamilyCarrySeatsItsHeadAndDamage();
+    OnlyTheWholeValidatedCarryGetsTheException();
     ARaidSeatMayLeaveWhenTheRunRests();
     if (failures)
     {
