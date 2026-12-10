@@ -1751,7 +1751,8 @@ float TriggerReachYards(float radius, float length, float width, float height)
 
 bool ExplorationKnockDue(ExplorationKnockFacts const& facts)
 {
-    if (!facts.alive || !facts.incomplete || facts.explored || !facts.sameMap || facts.teleport)
+    if (!facts.headless || !facts.alive || !facts.incomplete || facts.explored ||
+        !facts.sameMap || facts.teleport)
         return false;
     if (facts.reachYards <= 0.f)
         return false;

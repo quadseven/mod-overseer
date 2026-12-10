@@ -2220,10 +2220,17 @@ HeldShoreWalk DecideHeldShoreWalk(HeldInWaterFacts const& facts, float fromX, fl
 // character, the quest incomplete and not yet explored, on the trigger's map,
 // not a teleport (a doorway is the dungeon walk's to cross), and within the
 // trigger's reach plus EXPLORATION_KNOCK_SLACK_YARDS.
+//
+// THE SAME RULE REACHES EVERY BOT, NOT ONLY THE ROSTER (#1856). A bot off the
+// roster has no client either, and a quester walking through a trigger on its
+// ordinary walk is credited the same way. `headless` says the character has no
+// client; a person at a keyboard is never knocked, because the client sends the
+// packet itself.
 constexpr float EXPLORATION_KNOCK_SLACK_YARDS = 2.0f;
 
 struct ExplorationKnockFacts
 {
+    bool headless = false;         // no game client: a bot, never a person
     bool alive = false;
     bool incomplete = false;
     bool explored = false;

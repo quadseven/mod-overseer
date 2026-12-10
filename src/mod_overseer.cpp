@@ -12410,15 +12410,16 @@ private:
         }
     }
 
-    // A QUEST'S EXPLORATION TRIGGER IS KNOCKED ON FOR A ROSTER CHARACTER
-    // (wow-overseer#3205). Exploration credit comes only from
+    // A QUEST'S EXPLORATION TRIGGER IS KNOCKED ON FOR A BOT (wow-overseer#3205,
+    // #1856). Exploration credit comes only from
     // WorldSession::HandleAreaTriggerOpcode, which a game client's
-    // CMSG_AREATRIGGER reaches on stepping into the trigger; a roster character
-    // has no client and is never credited. Once a second, on the terrain poll:
-    // for each quest in a roster character's log that names an exploration
-    // trigger (areatrigger_involvedrelation, read once), when the character
-    // stands within the trigger's reach, this sends the packet the client would
-    // have, through the same handler StepThroughAreaTrigger uses for a door.
+    // CMSG_AREATRIGGER reaches on stepping into the trigger; a bot has no client
+    // and is never credited. Once a second, on the terrain poll: for each quest
+    // in a bot's log that names an exploration trigger
+    // (areatrigger_involvedrelation, read once), when the bot stands within the
+    // trigger's reach, this sends the packet the client would have, through the
+    // same handler StepThroughAreaTrigger uses for a door. The roster is looked
+    // at first, then every other online bot; a person is never knocked.
     // The handler keeps its own checks (IsInAreaTriggerRadius, alive, quest
     // incomplete) and calls AreaExploredOrEventHappens itself. Nothing is
     // granted that a client walking in would not get, and a teleport trigger
@@ -12442,19 +12443,22 @@ private:
         }
         if (_explorationTriggers.empty())
             return;
-        std::vector<std::string> names;
+        // THE ROSTER, AS BEFORE, AND THEN EVERY OTHER BOT ONLINE (#1856). A bot
+        // off the roster walks its quests on its own ordinary movement and never
+        // has a client to send CMSG_AREATRIGGER, so it is knocked the same way once
+        // it stands within reach. The decision refuses a person (facts.headless).
+        std::set<std::string> rostered;
         if (QueryResult result = CharacterDatabase.Query(
                 "SELECT name FROM overseer_roster WHERE enabled = 1"))
         {
             do
-                names.push_back(result->Fetch()[0].Get<std::string>());
+                rostered.insert(result->Fetch()[0].Get<std::string>());
             while (result->NextRow());
         }
-        for (std::string const& name : names)
+        auto const Knock = [&](Player* bot)
         {
-            Player* bot = ObjectAccessor::FindPlayerByName(name);
             if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !bot->GetSession())
-                continue;
+                return;
             for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
             {
                 uint32 const questId = bot->GetQuestSlotQuestId(slot);
@@ -12470,6 +12474,7 @@ private:
                         continue;
                     auto const status = bot->getQuestStatusMap().find(questId);
                     OverseerDecisions::ExplorationKnockFacts facts;
+                    facts.headless = GET_PLAYERBOT_AI(bot) != nullptr;
                     facts.alive = bot->IsAlive();
                     facts.incomplete = bot->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE;
                     facts.explored =
@@ -12489,11 +12494,22 @@ private:
                     if (after != bot->getQuestStatusMap().end() && after->second.Explored)
                         LOG_INFO("module.overseer",
                                  "overseer: '{}' stood in area trigger {} and is credited with "
-                                 "exploring for quest {} (wow-overseer#3205)",
-                                 name, id, questId);
+                                 "exploring for quest {} (wow-overseer#3205, #1856)",
+                                 bot->GetName(), id, questId);
                 }
             }
-        }
+        };
+        for (std::string const& name : rostered)
+            Knock(ObjectAccessor::FindPlayerByName(name));
+        // Copied first: a knock runs the area-trigger handler, which must not be
+        // walking the online-player map while it does.
+        std::vector<Player*> online;
+        for (auto const& entry : ObjectAccessor::GetPlayers())
+            if (entry.second && GET_PLAYERBOT_AI(entry.second) &&
+                !rostered.count(entry.second->GetName()))
+                online.push_back(entry.second);
+        for (Player* bot : online)
+            Knock(bot);
     }
 
     static void KeepHeldCharactersStill()
