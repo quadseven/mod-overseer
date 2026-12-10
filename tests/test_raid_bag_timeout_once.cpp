@@ -102,16 +102,22 @@ int main()
     Check("the default still times out",
           RaidSeatBagStep(2, floor, RAID_HOLD_WAIT_SECONDS, true) == RaidBagStep::TimedOut);
 
-    // The adapter hands the decision what it already released, and the settled
-    // step does nothing.
+    // The gate's module (#1840) hands the decision what it already released,
+    // and the settled step does nothing; the adapter delegates to it.
+    std::ifstream moduleIn("src/overseer_raid_prep_gates.h");
+    std::string const module((std::istreambuf_iterator<char>(moduleIn)),
+                             std::istreambuf_iterator<char>());
+    Check("the module passes what it already released for the seat",
+          Has(module, "seat.movable,\n            timedOutAlready);"));
+    Check("the module keeps the free slots a seat timed out at",
+          Has(module, "state.bagTimedOutSaid[seat.name] = seat.freeSlots;"));
+    Check("the settled step is handled", Has(module, "RaidBagStep::Settled:"));
     std::ifstream in("src/mod_overseer.cpp");
     std::string const source((std::istreambuf_iterator<char>(in)),
                              std::istreambuf_iterator<char>());
-    Check("the adapter passes what it already released for the seat",
-          Has(source, "movable, timedOutAlready)"));
-    Check("the adapter keeps the free slots a seat timed out at",
-          Has(source, "run.bagTimedOutSaid[name] = freeSlots;"));
-    Check("the settled step is handled", Has(source, "RaidBagStep::Settled:"));
+    Check("the adapter's bag gate delegates to the module",
+          Has(source, "OverseerDecisions::RaidPrepGateKind::BagRoom") &&
+              Has(source, "OverseerDecisions::StepPrepGates(run.prep, reading)"));
 
     if (failures)
         return 1;
