@@ -1,0 +1,108 @@
+/*
+ * The walkway leg hands a step that lasts the poll and aims a far search at a
+ * gate (#1557). See tests/test_walkway_long_step.cpp for the live finding and
+ * the replay. This pins the wiring in MoltenCoreWalkwayLeg: the search target
+ * comes from WalkwaySearchTargetFor, the step length from WalkwayStepYards, a
+ * long step is handed only when the mover's stock path reaches it and its
+ * footing and line hold (else the short step is asked the same), and the log
+ * names the target and the step length.
+ */
+
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+namespace
+{
+int failures = 0;
+
+void Check(char const* what, bool ok)
+{
+    if (ok)
+        return;
+    std::printf("FAIL %s\n", what);
+    ++failures;
+}
+
+std::string ReadSource()
+{
+    std::ifstream file("src/mod_overseer.cpp");
+    return std::string(std::istreambuf_iterator<char>(file),
+                       std::istreambuf_iterator<char>());
+}
+
+std::string Between(std::string const& source, std::string const& start,
+                    std::string const& end)
+{
+    std::string::size_type first = source.find(start);
+    if (first == std::string::npos)
+        return {};
+    first += start.size();
+    std::string::size_type last = source.find(end, first);
+    return last == std::string::npos ? std::string() : source.substr(first, last - first);
+}
+
+bool Has(std::string const& text, std::string const& needle)
+{
+    return text.find(needle) != std::string::npos;
+}
+}
+
+int main()
+{
+    std::string const source = ReadSource();
+    Check("source is readable", !source.empty());
+
+    std::string const leg = Between(source, "static MoltenCoreWalkwayLegResult MoltenCoreWalkwayLeg(",
+                                    "THE WAY ROUND AN OBSTACLE (#316)");
+    Check("the walkway leg is found", !leg.empty());
+
+    Check("the search target comes from WalkwaySearchTargetFor",
+          Has(leg, "OverseerDecisions::WalkwaySearchTargetFor(bot->GetPositionX(), "
+                   "bot->GetPositionY(),"));
+    Check("the search aims at that target, not at the aim itself",
+          Has(leg, "float const to[3] = {target.y, target.z, target.x};") &&
+              !Has(leg, "float const to[3] = {ay, az, ax};"));
+    Check("arrival is judged against that target",
+          Has(leg, "WalkwayRouteArrives(endAt[2], endAt[0], endAt[1], target.x,"));
+
+    Check("the step length comes from WalkwayStepYards",
+          Has(leg, "float stepYards = OverseerDecisions::WalkwayStepYards(points);"));
+    Check("the pick uses that length",
+          Has(leg, "PickFirstLegWaypoint(\n                points, stepYards,"));
+    Check("a long step is checked against the mover's stock path",
+          Has(leg, "(!longStep || StockPathWalks(bot, pick.point.x, pick.point.y, pick.point.z))"));
+    Check("the footing and wall checks run on whichever step is picked",
+          Has(leg, "moverReaches && GroundHolds(bot, pick.point.x, pick.point.y, footing)"));
+    Check("a long step that fails falls back to the short step, asked the same questions",
+          Has(leg, "if (held || !longStep)\n                break;\n            stepYards = W::STEP_YARDS;") &&
+              Has(leg, "if (!held)\n            return MoltenCoreWalkwayLegResult::Refused;"));
+    Check("the eight-yard step is no longer the only length",
+          !Has(leg, "points, W::STEP_YARDS, TRAVEL_FIRST_LEG_STRIDE_YARDS"));
+
+    // What the log lines report is what the leg did: the name comes from the
+    // same target the search aims at, and the length printed is the variable the
+    // pick was made with (after any fallback to the short step), not a constant.
+    Check("the target named is the one the search aims at",
+          Has(leg, "char const* const toward = target.gate ? W::GATE_NAME[target.gateIndex] "
+                   ": \"Lothos\";"));
+    Check("the walking line reports the target and the length the pick used",
+          Has(leg, "bot->GetName(), toward, corridorSize, cornerCount, pick.point.x,\n"
+                   "                     pick.point.y, footing, stepYards);"));
+    Check("the refusal line reports the same target",
+          Has(leg, "bot->GetPositionZ(), toward, refused, corridorSize);"));
+
+    std::string const stock = Between(source, "static bool StockPathWalks(",
+                                      "THE WALKWAY TO LOTHOS RIFTWAKER (#1573)");
+    Check("the stock path check is found", !stock.empty());
+    Check("the stock path check asks the core's own path generator",
+          Has(stock, "PathGenerator path(bot);") && Has(stock, "GetActualEndPosition()"));
+    Check("only a whole navmesh path counts",
+          Has(stock, "== static_cast<uint32>(PATHFIND_NORMAL)") &&
+              Has(stock, "OverseerDecisions::WalkwayStockPathWalks("));
+
+    if (failures == 0)
+        std::printf("test_walkway_long_step_source: all checks passed\n");
+    return failures == 0 ? 0 : 1;
+}

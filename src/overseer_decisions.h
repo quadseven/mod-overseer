@@ -55,6 +55,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <optional>
 #include <vector>
 
@@ -1225,6 +1226,10 @@ struct BelowTerrainObservationVerdict
     time_t seconds{0};
 };
 
+// A reading whose movement was measured and is not falling does not observe:
+// that is the #725 answer that the character is standing on layered geometry,
+// not a character below the world, and a real fall later at the same place
+// starts a fresh episode rather than inheriting one already marked reported.
 BelowTerrainObservationVerdict ObserveTerrainMismatch(
     BelowTerrainObservationState& state, TerrainReading const& reading,
     bool standingOnGround, std::string const& movementStep,
@@ -1252,6 +1257,37 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
 // Words only. It decides nothing and nothing reads it back.
 std::string TerrainMismatchReadings(TerrainReading const& reading,
                                     bool gatedProbesRan);
+
+// IS THE CHARACTER'S OWN MOVEMENT SAYING IT IS STANDING ON SOMETHING (#725)?
+// TRUE only when the adapter measured the movement and it is not falling. The
+// height probes cannot see layered geometry, so a missing floor or polygon is
+// unknown rather than evidence; this flag is the instrument that says the
+// character is held up. FALSE when falling or when nothing measured the
+// movement, because an unmeasured movement must never buy silence.
+bool MeasuredNotFalling(TerrainReading const& reading);
+
+// IS A SUSTAINED-MISMATCH REPORT WORTH SAYING, ONCE THE PROBES HAVE RUN (#1604)?
+// `probed` is the reading with Detour and the look down filled in for the
+// report, which the recovery gate only asks for where the overhead surface is
+// at least its gap above the character. Everywhere else those two fields hold
+// their defaults, so a character standing on a measured floor under a high raw
+// terrain reading (a ridge, a cliff or a cave roof, which is most of the map
+// 0 places the ticket names) was reported as below the world on the strength
+// of two probes that were never taken. Measured on the dev realm on
+// 2026-11-30: of the 58 reports in three hours, every place that repeated had
+// a local navmesh polygon and a floor 0.0 to 0.4 yards from the character,
+// and the character was not falling.
+//
+// FALSE means the reading is not proof of a character below the world. There
+// are two ways: an instrument found the ground the character stands on
+// (ReadingStandsOnTheGround), or the character's own measured movement says it
+// is not falling and therefore standing on layered geometry the probes do not
+// see (MeasuredNotFalling, #725). #1775 fixed the first way and left the
+// second reporting; the live reads of 2026-12-07 and 2026-12-08 found it
+// repeating at place B with `falling no`. TRUE leaves a measured fall and an
+// unmeasured reading reported.
+bool TerrainMismatchReportIsWarranted(TerrainReading const& probed,
+                                      float footingReach);
 
 // IS THIS CHARACTER STANDING ON THE GROUND, or only near some ground?
 //
@@ -1822,18 +1858,25 @@ bool ProvenBelowTheWorld(TerrainReading const& reading,
 //   - FALLING: the leader is in the air. The aim waits for it to land.
 //   - NOT FALLING, POLYGON AT ITS FEET: it is standing on navmesh the height
 //     query did not see. Its own position is the aim.
-//   - NOT FALLING, NO POLYGON: it is somewhere neither instrument can
-//     measure. Not below the world, and not a point to send anybody to
-//     either; the aim waits (#188's crater point is exactly such a point).
+//   - NOT FALLING, NO POLYGON AT ITS FEET, BUT A POLYGON WITHIN A FEW YARDS:
+//     the leader is standing on solid ground the single-point probe stepped
+//     over (Undercity's WMO floor, a cave roof). The follower is aimed at the
+//     nearest such polygon point.
+//   - NOT FALLING, NO POLYGON: it is somewhere neither instrument can measure,
+//     even within the wider extent. Not below the world, and not a point to
+//     send anybody to either; the aim waits (#188's crater point is exactly
+//     such a point).
 enum class UnmeasuredLeaderGround
 {
     WaitForLanding,
     AimAtLeader,
+    AimAtNearestGround,
     Unmeasurable,
 };
 
 UnmeasuredLeaderGround ClassifyUnmeasuredLeaderGround(bool leaderFalling,
-                                                      bool polygonAtItsFeet);
+                                                      bool polygonAtItsFeet,
+                                                      bool polygonInWiderExtent);
 
 // A VERTICAL GAP IS A STEP'S BUSINESS, NOT AN ERRAND'S.
 //
@@ -2029,6 +2072,179 @@ WadeOutPick PickWadeOutRepeat(float fromX, float fromY, float fromZ, float maxYa
 // window, or a clock that ran backwards, answers zero.
 unsigned WadeRepeats(bool hadEarlier, long long secondsSinceEarlier, long long windowSeconds,
                      unsigned earlierRepeats, unsigned cap);
+
+// HOW MANY REPEATS THE CHARACTER CURRENTLY CARRIES INSIDE THE WINDOW (#1834).
+// Reads `_wadeLast` without incrementing it so the travel drive can see whether
+// the character has reached the repeat cap while on dry ground.
+unsigned ActiveWadeRepeats(bool hadLast, long long secondsSinceLast, long long windowSeconds,
+                           unsigned lastRepeats);
+
+// DOES ANY SAMPLE ALONG A LEG HIT LETHAL LIQUID (#1834)?
+bool LegCrossesLethalLiquid(std::vector<bool> const& lethalSamples);
+
+// DOES THE STRAIGHT LINE OF A TRAVEL LEG CROSS LETHAL LIQUID (#1834)?
+// Samples `(fromX, fromY, fromZ) -> (toX, toY, toZ)` every `sampleYards` up to
+// `maxSpanYards` (when positive) using the adapter's SurfaceAt probe
+// (`surface(x, y, from, out, lethal)`). Unlike RouteCrossesLethalLiquid, no
+// feet-in-lava exemption is applied: after hitting the wade-out repeat cap, a
+// travel leg that enters lava must not be resumed.
+template <class SurfaceFn>
+bool LegLineCrossesLethalLiquid(float fromX, float fromY, float fromZ, float toX, float toY,
+                                float toZ, float sampleYards, float dropYards, float maxSpanYards,
+                                SurfaceFn&& surface)
+{
+    if (!(sampleYards > 0.f))
+        return false;
+    float const dx = toX - fromX;
+    float const dy = toY - fromY;
+    float const span = std::sqrt(dx * dx + dy * dy);
+    if (!(span > 0.f))
+        return false;
+    float const scale = (maxSpanYards > 0.f && span > maxSpanYards) ? (maxSpanYards / span) : 1.f;
+    float const probeSpan = span * scale;
+    float const endX = fromX + dx * scale;
+    float const endY = fromY + dy * scale;
+    float const endZ = fromZ + (toZ - fromZ) * scale;
+    unsigned const samples = static_cast<unsigned>(probeSpan / sampleYards) + 1;
+    std::vector<bool> lethalSamples;
+    lethalSamples.reserve(samples);
+    for (unsigned k = 1; k <= samples; ++k)
+    {
+        float const t = static_cast<float>(k) / static_cast<float>(samples);
+        float const z = fromZ + (endZ - fromZ) * t;
+        float out = 0.f;
+        bool lethal = false;
+        bool const hit = surface(fromX + (endX - fromX) * t, fromY + (endY - fromY) * t,
+                                 z + dropYards, out, lethal) &&
+                         lethal;
+        lethalSamples.push_back(hit);
+        if (hit)
+            break;
+    }
+    return LegCrossesLethalLiquid(lethalSamples);
+}
+
+// MAY THE TRAVEL DRIVE RESUME A LEG AFTER A WADE-OUT (#1834)? Below the repeat
+// cap behaviour is unchanged. At the cap, a leg that crosses lethal liquid is
+// refused while a dry leg is allowed.
+bool MayResumeAfterWade(unsigned repeats, unsigned cap, bool legCrossesLava);
+
+// A MEMBER HELD FAR FROM ITS FAMILY IS NOT HELD IN THE WATER IT DROWNS IN (#1790).
+//
+// The catch-up death guard (#697) holds a member where it stands after three
+// deaths on its walk to the family. In a rehearsal Molten Core run one member
+// drowned four times at one spot in 18 minutes: each death was `liquid water`,
+// fell 0 yards, movement idle, and the fourth came after the guard had said it
+// would hold the character. The hold pinned a swimming character in the water,
+// so it ran out of breath again after each revival.
+//
+// Water is swim-deep when more than HELD_WATER_SWIM_DEPTH_YARDS of it stands
+// over the ground. Shallower water is a shore a character stands in with its
+// head above the surface, and is dry enough to hold on.
+constexpr float HELD_WATER_SWIM_DEPTH_YARDS = 1.5f;
+bool WaterIsSwimDeep(float depthYards);
+
+// Whether a held member is walked out of the water before the hold pins it.
+// Only a living member under the far hold, standing in swim-deep water, and not
+// already on that walk, is walked: a corpse cannot move, and a member on a taxi
+// or a boat is not standing in the water it is over.
+struct HeldInWaterFacts
+{
+    bool farHold = false;
+    bool alive = false;
+    bool inFlightOrOnTransport = false;
+    bool walkingOnPurpose = false;
+    bool feetInSwimDeepWater = false;
+};
+bool HeldMemberWadesOutOfWater(HeldInWaterFacts const& facts);
+
+// The shore a held member in swim-deep water walks to (#1790): the lava
+// wade-out's ring search (PickWadeOut), with water deeper than
+// HELD_WATER_SWIM_DEPTH_YARDS read as the liquid to leave. `depth` is the
+// adapter's WaterDepthAt: (x, y, from, depthYards, groundZ) -> measured.
+template <class DepthFn>
+WadeOutPick PickShoreOutOfWater(float fromX, float fromY, float fromZ, float maxYards,
+                                float strideYards, unsigned bearings, DepthFn&& depth)
+{
+    return PickWadeOut(fromX, fromY, fromZ, maxYards, strideYards, bearings,
+                       [&depth](float x, float y, float from, float& out, bool& wet)
+                       {
+                           float depthYards = 0.f;
+                           float groundZ = 0.f;
+                           wet = false;
+                           if (!depth(x, y, from, depthYards, groundZ))
+                               return false;
+                           out = groundZ;
+                           wet = WaterIsSwimDeep(depthYards);
+                           return true;
+                       });
+}
+
+// THE WHOLE STEP THE DRIVE TAKES FOR ONE HELD MEMBER (#1790): walk or not, and
+// where. `walk` is set only with a measured shore in `pick`; `noShore` says the
+// member should walk but nothing dry was measured within `maxYards`, so it
+// stays held where it is. The adapter's DriveHeldOutOfWater issues exactly
+// this and adds only the world calls (the register's walk and the MovePoint).
+struct HeldShoreWalk
+{
+    bool walk = false;
+    bool noShore = false;
+    WadeOutPick pick;
+};
+template <class DepthFn>
+HeldShoreWalk DecideHeldShoreWalk(HeldInWaterFacts const& facts, float fromX, float fromY,
+                                  float fromZ, float maxYards, float strideYards,
+                                  unsigned bearings, DepthFn&& depth)
+{
+    HeldShoreWalk step;
+    if (!HeldMemberWadesOutOfWater(facts))
+        return step;
+    step.pick =
+        PickShoreOutOfWater(fromX, fromY, fromZ, maxYards, strideYards, bearings, depth);
+    step.walk = step.pick.found;
+    step.noShore = !step.pick.found;
+    return step;
+}
+
+// A QUEST'S EXPLORATION TRIGGER IS KNOCKED ON FOR A CHARACTER WITH NO CLIENT
+// (wow-overseer#3205).
+//
+// An exploration objective (areatrigger_involvedrelation) is credited only by
+// WorldSession::HandleAreaTriggerOpcode, which runs when a game client sends
+// CMSG_AREATRIGGER on stepping into the trigger. A roster character has no
+// client, so it never sends one: on the dev realm 248 characters held The Dead
+// Fields (437), 15 of them carrying its item, and none was ever credited; the
+// realm's other exploration quests read the same. The adapter sends the packet
+// for the character, through the same handler, which keeps its own radius,
+// life and quest-status checks. This decides only whether to knock: a living
+// character, the quest incomplete and not yet explored, on the trigger's map,
+// not a teleport (a doorway is the dungeon walk's to cross), and within the
+// trigger's reach plus EXPLORATION_KNOCK_SLACK_YARDS.
+//
+// THE SAME RULE REACHES EVERY BOT, NOT ONLY THE ROSTER (#1856). A bot off the
+// roster has no client either, and a quester walking through a trigger on its
+// ordinary walk is credited the same way. `headless` says the character has no
+// client; a person at a keyboard is never knocked, because the client sends the
+// packet itself.
+constexpr float EXPLORATION_KNOCK_SLACK_YARDS = 2.0f;
+
+struct ExplorationKnockFacts
+{
+    bool headless = false;         // no game client: a bot, never a person
+    bool alive = false;
+    bool incomplete = false;
+    bool explored = false;
+    bool sameMap = false;
+    bool teleport = false;
+    float yardsFromTrigger = 0.f;  // 3D, from the trigger's centre
+    float reachYards = 0.f;        // TriggerReachYards
+};
+
+// How far from its centre a trigger can be stepped into: the radius of a
+// sphere, or half the 3D diagonal of a box. Zero for a trigger with no size.
+float TriggerReachYards(float radius, float length, float width, float height);
+
+bool ExplorationKnockDue(ExplorationKnockFacts const& facts);
 
 // IS THIS STRIDE REFUSED FOR LANDING IN LETHAL LIQUID, GIVEN WHERE THE
 // CHARACTER ALREADY STANDS (#1569)? A character whose own feet are in lethal
@@ -2705,6 +2921,7 @@ struct NavmeshExitPathReading
     unsigned points{0};
     float endGapYards{0.f};        // actual end position to the aim, 3D
     float longestLegYards{0.f};    // longest gap between consecutive points
+    bool legCrossesLethal{false};  // a sampled stride of some leg stands in lethal liquid
 };
 
 struct NavmeshExitPathLimits
@@ -3329,8 +3546,9 @@ bool DungeonRunAllThrough(std::vector<DungeonRunEntryState> const& members);
 std::string DungeonRunEntryBlockers(std::vector<DungeonRunEntryState> const& members,
                                     float doorstepYards);
 
-// PAST THIS A MEMBER IS NAMED BY ITS DISTANCE, not by "outside the trigger", so
-// a closed run says why that member was never going to arrive (#1316).
+// A MEMBER IS NAMED BY ITS DISTANCE, including one "outside the trigger", so a
+// closed run says which side of STAGED_INSIDE_DOORSTEP_YARDS and
+// STAGED_INSIDE_REACH_YARDS that member was on (#1316).
 constexpr float STAGED_INSIDE_REACH_YARDS = 4000.f;
 constexpr float STAGED_INSIDE_DOORSTEP_YARDS = 1000.f;
 constexpr time_t STAGED_INSIDE_LIVING_MEMBER_SECONDS = 5 * 60;
@@ -4117,6 +4335,27 @@ float DungeonClearWatchdogYards(float yardsFromMark, std::string const& stopReas
 // watchdog must not send the skip, and lets the ladder reach its exit instead.
 // Only map 230 with a known expectation and exactly one uncredited bit.
 bool StallSkipWouldSpendLastBoss(uint32_t mapId, uint32_t expectedMask, uint32_t creditedMask);
+
+// THE SKIP GOES TO WHOEVER THE MODULE ELECTED, NOT ONLY TO THE RUN'S LEADER
+// (#1749). The dungeon module acts on `dc skip` only on its own elected leader
+// (in a party, the living tank bot with the lowest GUID on the map), and any
+// other member answers true without skipping anything. The run's leader is the
+// family's head, which need not be that member, so a skip sent to the head alone
+// read "accepted" while nothing was skipped, and the ladder then walked the
+// party out. The skip goes instead to every living member through into the
+// head's copy, as `dc on` does: the elected one acts and the others answer at
+// once. The member named `leaderName` comes first when it is among them.
+// Members outside, dead, unseen or in another copy are not asked, because a
+// tank standing outside elects itself on its own map and would refuse.
+std::vector<std::string> DungeonClearSkipRecipients(
+    std::vector<DungeonRunEntryState> const& members, std::string const& leaderName);
+
+// THE SKIP WAS TAKEN ONLY WHEN SOMEBODY WAS ASKED AND NOBODY REFUSED (#1749).
+// A follower's answer is true by construction, so a refusal among the answers
+// is the elected leader's (or every member's, when the module elects nobody),
+// and it ends the ladder as a refused skip always has. Nobody asked is not a
+// skip taken.
+bool DungeonClearSkipTaken(unsigned asked, unsigned refused);
 
 // WHY THE MODULE STOPPED, NOT HOW THE EXIT WAS CLEANED UP (#1089). A run that
 // stalls after the dungeon module switched itself off used to record only that
@@ -5004,6 +5243,12 @@ DungeonRunAdoptPhase DungeonRunAdoptAt(bool allThrough, DungeonCompletion comple
 // what proves a run complete. A run given up on and adopted at EXIT (#1316) proves
 // nothing and must never spend a campaign slot.
 bool AdoptedExitProvesComplete(DungeonCompletion completion, bool provedBeforeTheExit = false);
+
+// Whether a failed EXIT keeps the run's end for the next adoption (#1778). A run
+// that stalled, or had proved itself complete, must not lose that when the
+// coordinator resets to IDLE: adopted again without it, the run is staged and ends
+// 'left'. A run that did neither has nothing to carry and is adopted as before.
+bool FailedExitKeepsRunOver(bool provedComplete, std::string const& stalledReason);
 
 // Whether the dungeon module's "All bosses cleared!" stop may end a run
 // 'complete' (#1514). The module counts its own boss list, which can be shorter
@@ -6096,6 +6341,13 @@ enum class DoorWalkVsErrand : std::uint8_t
 DoorWalkVsErrand DoorWalkVersusTownTrip(DoorWalkFacts const& facts,
                                         DoorWalkLimits const& limits = DOOR_WALK_LIMITS);
 
+// MAY A TOWN TRIP GIVE THIS MEMBER'S AIM BACK? (#1789) Only an aim the trip
+// itself claimed, or one nobody holds a claim for. A trip that ends or settles
+// while a raid run (or any other owner) has since taken the column must leave
+// that owner's walk alone: on 2026-12-02 a vendor trip's end released the raid
+// head's door walk ("the town trip ending") and failed the raid's dungeon intent.
+bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner);
+
 // The deferral clock. It runs only while the column is a same-map point aim at
 // least `longYards` away, the one case that can defer a trip. For any other
 // column (a keyword, a guard, an empty column, another map, a near point) it is
@@ -6874,6 +7126,66 @@ bool KindSharesChatTrigger(std::string const& kind);
 // ahead; a row that is not held is recorded.
 bool HoldForSharedTrigger(std::vector<std::string>& sentThisPoll, std::string const& kind,
                           std::string const& targetName, std::string const& command);
+
+// -------------------- the command-kind dispatch vocabulary (#1872) --
+//
+// ONE PLACE FOR "WHAT KIND OF ROW IS THIS?". DeliverPendingCommands in
+// mod_overseer.cpp asks that question down a single chain of `kind` tests, and
+// every Is*Row classifier it consults is declared below, in the order the
+// chain tests them. THE ORDER IS THE CONTRACT: a `job` row that is a
+// create-account is tested before the plain `job` row, and a `cast` row that is
+// a learn before the plain cast, so this list is the chain's own shape read
+// from the other end. A new kind or sub-verb is one line here and one branch
+// there.
+//
+// It is kept here, rather than beside each parser as it was, because those
+// declarations were spread over thirty thousand lines: a reader of the chain
+// could not see the vocabulary, and a reader of one classifier could not see
+// what else the chain tests. The parsers and their request structs stay where
+// they are, beside the grammar they read.
+//
+// IsRenameRow is tested twice, once for a target that is offline and once for
+// one in the world, and is listed once at its first test.
+bool IsCreateAccountRow(std::string const& command);
+bool IsCreateCharacterRow(std::string const& command);
+bool IsRenameRow(std::string const& command);
+bool IsRetireRow(std::string const& command);
+// True when the row's first word is `enchant-for` (routed before DoTrade's own
+// grammar, so a malformed row still reaches its own parser and is said so).
+bool IsEnchantForRow(std::string const& command);
+// First word is `use-portal`. A malformed row still reaches the parser.
+bool IsPortalUseRow(std::string const& command);
+// First word is one of the two verbs. A malformed row still reaches the
+// parser and is refused in its words.
+bool IsQuestUseRow(std::string const& command);
+bool IsCrossRow(std::string const& command);
+bool IsPartyWalkRow(std::string const& command);
+bool IsHuntRow(std::string const& command);
+bool IsSpawnWalkRow(std::string const& command);
+bool IsDestroyRow(std::string const& command);
+// Is this `kind='mail'` row the walk rather than one of DoMail's five verbs?
+// Decided on the first word only, so a malformed walk still reaches the walk's
+// own parser and is refused with the walk's own sentence.
+bool IsMailWalkRow(std::string const& command);
+bool IsVendorWalkRow(std::string const& command);
+bool IsTrainerWalkRow(std::string const& command);
+bool IsUnlearnSkillRow(std::string const& command);
+bool IsWeaponTrainRow(std::string const& command);
+// Is this `cast` row an item-use row rather than a spell-id row? True only when
+// the first word is exactly `use`. Deliberately NOT "does it contain a colon" or
+// "is the first character not a digit": a malformed spell id must keep reaching
+// ParseCastRequest, whose sentences already say what a cast row looks like.
+bool IsLearnRow(std::string const& command);
+bool IsBattlegroundQueueRow(std::string const& command);
+bool IsBattlegroundLeaveRow(std::string const& command);
+bool IsPartyUpRow(std::string const& command);
+bool IsPartyDisbandRow(std::string const& command);
+// `leave-group` on kind='guild', alone on the row.
+bool IsLeaveGroupRow(std::string const& command);
+// Is this `guild` row the finder run rather than a DoGuild verb? On the first
+// word, the way a walk rides `mail` and `cast`, so no ENUM migration is needed.
+bool IsGuildFinderRow(std::string const& command);
+// ------------------------- end of the dispatch vocabulary --
 
 // ------------------------------------------------------------- gear (#145) --
 //
@@ -7881,6 +8193,19 @@ constexpr long LOOT_COUNCIL_MASTER_WAIT_SECONDS = 30;
 // Past this a roll the adapter has not decided is left to the upstream vote,
 // so no roll can ever time out into a pass for everybody.
 constexpr long LOOT_COUNCIL_ROLL_LAST_SECONDS = 45;
+// How long a decided master-loot drop keeps looking for its corpse before it
+// is written off (mod-overseer issue 1806). The corpse is reached through a
+// raid member on its map, and that member can be between maps, out of the
+// world or briefly out of the group for a few seconds while the corpse and
+// its loot are still there. Five minutes matches how long the adapter watches
+// a raid corpse at all.
+constexpr long LOOT_COUNCIL_CORPSE_REACH_SECONDS = 300;
+
+// Is a decided master-loot drop whose corpse nobody in the raid can reach
+// right now lost for good, `secondsSinceOpened` after its row opened? Until
+// then the drop waits, so a corpse that is only out of reach for a moment is
+// still handed over.
+bool LootCouncilCorpseLost(long secondsSinceOpened);
 
 // Weapons and armour are what the council judges; everything else (a recipe,
 // a bag, cloth) keeps the upstream roll rule.
@@ -7911,6 +8236,7 @@ struct LootSteerFacts
     bool battlefield{false};
     bool finder{false};
     bool onRoster{false};
+    bool allMembersOnRoster{false};
 };
 
 // The first gate that turns a roll away, in the steer's own order, or
@@ -8578,7 +8904,6 @@ std::vector<size_t> ChooseJunkToSell(std::vector<JunkItem> const& items, size_t 
 // core flags as not user-destroyable, a non-empty bag, an item being looted,
 // and anything a quest still needs (QuestItemStillNeeded, for every class,
 // not only class 12).
-bool IsDestroyRow(std::string const& command);
 
 struct DestroySpec
 {
@@ -8687,6 +9012,28 @@ BankRequest ParseBankRequest(std::string const& command);
 // bought one is full. `occupied` has one entry per bank bag position.
 constexpr uint32_t BANK_BAG_POSITIONS = 7;
 int FirstOpenBankBagPosition(uint32_t bought, std::array<bool, BANK_BAG_POSITIONS> const& occupied);
+
+// A BIGGER SACK INTO AN OCCUPIED POSITION (#1857). When every bought position
+// holds a bag, FirstOpenBankBagPosition says -1 and a bigger bag has nowhere to
+// go, although replacing a smaller bag in place needs no carried room: the
+// displaced bag lands where the incoming one came from (Player::SwapItem).
+// `held` describes each bank bag position: whether a bag is there, whether it
+// holds no items, whether it is a general bag (container subclass 0, not a
+// soul, herb, enchanting or other specialised bag) and its slot count. The
+// answer is the bought position holding the smallest empty general bag with
+// fewer slots than `incomingSlots`, the lowest position on a tie, and -1 when
+// a bought position is still open (that one goes first, as before) or no bag
+// qualifies. A bag with items in it is never chosen, so a swap never moves
+// items between bags.
+struct BankBagHeld
+{
+    bool present{false};
+    bool empty{false};
+    bool general{false};
+    uint32_t slots{0};
+};
+int SmallerBankBagToSwap(uint32_t bought, std::array<BankBagHeld, BANK_BAG_POSITIONS> const& held,
+                         uint32_t incomingSlots);
 
 // WHICH BANKER, when a city square has several in reach.
 //
@@ -8825,10 +9172,6 @@ float QuestUseCreatureReach(float spellMaxRangeYards);
 // tamed their beast by the end. The window (CastVerifyWindowMs) and the hold
 // that keeps the hunter still are taken from this, so both cover the channel.
 uint32_t QuestUseSpellMs(uint32_t castMs, uint32_t channelMs);
-
-// First word is one of the two verbs. A malformed row still reaches the
-// parser and is refused in its words.
-bool IsQuestUseRow(std::string const& command);
 
 struct QuestUseRequest
 {
@@ -9986,6 +10329,11 @@ struct FamilyReLinkFacts
     std::vector<std::string> memberJobs;
     bool anyMemberInRun{false};
     bool summonAsked{false};
+    // A dungeon run on the leader's intent table that is not a job yet
+    // (#1805): the family is staging, so followers stop steering their own
+    // errands. Read through LeaderIntentsOnTheTable, which drops an ask once
+    // it goes stale, so a withdrawn request holds nobody for long.
+    bool runRequested{false};
 };
 bool FamilyReLinks(FamilyReLinkFacts const& facts);
 
@@ -10104,6 +10452,12 @@ struct IndividualRoamFacts
     // The member's own `travel_npc`. Any aim is an errand, a catch-up, an
     // escort or a run's claim, and each of those has its own rule.
     std::string ownAim;
+    // The member is on another map than its party's leader (#1143). A roam
+    // is fenced to the leader's map: a roamer that boards a boat by wandering
+    // onto it would otherwise keep its grant on the far continent, and the
+    // grant keeps DriveCatchUp from starting its crossing back. False when the
+    // leader is not read, so an unread leader changes nothing.
+    bool apartFromLeader{false};
     // The band of the zone the member stands in, for the member's side.
     bool zoneHasBand{false};
     uint32_t zoneBandTop{0};
@@ -10122,6 +10476,7 @@ enum class RoamRefusal
     Leader,
     FamilyLinked,
     HasErrand,
+    OtherMap,
     DeathLimit,
     OutOfBand,
 };
@@ -10608,11 +10963,9 @@ struct FetchCandidate
     // IT ROAMS ALONE INSIDE ITS BAND (#1518). Never fetched, and not a member
     // still walking back, for the same reason.
     bool roamsAlone{false};
-    // NOT HELD, BUT NOT MOVING EITHER: the follow drive has watched it for a
-    // whole stall window without it getting anywhere. A member walking back
-    // makes the leader wait for the family to gather; a member that only
-    // claims to be walking back, and has not moved, is never going to gather,
-    // so it is treated as the held member it is in effect.
+    // NOT HELD, BUT NOT GAINING ON THE LEADER: the follow drive or the gap
+    // ratchet has watched it across a stall window. It may move on the map
+    // while the leader moves away. Fetch it through the gathered line.
     bool stalledWalkingBack{false};
 };
 
@@ -10651,14 +11004,46 @@ struct FetchLimits
 std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
                             FetchLimits const& limits, bool regrouping);
 
+// A WALK BACK THAT MOVES AND GETS NO NEARER (wow-overseer#3537). The follow
+// drive's stall asks whether the member moved, so a member that keeps moving
+// while its leader keeps moving away reads as walking back for ever, holds off
+// every fetch, and past the regroup cap is waited for by nobody. This asks the
+// other question: is it nearer the leader than it has ever been on this walk?
+struct WalkBackState
+{
+    RatchetState nearest;  // the smallest gap so far, and when it was last beaten
+    float lastYards{0.f};
+    time_t polledAt{0};    // zero until the first reading
+};
+
+struct WalkBackLimits
+{
+    float gatheredYards{0.f};  // at or inside this the walk back is over
+    float closeYards{0.f};     // a new nearest has to beat the old one by this
+    float leapYards{0.f};      // a gap this much wider in one poll is a new walk
+    time_t windowSeconds{0};   // how long without a new nearest is too long
+};
+
+// True when the walk has gone a whole window without a new nearest gap.
+// `walkingBack` false (not measured, dead, held, on its own errand) forgets the
+// walk. So does a silence longer than the window, and a one-poll leap (the
+// leader hearthed or took a portal): neither says anything about the member.
+bool WalkBackNotClosing(WalkBackState& state, bool walkingBack, float yards,
+                        time_t now, WalkBackLimits const& limits);
+
 // WHAT ONE POLL DOES WITH A FETCH ALREADY UNDER WAY.
 enum class FetchStep : std::uint8_t
 {
     Continue,  // keep going: the leader's aim stays on the member
-    Arrived,   // the leader is back within the foot limit and the hold lifts
+    Arrived,   // a hold lifts at the foot line, or an unheld member is gathered
     Abandon,   // the member or the leader stopped being one a fetch can serve
     GiveUp,    // the ceiling ran out before the leader got there
 };
+
+constexpr unsigned FETCH_ENDED_AIM_LIMIT = 3;
+
+// The passive reading used only when no movement or hold owns the member.
+char const* PassiveFollowWord(bool leaderSeen, bool sameMap, float yards, float gatheredYards);
 
 struct FetchFacts
 {
@@ -10673,9 +11058,13 @@ struct FetchFacts
     // issue, so no aim at the member can be written.
     bool aimRefused{false};
     time_t fetchingForSeconds{0};
+    unsigned endedAims{0};
     // The member is held off a lethal leg (#697): see
     // FetchLimits::lethalArrivalYards.
     bool targetHeldOffLethalLeg{false};
+    // A stalled unheld follower inside the foot limit still needs the leader
+    // to gather it. The foot-limit arrival rule would complete immediately.
+    bool targetNeedsGathering{false};
 };
 
 // THE ORDER IS THE BOUND. Anything that makes the fetch meaningless ends it
@@ -12763,6 +13152,51 @@ TravelTargetChoice ChooseTravelTarget(std::vector<TravelTargetCandidate> const& 
 std::string TravelTargetExplanation(TravelTargetChoice const& choice,
                                     std::vector<TravelTargetCandidate> const& candidates);
 
+// GROUND THE FAMILY BURNED ON IS NOT A WALK TO A COUNTER (wow-overseer#2536).
+//
+// The bridge refuses a keyword aim whose nearest holder lies past its death
+// discs, but only for the aims it writes itself. The raid run's bag walk and
+// the dungeon run's TOWN step claim `vendor` in this module, and the resolver
+// then picked the nearest vendor whatever lay between: on the dev realm a
+// leader on Blackrock Mountain's south face was sent through the lava band
+// inside the mountain to entry 14437 and died there again and again.
+//
+// A self death in magma or slime is a place, not a creature, so the guard and
+// route sweeps never see it. This counts such deaths (the caller reads them
+// from overseer_death) that lie within `corridorYards` of the straight walk,
+// and the walk is refused once `minDeaths` of them are on it. Deaths within
+// `startClearYards` of the walker are where it already stands, not ground it
+// crosses, so a walker in the band is not pinned there by them. Lines, not
+// routes, as the bridge's own discs: a refusal means "pick another counter or
+// none", never "route round it". Drowning is left out for the bridge's reason:
+// water deaths sit in every lake.
+struct LiquidDeathSpot
+{
+    uint32_t mapId{0};
+    float x{0.f};
+    float y{0.f};
+};
+
+struct DeathCrossingLimits
+{
+    float corridorYards;
+    unsigned minDeaths;
+    float startClearYards;
+};
+
+// Three deaths as the floor: the bridge's discs start at two, and a counter
+// walk past two stray accidents beside a city forge is still the common case.
+// Sixty yards is the bridge's disc margin.
+constexpr DeathCrossingLimits TOWN_WALK_DEATH_LIMITS{60.f, 3, 40.f};
+
+unsigned DeathsAlongWalk(std::vector<LiquidDeathSpot> const& deaths, uint32_t mapId,
+                         float fromX, float fromY, float toX, float toY,
+                         DeathCrossingLimits const& limits);
+
+bool WalkCrossesDeathGround(std::vector<LiquidDeathSpot> const& deaths, uint32_t mapId,
+                            float fromX, float fromY, float toX, float toY,
+                            DeathCrossingLimits const& limits);
+
 
 // -------------------------------------------- who the kill hooks named --
 //
@@ -13285,6 +13719,35 @@ struct ErrandDeathVerdict
 // ONE POLL, FOR ONE OUTSTANDING ERRAND.
 ErrandDeathVerdict ErrandDeathBreaker(ErrandDeathToll const& toll,
                                       ErrandDeathLimits const& limits);
+
+// A CLAIM OF AN AIM THE DRIVE IS STILL REFUSING IS NOT WRITTEN (#1573, #1788).
+//
+// Measured on the dev realm, 2026-12-05: the drive refused the Molten Core door
+// aim for fifteen minutes, and the raid run claimed it again every 90 seconds.
+// Each claim took the leader intent, the drive called the aim off on its next
+// poll (RefuseReissue), and the intent's flap cool-off let the run claim it
+// again. Two raid heads granted and failed 65 door walks in two hours without
+// walking a yard, and every other intent waited behind each one.
+//
+// The question is the breaker's own, asked before the write instead of after
+// it: `refuse` is true exactly when ErrandDeathBreaker would answer
+// RefuseReissue for `toll` on the drive's next poll. The caller fills the toll
+// as the drive would see it once the claim is written (its own deaths need not
+// be counted: a re-issue is answered before them). A live run that answers for
+// its aim, a catch-up walk and an operator's guard keep their own paths.
+struct RefusedAimClaim
+{
+    bool refuse{false};
+    // Seconds of the refusal still to run, when `refuse`.
+    int64_t coolOffRemaining{0};
+};
+
+RefusedAimClaim ReadRefusedAimClaim(ErrandDeathToll const& toll,
+                                    ErrandDeathLimits const& limits);
+
+// The adapter's one line for a refused claim.
+std::string RefusedAimClaimLine(std::string const& name, std::string const& target,
+                                std::string const& reason, int64_t coolOffRemaining);
 
 // ------------------------------------- a refusal that outlives a roll --
 //
@@ -13837,7 +14300,6 @@ struct RenameRequest
     std::string error;  // the refusal literal when not ok
 };
 
-bool IsRenameRow(std::string const& command);
 RenameRequest ParseRenameRequest(std::string const& command);
 
 // WHEN A RENAME IS REFUSED. The core's rename logs an online character out,
@@ -13984,7 +14446,6 @@ struct RetireRequest
     std::string error;  // the refusal literal when not ok
 };
 
-bool IsRetireRow(std::string const& command);
 RetireRequest ParseRetireRequest(std::string const& command);
 
 // The realm's highest NATURAL level when the operator approved this: nobody
@@ -14094,6 +14555,51 @@ struct HomeBind
     float y{0.f};
     float z{0.f};
 };
+
+// ------------------------------------------- the read-back tolerances --
+//
+// ONE DEFINITION EACH, AND THE ADAPTER AND ITS TESTS BOTH READ IT HERE. Each
+// read-back below takes its tolerance as an argument, so the number lived in
+// mod_overseer.cpp and was copied into every test that pinned the rule, with a
+// comment confessing the copy. Changing the adapter's number then changed
+// nothing in those tests: they kept passing against the old one, which is the
+// drift this exists to stop. Travel is the precedent - TRAVEL_RATCHET reads
+// its numbers from one named constant so two answers cannot disagree - and
+// these live in the decisions layer because a read-back is a decision, and
+// this header compiles with no core type.
+
+// How far two readings of a home may be apart and still be the same place. A
+// character that stepped across an inn's common room between two binds has
+// not moved house: wider than the interaction distance, far narrower than the
+// gap between any two inns. Three dimensional, because an inn has floors.
+constexpr float BIND_SAME_SPOT_YARDS = 10.f;
+
+// How close to the home a character has to read back before it has arrived.
+// Wide, and not because the spell is imprecise: Spell::EffectTeleportUnits
+// lands the character on m_homebindX/Y/Z exactly. It is wide because nothing
+// stands still afterwards. The judgement is taken a margin after the cast
+// ends and the thing being judged is a bot with a drive of its own, so a
+// character that landed at its inn and took a few steps must not read as
+// having gone elsewhere.
+constexpr float HEARTH_ARRIVED_YARDS = 40.f;
+
+// How far a character may drift between the cast and the verdict and still
+// count as never having left. Hearth, cast and summon ask the same question -
+// did it go anywhere at all - and keep the same pace. Narrower than the
+// arrival tolerance above, because this answers "did it go anywhere at all".
+constexpr float HEARTH_MOVED_YARDS = 10.f;
+constexpr float CAST_MOVED_YARDS = 10.f;
+constexpr float SUMMON_MOVED_YARDS = 10.f;
+
+// Summon's arrival is wider than the hearth's forty because the summon point
+// is the SUMMONER'S position rather than a fixed bind point, and the summoner
+// is itself a bot that may have taken a few steps between the click and the
+// verdict - so the tolerance has to absorb two walkers, not one.
+constexpr float SUMMON_ARRIVED_YARDS = 60.f;
+
+// How far a home may be from the campaign's own inn and still be that inn:
+// comfortably wider than a town, far narrower than the gap to the next one.
+constexpr float CAMPAIGN_HOME_TOWN_YARDS = 250.f;
 
 enum class BindOutcome
 {
@@ -15057,6 +15563,48 @@ struct RoutePoint
     float y{0.f};
     float z{0.f};
 };
+
+// DOES A LEG OF THE EXIT ROUTE CROSS LETHAL LIQUID? (wow-overseer#3283)
+//
+// The navmesh route is judged on polygons, not on liquid: two dry corners can
+// be joined by a straight leg drawn over magma, and twice a leader walked an
+// EXIT leg into it. Each leg is sampled in strides of `sampleYards` with the
+// adapter's SurfaceAt (`surface(x, y, from, out, lethal)`, the same one
+// WalkFooting asks), and the route is refused when any stride is lethal. A
+// character whose feet already stand in lethal liquid at a leg's start is
+// exempt on that leg (StrideLiquidRefused, #1569), so it can still wade out.
+// A stride with no surface to read refuses nothing, as WalkFooting does.
+// Cost: one query per stride plus one per leg start, asked once when a route
+// is planned.
+template <class SurfaceFn>
+bool RouteCrossesLethalLiquid(std::vector<RoutePoint> const& points, float sampleYards,
+                              float dropYards, SurfaceFn&& surface)
+{
+    for (std::size_t i = 1; i < points.size(); ++i)
+    {
+        RoutePoint const& a = points[i - 1];
+        RoutePoint const& b = points[i];
+        float feet = 0.f;
+        bool feetLethal = false;
+        surface(a.x, a.y, a.z + dropYards, feet, feetLethal);
+        float const dx = b.x - a.x;
+        float const dy = b.y - a.y;
+        float const span = std::sqrt(dx * dx + dy * dy);
+        unsigned const samples =
+            sampleYards > 0.f ? static_cast<unsigned>(span / sampleYards) + 1 : 1;
+        for (unsigned k = 1; k <= samples; ++k)
+        {
+            float const t = static_cast<float>(k) / static_cast<float>(samples);
+            float const z = a.z + (b.z - a.z) * t;
+            float out = 0.f;
+            bool lethal = false;
+            if (surface(a.x + dx * t, a.y + dy * t, z + dropYards, out, lethal) &&
+                StrideLiquidRefused(feetLethal, lethal))
+                return true;
+        }
+    }
+    return false;
+}
 
 // Why a route was not planned. Kept apart rather than collapsed into a bool,
 // because they call for completely different things: NoGraph is a realm whose
@@ -16265,6 +16813,27 @@ using NodeZones = std::map<std::uint32_t, std::uint32_t>;
 // The party's lowest level, or 0 for an empty list. Every member walks the leg,
 // so the youngest is who the zone is judged against.
 std::uint32_t LowestPartyLevel(std::vector<std::uint32_t> const& partyLevels);
+
+// WHO WALKS A LEG WITH THE WALKER (#1573, #1788). In a party of five every
+// member follows the walker, so every level counts, wherever the member is: a
+// member walking back walks the same ground. A RAID IS NOT A PARTY THAT WALKS
+// TOGETHER. The raid run converts the family's party into the guild's raid,
+// whose seats walk to the door on their own from wherever they stand, and the
+// lowest of forty seats judged a level 60 head's road as if a level 36
+// character walked it (dev realm, 2026-12-05: every door route refused). In a
+// raid, only the members on the walker's map within `togetherYards` count.
+struct PartyMemberReach
+{
+    std::uint32_t level{0};
+    bool sameMap{false};
+    // Distance to the walker, read only when `sameMap`.
+    float yards{0.f};
+};
+
+// The walker's own level first, then each member's that walks with it.
+std::vector<std::uint32_t> PartyLevelsWalkingWith(std::uint32_t walkerLevel,
+                                                  std::vector<PartyMemberReach> const& members,
+                                                  bool raid, float togetherYards);
 
 // Deaths in `zoneId` on `mapId` inside the window at `now` to creatures
 // `levelGap` or more levels above `partyLevel`. A party level of 0 scores 0.
@@ -19633,9 +20202,6 @@ TownRetry CastRefusalRetry(std::string const& detail);
 constexpr char const* USE_PORTAL_VERB = "use-portal";
 constexpr std::uint32_t SPELLCASTER_OBJECT_TYPE = 22;
 
-// First word is `use-portal`. A malformed row still reaches the parser.
-bool IsPortalUseRow(std::string const& command);
-
 struct PortalUseRequest
 {
     bool ok{false};
@@ -19802,12 +20368,6 @@ struct LearnRequest
     char const* error{""};
 };
 
-// Is this `cast` row an item-use row rather than a spell-id row? True only when
-// the first word is exactly `use`. Deliberately NOT "does it contain a colon" or
-// "is the first character not a digit": a malformed spell id must keep reaching
-// ParseCastRequest, whose sentences already say what a cast row looks like.
-bool IsLearnRow(std::string const& command);
-
 LearnRequest ParseLearnRequest(std::string const& command);
 
 // ------------------------------------------ weapon training (wow-overseer#399) --
@@ -19834,8 +20394,6 @@ struct WeaponTrainRequest
     uint32_t skill{0};
     char const* error{""};  // empty when it parsed
 };
-
-bool IsWeaponTrainRow(std::string const& command);
 
 // `train-weapon skill:<id>`, a non-zero id, nothing else.
 WeaponTrainRequest ParseWeaponTrainRequest(std::string const& command);
@@ -19883,7 +20441,6 @@ constexpr char const* AboveCeiling = "live skill value exceeds the command max c
 constexpr char const* StillHeld = "character still has the skill after SetSkill";
 }  // namespace UnlearnSkillRefusal
 
-bool IsUnlearnSkillRow(std::string const& command);
 UnlearnSkillRequest ParseUnlearnSkillRequest(std::string const& command);
 
 enum class UnlearnSkillAction
@@ -21220,6 +21777,32 @@ constexpr float RAID_ASSEMBLE_YARDS = 40.f;
 // wait the raid goes with whoever is there, and the log names who was not.
 constexpr long RAID_FORM_WAIT_SECONDS = 2 * 60;
 constexpr long RAID_ASSEMBLE_WAIT_SECONDS = 15 * 60;
+// After a head misses the ASSEMBLE approach deadline, stop its failed travel
+// aim and let the existing raid rest before trying that door walk again.
+constexpr long RAID_HEAD_RESTAGE_WAIT_SECONDS = 5 * 60;
+// The first walk plus two retries are enough to distinguish a slow approach
+// from a route that cannot be walked; keep the raid and order, and after the
+// third miss reissue the same walk on the longer rest below.
+constexpr unsigned RAID_HEAD_APPROACH_MAX_FAILURES = 3;
+// A ROUTE THAT SPENDS THE WHOLE BUDGET STILL DOES NOT PARK THE RAID (#1817).
+// A run past the cap above used to hold RESTAGE for good: no travel aim for
+// the head, no follow for the seats, no town trip for anybody, and a parked
+// run is never released, so the order stood still until an operator noticed.
+// After the budget is spent the raid rests this much longer - two hours,
+// against the five minutes between the budget's own walks - and then retries
+// the same door walk, the raid order and lineup unchanged.
+constexpr long RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS = 2 * 60 * 60;
+// THE ONE SENTENCE A CAPPED RESTAGE SAYS: it names the cap, the order, the
+// lineup and the rest after the budget is spent (#1817). One literal so the
+// poll that spends the budget and every poll that keeps the hold say the same
+// words.
+constexpr char const* RAID_HEAD_RESTAGE_CAP_WHY =
+    "the head missed staging on all 3 walks the cap allows; the raid order and "
+    "lineup stand and the door walk retries after a two-hour rest";
+static_assert(RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS == 2 * 60 * 60,
+              "the capped rest is the two-hour rest");
+static_assert(RAID_HEAD_APPROACH_MAX_FAILURES == 3,
+              "the budget is the three walks the cap allows");
 // A raider still on another continent is on a boat or a zeppelin with a long
 // road behind it, so ASSEMBLE waits this much longer while any raid member in
 // the world stands on a map that is neither the door's outside map nor its
@@ -21252,6 +21835,16 @@ constexpr long RAID_QUORUM_EXTRA_WAIT_SECONDS = 15 * 60;
 // boss, so HOLD only has to get it moving, not full.
 constexpr long RAID_HOLD_SETTLE_SECONDS = 45;
 constexpr long RAID_HOLD_WAIT_SECONDS = 5 * 60;
+// A FIGHT INSIDE IS BOUNDED TOO (#1759). A fight at the entrance holds HOLD
+// past the wait above, since a raid is never cleared into a pull, but only up
+// to this ceiling from the start of HOLD. A combat flag that never clears (a
+// character in combat with nothing in reach, or a standoff neither side can
+// win) would otherwise hold the whole raid at the door with the brain off for
+// as long as it stays set. The value matches the dungeon run's own busy
+// ceiling for the same failure (DUNGEON_CLEAR_BUSY_CEILING_SECONDS, #382).
+constexpr long RAID_HOLD_COMBAT_CEILING_SECONDS = 15 * 60;
+static_assert(RAID_HOLD_COMBAT_CEILING_SECONDS > RAID_HOLD_WAIT_SECONDS,
+              "a fight holds HOLD past the ordinary wait, never shorter");
 // Health or mana below this, out of combat, is still resting.
 constexpr unsigned RAID_HOLD_READY_PCT = 80;
 
@@ -21298,6 +21891,7 @@ enum class RaidRunPhase : std::uint8_t
     Idle,      // no order, or the order ended
     Form,      // the head's group is converted and the seats invited
     Assemble,  // the head walks to the staging point and the raid gathers
+    Restage,   // the head missed staging; hold the raid before another approach
     Enter,     // the head stands on the door; members are knocked through, he goes last
     Hold,      // inside at the entrance, the brain off: gather, rez, rest, mark the tank (#640)
     Clear,     // the dungeon brain is armed on the head and the raid clears (#640)
@@ -21305,6 +21899,18 @@ enum class RaidRunPhase : std::uint8_t
 };
 
 char const* RaidRunPhaseName(RaidRunPhase phase);
+
+// DOES THE RAID RUN OWN ITS PARTY? (#1789) From ASSEMBLE on, the run walks the
+// head to the door and then plays the instance; a town trip for bag room must
+// neither open nor go on then, as a dungeon run already ends one. In FORM the
+// run's own pre-form bag gate deals with bag room, and IDLE is no run.
+bool RaidRunOwnsTheParty(RaidRunPhase phase);
+
+// MAY A MEMBER LEAVE ITS FAMILY'S RAID FOR A GUILD FINDER RUN? A raid run does
+// not own its party in IDLE, FORM and RESTAGE (#1789), so a member whose group
+// is a raid group whose leader has a raid run may leave it for the run then;
+// from ASSEMBLE on the run owns the party and the member may not.
+bool GuildFinderMayLeaveRaid(bool inItsFamilyRaid, RaidRunPhase phase);
 
 // What one poll saw. Counts are of characters, never of seats: a seat whose
 // character is offline is not a member anybody can walk.
@@ -21348,7 +21954,14 @@ struct RaidRunFacts
     bool stoneSummonPending{false};
     // Raid members on the inside map.
     unsigned inside{0};
+    // Living raid members in the world off the inside map, the head and a seat
+    // saved to another copy left out: a member the spirit healer raised at the
+    // graveyard after a wipe, a ghost past its run-back window raised there by
+    // the ordinary revival, or a seat ENTER went in without. Inside the door
+    // nothing else walks them back (#1753).
+    unsigned livingOutside{0};
     bool headAssembled{false};
+    unsigned headApproachFailures{0}; // missed staging deadlines this run
     bool headInside{false};
     // How long the current phase has held, in seconds.
     long heldSeconds{0};
@@ -21399,6 +22012,7 @@ struct RaidRunStep
     RaidRunPhase phase{RaidRunPhase::Idle};
     bool form{false};         // convert, invite and seat this poll
     bool aimStaging{false};   // the head walks to the staging point
+    bool releaseHeadAim{false}; // RESTAGE: let go of only the timed-out run aim
     bool headHolds{false};    // the head stands at the staging point, waiting for seats (#1703)
     bool aimSeats{false};     // every other raider in the world walks there too (#765)
     bool aimDoor{false};      // the head walks onto the door
@@ -21411,6 +22025,11 @@ struct RaidRunStep
     bool standDown{false};    // leaving CLEAR: tell the brain to let go, once
     bool releaseDead{false};  // RECOVER: release every raid member lying dead inside
     bool runBack{false};      // RECOVER: walk every ghost of the raid to the door
+    // HOLD, CLEAR and RECOVER: every living raider outside walks to the door and
+    // onto its trigger, where the knock takes it in (#1753). ASSEMBLE's seat walk
+    // ends at ENTER and a raider raised outside after a wipe is no ghost, so
+    // without this nothing brings it back and every wipe shrinks the raid.
+    bool seatsToDoor{false};
     // ASSEMBLE, after the walk: summon one straggler at a meeting stone (#922)
     bool summonStragglers{false};
     // ASSEMBLE held short of the quorum: the shortfall by duty, for the log.
@@ -21501,6 +22120,24 @@ bool DungeonWipeHoldsAdoption(DungeonWipeBook const& book, std::uint32_t mapId,
 // measurement; callers pass the already-computed lowest percentage.
 bool RaidSeatNeedsRepair(unsigned lowestDurabilityPct, unsigned floorPct);
 
+// THE PRE-FORM REPAIR GATE IS BOUNDED (#1757). Before FORM a seat under the
+// repair floor is walked to a repairer, and the order stays in IDLE while any
+// seat is still walking. A seat this module does not steer never walks (the
+// aim it is given is carried out by nothing, as #1547 found for the bag-room
+// gate), and a walk can fail on the way, so the gate is bounded like its
+// neighbours: RAID_HOLD_WAIT_SECONDS from the first poll it held.
+//
+// Ready: at or over the floor. Repair: under it with a repairer in reach, at
+// any time, because the repair verb takes no time (a seat the module cannot
+// steer is repaired too if it already stands at one). Unmovable: under it, out
+// of reach, and not steered by this module, so the gate does not wait for it.
+// TimedOut: under it, out of reach, and the gate has held its whole wait.
+// Walk: otherwise. Only Walk holds the order.
+enum class RaidFormRepairStep { Ready, Repair, Unmovable, TimedOut, Walk };
+RaidFormRepairStep RaidPreFormRepairStep(unsigned lowestDurabilityPct, unsigned floorPct,
+                                         long heldSeconds, bool repairerInReach,
+                                         bool seatMovable);
+
 // BAG ROOM FOR A RAID SEAT (#1461). A Molten Core kill drops three to five
 // pieces per boss; a seat with no free slots passes on every roll. Before FORM
 // and after each boss a seat under the floor is walked to a vendor and stood
@@ -21512,15 +22149,24 @@ constexpr unsigned RAID_FREE_SLOT_FLOOR_DEFAULT = 6;
 // Under the floor needs room. A floor of 0 disables the gate.
 bool RaidSeatNeedsRoom(unsigned freeSlots, unsigned floorSlots);
 
-enum class RaidBagStep { Ready, TimedOut, Walk, Stand, Unmovable };
+enum class RaidBagStep { Ready, TimedOut, Walk, Stand, Unmovable, Settled };
 
 // Ready: at or above the floor. TimedOut: still under it when the hold wait
 // ended (the seat could not free room). Stand: under it with a vendor in
 // reach. Walk: under it with none. Unmovable: under it, and this module does
 // not steer the seat (`seatMovable` false), so no errand it claims is carried
 // out; the gate neither walks nor waits for it (#1547).
+//
+// THE TIMEOUT IS ANSWERED ONCE PER SEAT (mod-overseer#1767). A run that waits
+// in IDLE re-enters the gate on every poll and the gate's clock does not
+// restart, so a seat still short would answer TimedOut for ever and the release
+// it asks for would end whatever errand the town trip had since opened.
+// `timedOutAlready` says this seat was already answered TimedOut at this free
+// slot count; the answer is then Settled, which releases and logs nothing. A
+// change in the seat's free slots is the caller's cue to pass false again.
 RaidBagStep RaidSeatBagStep(unsigned freeSlots, unsigned floorSlots, long heldSeconds,
-                            bool vendorInReach, bool seatMovable = true);
+                            bool vendorInReach, bool seatMovable = true,
+                            bool timedOutAlready = false);
 
 // Whether the pull is held: some readable seat is under the floor and the hold
 // wait has not run out.
@@ -21627,13 +22273,19 @@ char const* RaidPullBossName(unsigned bossesDone);
 //   - RECOVER lasts while any ghost is still being walked back, even with the
 //     head inside; in HOLD and CLEAR a ghost is walked back without a phase
 //     change.
+//   - A LIVING RAIDER OUTSIDE is walked back to the door in HOLD, CLEAR and
+//     RECOVER alike (seatsToDoor, #1753), whenever a ghost would be: the head
+//     streaming, no Resurrection Sickness hold, and not once every encounter is
+//     done. It changes no phase.
 //   - THE HEAD DEAD INSIDE with the raid still standing is left to the raid's
 //     healers: the phase holds and the brain elects the next tank meanwhile.
 //   - CLEAR stays CLEAR until its stall ladder asks for a regroup, which is
 //     HOLD with the brain told to let go.
 //   - Anything else with the head inside is HOLD, and HOLD becomes CLEAR when
 //     the raid is in, alive, rested and out of combat, or when the wait for
-//     that is over, and never before RAID_HOLD_SETTLE_SECONDS.
+//     that is over, and never before RAID_HOLD_SETTLE_SECONDS. A fight inside
+//     holds HOLD past that wait, but only until
+//     RAID_HOLD_COMBAT_CEILING_SECONDS from the start of HOLD (#1759).
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts);
 
 // Who is knocked, in order: every member standing in the door first, the head
@@ -23038,11 +23690,6 @@ constexpr uint32_t MAIL_WALK_COMBAT_PAUSE_SECONDS = 180;
 // sooner; the module's expiry sweep lifts it otherwise.
 constexpr uint32_t MAIL_WALK_LINGER_SECONDS = 120;
 
-// Is this `kind='mail'` row the walk rather than one of DoMail's five verbs?
-// Decided on the first word only, so a malformed walk still reaches the walk's
-// own parser and is refused with the walk's own sentence.
-bool IsMailWalkRow(std::string const& command);
-
 struct MailWalkRequest
 {
     float maxYards{MAIL_WALK_MAX_YARDS};
@@ -23331,9 +23978,6 @@ enum class WalkGoal
 // noun in the log.
 char const* WalkGoalWord(WalkGoal goal);
 
-bool IsTrainerWalkRow(std::string const& command);
-bool IsVendorWalkRow(std::string const& command);
-
 struct TrainerWalkRequest
 {
     uint32_t skill{0};
@@ -23579,8 +24223,6 @@ constexpr float SPAWN_WALK_ARRIVE_YARDS = 20.0f;
 // the place radius, and never so tight that a creature's own body keeps the
 // walker out.
 constexpr float SPAWN_WALK_NEAR_MIN_YARDS = 1.0f;
-
-bool IsSpawnWalkRow(std::string const& command);
 
 struct SpawnWalkRequest
 {
@@ -25393,6 +26035,106 @@ bool ExitFailureHearthInPlay(std::vector<ExitHearthStep> const& steps);
 bool ExitHearthHoldsAdoption(std::vector<ExitHearthStep> const& steps,
                              uint32_t episodeSeconds,
                              uint32_t ceilingSeconds = EXIT_HEARTH_EPISODE_SECONDS);
+
+// -- the Exiting phase's exit hearth pass as a module (#1313) -----------------
+//
+// The adapter measures one poll as plain data and applies what comes back. The
+// module owns which step each member takes, including the two-pass landing
+// preflight against the leader, and whether the episode holds adoption.
+
+// One member as read this poll. `facts` carries what is the member's own; the
+// module fills in the door map, the family's hearth state and the landing check.
+struct ExitMemberReading
+{
+    std::string name;
+    ExitHearthFacts facts;
+    // The step word last said for this member, empty when none has been.
+    std::string lastStep;
+    // Where this member's stone lands.
+    ExitHearthLanding bind;
+};
+
+struct ExitReading
+{
+    std::vector<ExitMemberReading> members;
+    std::string leaderName;
+    // Where the leader's stone lands and where the leader stands. Both are
+    // unknown for a leader who is not in the world.
+    ExitHearthLanding leaderBind;
+    ExitHearthLanding leaderStanding;
+    bool doorMapKnown{false};
+    uint32_t doorMapId{0};
+    bool familyHearthedOut{false};
+    float maxWalkYards{0.f};
+    uint32_t episodeSeconds{0};
+};
+
+struct ExitMemberEffect
+{
+    ExitHearthStep step{ExitHearthStep::NotInside};
+    // The facts the step was judged on.
+    ExitHearthFacts facts;
+    // True when the step differs from the one last said.
+    bool changed{false};
+    // Why no hearth is possible, set for an Impossible step.
+    std::string impossibleReason;
+};
+
+struct ExitEffects
+{
+    // One per member, in the order read.
+    std::vector<ExitMemberEffect> members;
+    bool holdsAdoption{false};
+};
+
+ExitEffects ExitStep(ExitReading const& reading);
+
+// -- the Exiting phase's successful exit and finalization (2026-12) ---------
+//
+// The episode is over when every member is observed outside the instance map.
+// The module decides that, and the outcome and reason the adapter records on
+// the run row. The adapter builds the reading (it must touch Player to see who
+// is where) and applies the effect: it ends the run and erases the episode.
+
+// What the adapter observes about one member this poll: its name, and whether
+// it is in the world and on a map other than the episode's.
+struct ExitFinalizedMember
+{
+    std::string name;
+    // True when the member is in the world and not on the instance map: it has
+    // left, and the episode no longer needs to hold for it.
+    bool outside{false};
+};
+
+// The per-poll reading for the successful-exit decision.
+struct ExitFinalizationReading
+{
+    std::vector<ExitFinalizedMember> members;
+    // The run the episode preserves, for the outcome the adapter records.
+    bool provedComplete{false};  // the run proved itself complete (CLEARING)
+    bool stalled{false};         // the run stalled (the clearing watchdog gave up)
+    bool evacuated{false};       // the family's bags ended the run
+    bool leaderClientLost{false}; // the leader client was lost
+    // The run's stalled reason, meaningful only when stalled is true.
+    std::string stalledReason;
+};
+
+// The effect the adapter applies when the episode is over.
+struct ExitFinalizationEffect
+{
+    // Whether the episode is over: every member is outside and the run may be
+    // finalized. False when any member is still inside, or the roster is empty.
+    bool complete{false};
+    // The word to write on the run row, meaningful when complete is true.
+    std::string outcome;
+    // Why the run is ending, meaningful when complete is true.
+    std::string reason;
+};
+
+// The Exiting phase's successful exit and finalization, pure: it reads nothing
+// from the world and writes nothing to it. Given who is outside, it says
+// whether the episode is over, and the outcome and reason the adapter records.
+ExitFinalizationEffect ExitFinalized(ExitFinalizationReading const& reading);
 
 // -- an evacuation the ground cannot finish hearths out (2026-10-08) ---------
 //
@@ -27849,10 +28591,6 @@ struct GuildFinderKin
 
 GuildFinderKinship GuildFinderKinOf(GuildFinderKin const& kin);
 
-// Is this `guild` row the finder run rather than a DoGuild verb? On the first
-// word, the way a walk rides `mail` and `cast`, so no ENUM migration is needed.
-bool IsGuildFinderRow(std::string const& command);
-
 // The row, checked: a portal keyword (lower-case letters and hyphens), then
 // four character names (letters only), none of them the tank's and none twice.
 GuildFinderRequest ParseGuildFinderRequest(std::string const& command,
@@ -27901,10 +28639,28 @@ struct GuildFinderFamilyFacts
     bool onRoster{false};
     bool head{false};
     bool familyCampaign{false};
+    bool familyCarry{false};
     GuildSeat seat{GuildSeat::Damage};
 };
 
 GuildFinderFamilySeat GuildFinderFamilySeatOf(GuildFinderFamilyFacts const& facts);
+
+struct GuildFinderFamilyCarryMember
+{
+    std::string name;
+    std::string family; // empty for the guildmate outside the roster
+    std::string job;
+    std::uint32_t guildId{0};
+    std::uint8_t level{0};
+    bool head{false};
+    GuildSeat seat{GuildSeat::Damage};
+};
+
+// The command source is a bridge-owned family carry, four capped members
+// including their head and one guildmate below 50. Ordinary finder rows never
+// gain this exception.
+bool GuildFinderFamilyCarryReady(bool source, std::vector<GuildFinderFamilyCarryMember> const& members,
+                                 std::string const& passiveCarrier);
 
 // Why the run is refused over this member, or "" for NotFamily and Lent.
 char const* GuildFinderFamilySeatWord(GuildFinderFamilySeat seat);
@@ -29651,6 +30407,10 @@ struct LeaderIntentState
 
 // The requests asked within `staleSeconds` of `now`, highest rank first (ties
 // by kind, then owner). The current intent is among them while it is live.
+// Whether a leader's live requests (LeaderIntentsOnTheTable) hold a dungeon
+// run (#1805): the campaign's run asked for, not yet granted as a job.
+bool DungeonRunRequested(std::vector<LeaderIntentRequest> const& onTheTable);
+
 std::vector<LeaderIntentRequest> LeaderIntentsOnTheTable(LeaderIntentState const& state,
                                                          std::time_t now,
                                                          LeaderIntentLimits const& limits,
@@ -30181,7 +30941,6 @@ std::string AuctionHistoryInsertSql(AuctionHistoryRow const& row);
 // its group queues the group; the core then checks every member. Once queued,
 // the invitation is answered by the playerbots `bg status` trigger every bot
 // carries, and inside, the battleground strategies play it.
-bool IsBattlegroundQueueRow(std::string const& command);
 
 struct BattlegroundQueueRequest
 {
@@ -30234,7 +30993,6 @@ TownRetry BattlegroundQueueRetry(std::string const& detail);
 // sends CMSG_BATTLEFIELD_PORT with action 0 to the core's own handler, then
 // reads the queue back. A character inside a battleground is refused, never
 // pulled out.
-bool IsBattlegroundLeaveRow(std::string const& command);
 
 struct BattlegroundLeaveRequest
 {
@@ -30572,10 +31330,6 @@ constexpr float PARTY_RANGE_YARDS = 100.0f;
 // How long a party stands before the module ends it, from the moment it formed.
 constexpr unsigned PARTY_CEILING_SECONDS = 30 * 60;
 
-bool IsPartyUpRow(std::string const& command);
-bool IsPartyWalkRow(std::string const& command);
-bool IsPartyDisbandRow(std::string const& command);
-
 enum class PartyRowError : std::uint8_t
 {
     None,
@@ -30638,9 +31392,6 @@ constexpr char const* MalformedWalk      = "a party-walk row is: party-walk crea
 // It never removes anybody else and never disbands.
 constexpr char LEAVE_GROUP_VERB[] = "leave-group";
 
-// `leave-group` on kind='guild', alone on the row.
-bool IsLeaveGroupRow(std::string const& command);
-
 // THE OBSERVER'S OWN LINES (kind='gm', and only for the camera).
 //
 // kind='gm' ran a dot-command through a character's session and was retired
@@ -30658,12 +31409,19 @@ enum class ObserveVerb : std::uint8_t
     Hop,        // `.tele stormwind`: out of any instance, to a fixed city
     GmOn,       // `.gm on`: the observer state the entry checks key on
     GmHidden,   // `.gm visible off`: unseen by players
+    Watch,      // `watch <name>`: point the camera's view at a character
+    Unwatch,    // `unwatch`: give the camera its own view back
 };
+
+// The words the bridge writes for the two viewpoint lines. Its allow-list
+// (director.observer_allows) holds the same two words, pinned by its tests.
+constexpr char WATCH_VERB[] = "watch";
+constexpr char UNWATCH_VERB[] = "unwatch";
 
 struct ObserveRow
 {
     ObserveVerb verb = ObserveVerb::None;
-    std::string name;  // only for Appear
+    std::string name;  // only for Appear and Watch
 };
 
 // True when the line is one of the observer's. Leading dot, case and runs of
@@ -30690,6 +31448,71 @@ char const* ObserveGate(ObserveFacts const& facts);
 // socket. Only a session with no socket behind it is a bot, so the AI does not
 // decide this, the socket does.
 bool ObserveIsBot(bool headlessSession, bool hasPlayerbotAI);
+
+// THE CAMERA ATTACHED BY VIEWPOINT (wow-overseer#3807, a spike).
+//
+// `watch <name>` points the camera's view at a character with the mechanism
+// Mind Vision and Far Sight use (Player::SetViewpoint): the client draws the
+// world from the target's position and follows it as it moves, and the
+// camera's own body does not move. The core sets that view only on an object
+// it can find on the camera's own map (Player::GetViewpoint looks the guid up
+// in the camera's map), and holds a raw pointer to it, so the target must stand
+// on the camera's map AND instance, and the view must be released before
+// either of them leaves it. Placing the camera on another map is not this
+// line's job; it refuses, naming why.
+struct WatchFacts
+{
+    ObserveFacts watcher;
+    bool targetInWorld = false;
+    bool targetIsWatcher = false;
+    bool targetInArena = false;
+    bool watcherOnVehicle = false;  // the core does not share a target's vision with a passenger
+    std::uint32_t watcherMap = 0;
+    std::uint32_t watcherInstance = 0;
+    std::uint32_t targetMap = 0;
+    std::uint32_t targetInstance = 0;
+};
+
+enum class WatchAction : std::uint8_t
+{
+    Attach,
+    Refuse,
+};
+
+struct WatchVerdict
+{
+    WatchAction action = WatchAction::Refuse;
+    char const* reason = "";  // "" for Attach
+};
+
+namespace WatchRefusal
+{
+constexpr char TargetOffline[] = "the target is not in the world";
+constexpr char TargetIsWatcher[] = "the target is the camera itself";
+constexpr char Arena[] = "the target is in an arena; the camera does not watch a match";
+constexpr char OtherMap[] =
+    "the target is on another map or instance; the camera must be placed there first";
+constexpr char OnVehicle[] = "the camera is on a vehicle, which takes no shared vision";
+}  // namespace WatchRefusal
+
+// Attach, or refuse naming the reason. The observer gate speaks first.
+WatchVerdict DecideWatch(WatchFacts const& facts);
+
+// Who watches whom, by raw character guid, so a watch can be released when
+// either side of it leaves the map. The adapter holds one under a lock.
+class WatchBook
+{
+public:
+    // Records the camera's target; returns the target it replaced, or 0.
+    std::uint64_t Attach(std::uint64_t watcher, std::uint64_t target);
+    // Forgets the camera's watch; returns the target it had, or 0.
+    std::uint64_t Release(std::uint64_t watcher);
+    // Every (camera, target) watch the leaver is either side of, forgotten.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> Leave(std::uint64_t leaver);
+
+private:
+    std::map<std::uint64_t, std::uint64_t> _watches;
+};
 
 struct LeaveGroupFacts
 {
@@ -30868,8 +31691,6 @@ constexpr unsigned CROSS_BERTH_WALK_TRIES = 3;
 // Polls of the last few yards to the berth a crossing may spend.
 constexpr unsigned CROSS_FINE_STEP_TRIES = 60;
 
-bool IsCrossRow(std::string const& command);
-
 struct CrossRequest
 {
     char const* error{""};
@@ -30932,6 +31753,7 @@ struct CrossFacts
     bool busy{false};
     // PriceCrossings found a transport for this walker from its map to the target.
     bool routeKnown{true};
+    std::uint32_t originMap{0};
     // A roster member whose family has a campaign armed or running, or a
     // stand-in guest working for one.
     bool campaignArmed{false};
@@ -31013,6 +31835,10 @@ IslandFirstLeg CrossIslandFirst(std::uint32_t mapId, std::uint32_t zoneId,
 // "" when the crossing may start; otherwise a CrossRefusal literal, the first
 // wall in the order the fields above are declared, the realm's cap last.
 char const* CrossGate(CrossFacts const& facts);
+
+// Add Outland guidance to a failed boat search. Map 530 also has valid boat destinations.
+std::string CrossNoRouteReason(std::string const& detail, std::uint32_t destinationMap,
+                               unsigned level);
 
 // Whether asking again later can succeed: a fight, a flight, a death, a campaign
 // that ends, a full realm and a walk that gave up on the ground can all pass.
@@ -31105,8 +31931,6 @@ bool CreatureDeathNote(CreatureDeathBook& book, uint32_t entry, int64_t now);
 
 // True when `entry` is listed: the module does not start a fight with it.
 bool CreaturePullIsSuppressed(CreatureDeathBook const& book, uint32_t entry);
-
-bool IsHuntRow(std::string const& command);
 
 struct HuntRequest
 {
@@ -31221,6 +32045,22 @@ HuntStep HuntNext(HuntPollFacts const& facts);
 // "done", "timeout", "refused", "fighting", "resting", "waiting", "pulling",
 // "looting", "nodrop".
 char const* HuntStepWord(HuntStep step);
+
+// WHY A CORPSE KEPT A QUEST ITEM (#1809). On wow-dev on 2026-12-04 five corpses
+// offering a quest item gave a hunter nothing, and the loot line said only
+// "0 entry(ies) taken". These are the walls between a corpse's quest slot and
+// the looter's bags, each read from the core after the takes were sent.
+struct HuntQuestSlotFacts
+{
+    bool questNeedsIt{false};  // Player::HasQuestForItem
+    bool allowed{false};       // LootItem::AllowedForPlayer
+    bool listed{false};        // on the corpse's quest loot list for this looter
+    bool slotLooted{false};    // that list entry or the item is marked looted
+    bool bagHasRoom{false};    // Player::CanStoreNewItem
+};
+
+// The first wall that holds, in the order above, as words for the log line.
+char const* HuntQuestSlotWhy(HuntQuestSlotFacts const& facts);
 
 // ------------------------------- two levels joined by a teleport pad (2026-10-09) --
 //
@@ -31904,9 +32744,15 @@ DungeonRunReport BuildDungeonRunReport(DungeonRunFacts const& run,
 std::size_t RecoveriesPerHour(std::vector<time_t> const& remedyTimes,
                               time_t now, time_t windowSeconds = 3600);
 
-// Whether `entry` is one of the live lockbox entries DriveLockpick trains on
-// (the 1-100 open-world bracket, entries from the pinned world database).
+// Whether `entry` is one of the open-world practice chests verified in the
+// world database. The adapter also checks its Lock.dbc skill requirement.
 bool IsLockpickTargetEntry(std::uint32_t entry);
+
+// A candidate whose Lock.dbc requirement the rogue meets can train until it
+// goes grey. The first practice boxes stop at 100; later outdoor footlockers
+// use their DBC requirement and stop 100 points above it, or at 250.
+bool LockpickPracticeTarget(std::uint32_t entry, std::uint32_t skill,
+                            std::uint32_t requiredSkill);
 
 // Whether a lockbox makes a lockpick target: a matching entry that is spawned,
 // in the bot's zone and within reach. The adapter feeds this three of its four
@@ -31945,10 +32791,8 @@ LockpickErrandStep DecideLockpickErrand(bool hasTarget, bool inReach,
 bool LockpickErrandApplies(bool rosterErrand, bool naturalGuildMember, bool rogue,
                            bool knowsPickLock, std::uint32_t skill, std::uint32_t level);
 
-// A lock-5 box teaches Lockpicking from its own requirement up to about 100
-// (the 1-100 open-world bracket of #445), so below this the boxes still teach
-// and from it up they do not, and a natural rogue stops walking to them.
-constexpr std::uint32_t LOCKPICK_OPEN_WORLD_SKILL_CEILING = 100u;
+// Outdoor practice stops at 250. The 250-300 bracket belongs to a dungeon run.
+constexpr std::uint32_t LOCKPICK_OPEN_WORLD_SKILL_CEILING = 250u;
 bool LockpickBracketOpen(std::uint32_t skill);
 
 // The decision for one natural guild rogue on one poll. Idle: nothing to do now
@@ -32326,12 +33170,29 @@ constexpr float AIM_HEIGHT_YARDS = 8.f;
 // straight finish is lethal, so nothing is drawn at the aim from there.
 constexpr float NEAR_YARDS = 100.f;
 constexpr float NEAR_HEIGHT_YARDS = 25.f;
-// How far along the route one step reaches. Short on purpose: a step that
-// crosses a sliver is drawn straight by the mover, and eight yards of walkway
-// is as far as a straight line can be trusted to stay on it.
+// How far along the route one step reaches near a sliver. Short on purpose: a
+// step that crosses a sliver is drawn straight by the mover, and eight yards of
+// walkway is as far as a straight line can be trusted to stay on it. Away from
+// the slivers the step is LONG_STEP_YARDS (below).
 constexpr float STEP_YARDS = 8.f;
 // The route has to end this near him to be a route to him.
 constexpr float ARRIVE_YARDS = 5.f;
+
+// THE WALKWAY SEARCH HAS ITS OWN NODE POOL (#1557). The map's shared query is
+// built with 1024 search nodes (MMapMgr::CreateNavMeshQuery). From inside the
+// mountain that is not enough: replayed over the shipped v20 tiles, of the
+// 1296 connected start polygons 150 to 320 yards from Lothos at z 200 to 300
+// (the ring and ramps a walker reaches once the survey hands over, 189 yards
+// out), 1256 ran out of nodes, so the corridor stopped short of his polygon
+// and the leg was refused. That is the stall seen live: walkers came down to
+// about z 233, 190 to 200 yards across, and were then refused every bearing.
+// 4096 nodes route every one of those starts; 8192 route every connected start
+// out to 450 yards. MAX_CORRIDOR_POLYS holds the corridor from that far: 348
+// starts there need more than 256 polygons.
+constexpr int QUERY_NODES = 8192;
+constexpr int MAX_CORRIDOR_POLYS = 512;
+// The map's own pool, named so a test can say the walkway search is wider.
+constexpr int SHARED_QUERY_NODES = 1024;
 
 // The navmesh's own area flags (MoveMapSharedDefines.h NavTerrain).
 constexpr std::uint16_t NAV_GROUND = 0x01;
@@ -32352,6 +33213,56 @@ constexpr unsigned SEAM_COUNT = 2;
 constexpr float SEAM_X[SEAM_COUNT] = {-7533.7f, -7523.5f};
 constexpr float SEAM_Y[SEAM_COUNT] = {-1071.4f, -1052.4f};
 constexpr float SEAM_Z[SEAM_COUNT] = {181.3f, 181.1f};
+
+// THE STEP IS LONG WHERE NO SLIVER IS NEAR (#1557, round 2). Live after the
+// node pool fix (2026-11-30), walkers given eight-yard walkway steps wandered
+// off the route: one walked 500 yards west into Burning Steppes while every
+// step it was handed pointed east, and seats climbed onto ledges the navmesh
+// does not join to Lothos at all. Replayed over the shipped v20 tiles, each
+// logged step and corridor from those walks pointed the right way, and stepping
+// the leg's own answers poll after poll arrived from every one of them.
+//
+// The cause is the length. A walker is re-aimed once a run poll (five
+// seconds); eight yards is about one second at run speed, and an aim at a
+// place ends in an idle on arrival, which the bot's own wander turns into a
+// random errand on its next tick. So most of every poll went to some other
+// walk. LONG_STEP_YARDS is past one poll at run speed (35 yards). The step
+// stays STEP_YARDS where the route comes within SEAM_GUARD_YARDS of a sliver,
+// where the mover's own path cannot follow and draws a straight line.
+//
+// AND IT DOES NOT CUT A BEND. The mover's footing check (GroundHolds) and its
+// wall check (NothingInTheWay) both walk the straight line from the feet to
+// the step, and a long step past a bend on a spiral ramp would cut across the
+// open middle. So the step ends where that straight line would pass a corner
+// of the route by more than STRAIGHT_CUT_YARDS, never below STEP_YARDS. A step
+// whose ground or line still does not hold is replaced by the short one. In
+// the replay the mean step down the ramps from the Spire ledge is 23 yards
+// with this bound (18 at a yard and a half, 29 at five).
+constexpr float LONG_STEP_YARDS = 40.f;
+constexpr float SEAM_GUARD_YARDS = 12.f;
+constexpr float SEAM_GUARD_HEIGHT_YARDS = 10.f;
+constexpr float STRAIGHT_CUT_YARDS = 3.f;
+
+// THE SEARCH AIMS AT A GATE FROM FAR AWAY (#1557, round 2). From more than
+// SEARCH_REACH_YARDS (in the plane) from Lothos the search to him runs out of
+// nodes even with QUERY_NODES: replayed over the 63 shipped tiles around the
+// mountain (not only the nine of round 1, which hid the open ground the search
+// spends its nodes on), no start within 300 yards ran out, and 3812 starts
+// between 300 and 700 yards did, among them every far start logged live that
+// those tiles hold. From there the search
+// aims at the nearer of the mountain's two gates instead, the ground inside
+// each entrance where a walker stood on the live walkway: from Burning Steppes
+// and from Searing Gorge. Each gate routes to Lothos, and none of the starts
+// between 300 and 500 yards that reach ground at all runs out of nodes on the
+// way to its gate. Both gates lie inside SEARCH_REACH_YARDS, so a walker at a
+// gate searches for Lothos.
+constexpr float SEARCH_REACH_YARDS = 300.f;
+constexpr unsigned GATE_COUNT = 2;
+constexpr float GATE_X[GATE_COUNT] = {-7703.4f, -7341.8f};
+constexpr float GATE_Y[GATE_COUNT] = {-1089.7f, -1098.2f};
+constexpr float GATE_Z[GATE_COUNT] = {217.7f, 277.6f};
+constexpr char const* GATE_NAME[GATE_COUNT] = {"the Burning Steppes gate",
+                                               "the Searing Gorge gate"};
 
 // The survey links that are not a way to the door. Node ids, from -> to.
 constexpr unsigned BOGUS_LINK_COUNT = 2;
@@ -32375,9 +33286,51 @@ bool StraightFinishIsLethal(std::uint32_t mapId, float aimX, float aimY, float a
 // STEEP never; SLIME only when it is one of the two slivers on the walkway.
 bool PolyAdmitted(std::uint16_t flags, std::vector<RoutePoint> const& corners);
 
+// A navmesh waypoint is safe to issue only when the whole short leg has
+// measured ground, its body-height path is clear, and its height agrees with
+// the collision surface under the endpoint within the caller's snap bound.
+bool WalkwayStepHasPhysicalSupport(bool groundHolds, bool clearPath, float navmeshZ,
+                                  float measuredFootingZ,
+                                  float maxVerticalDifferenceYards);
+
 // Does a route that ends at (endX, endY, endZ) reach the aim within
 // ARRIVE_YARDS, in the plane and in height?
 bool WalkwayRouteArrives(float endX, float endY, float endZ, float aimX, float aimY, float aimZ);
+
+// How far along the route the next walkway step may reach (#1557). `points`
+// are the route's corners from the character's feet. LONG_STEP_YARDS, cut to
+// where the route first comes within SEAM_GUARD_YARDS in the plane (and
+// SEAM_GUARD_HEIGHT_YARDS in height) of a sliver, or to where the straight line
+// from the feet would pass a corner by more than STRAIGHT_CUT_YARDS, but never
+// below STEP_YARDS.
+float WalkwayStepYards(std::vector<MailWalkPoint> const& points);
+
+// May a long walkway step be handed (#1557)? True when the mover's stock path
+// to (askedX, askedY, askedZ) is a whole navmesh path (`wholePath`: the core's
+// path type is exactly PATHFIND_NORMAL) and ends within ARRIVE_YARDS of it in
+// the plane and in height.
+bool WalkwayStockPathWalks(bool wholePath, float endX, float endY, float endZ, float askedX,
+                           float askedY, float askedZ);
+
+// Where the walkway search aims from here (#1557): the aim itself from within
+// SEARCH_REACH_YARDS of Lothos in the plane, otherwise the nearer gate.
+struct WalkwaySearchTarget
+{
+    float x{0.f};
+    float y{0.f};
+    float z{0.f};
+    bool gate{false};
+    unsigned gateIndex{0};
+};
+WalkwaySearchTarget WalkwaySearchTargetFor(float fromX, float fromY, float aimX, float aimY,
+                                           float aimZ);
+
+// Why a walkway search found no route, for the log line that says so (#1557).
+// The arguments are findPath's failure and its DT_OUT_OF_NODES and
+// DT_BUFFER_TOO_SMALL bits, and whether the corridor ends on the aim's own
+// polygon. "" when the corridor is a route.
+char const* WalkwayCorridorRefusal(bool failed, bool outOfNodes, bool bufferTooSmall,
+                                   bool endsOnAim);
 
 // Drop from `links` the survey links that are not a way to the door, when the
 // aim is on the walkway. Returns how many were dropped. Nothing changes for any
@@ -32452,9 +33405,6 @@ struct EnchantForSpec
     uint32_t spell{0};
 };
 
-// True when the row's first word is `enchant-for` (routed before DoTrade's own
-// grammar, so a malformed row still reaches its own parser and is said so).
-bool IsEnchantForRow(std::string const& command);
 EnchantForSpec ParseEnchantForSpec(std::string const& command);
 
 // What the adapter read. Every field defaults to the refusing answer.
@@ -32573,7 +33523,6 @@ struct CreateCharacterRequest
 
 constexpr unsigned CREATE_CHARACTER_LEVEL_MAX = 60;
 
-bool IsCreateCharacterRow(std::string const& command);
 CreateCharacterRequest ParseCreateCharacterRequest(std::string const& command);
 
 // Whether the core's race id belongs to the Alliance.
@@ -32629,7 +33578,6 @@ unsigned PickCreationAccount(std::vector<CreationAccount> const& accounts, unsig
 // account, and its password is random, made in process and never stored,
 // logged or returned: nobody can log in to it, and a client login, if one is
 // ever wanted, starts from a reset by whoever holds that authority.
-bool IsCreateAccountRow(std::string const& command);
 // The core refuses an account password longer than 16 characters
 // (AccountMgr::CreateAccount answers AOR_PASS_TOO_LONG, MAX_PASS_STR), so the
 // random password this verb makes is exactly that long: the first version made
@@ -32760,6 +33708,7 @@ bool FlightLegStrayed(float yardsNow, float yardsAtIssue);
 // leave the zone alone for a while after the hold ends; the module asks only
 // that the row is unexpired and reads its bound off `since`.
 constexpr char const* DEATH_LOOP_FLAG_KIND = "death_loop_zone";
+constexpr char const* DEATH_AVOID_ZONES_KIND = "death_avoid_zones";
 constexpr int64_t DEATH_LOOP_HOLD_DEFAULT_SECONDS = 3 * 3600;
 constexpr int64_t DEATH_LOOP_HOLD_MAX_SECONDS = 12 * 3600;
 
@@ -32776,6 +33725,7 @@ struct DeathLoopFlag
     uint32_t zoneId{0};
 };
 DeathLoopFlag ParseDeathLoopFlag(std::string const& value);
+std::set<uint32_t> ParseDeathAvoidZones(std::string const& value);
 
 // Everything the hold turns on. The defaults are the safe reading of "nothing
 // is known": switched off, unflagged, with a job and a follower, which holds

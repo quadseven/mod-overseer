@@ -33,6 +33,7 @@ using OverseerDecisions::DungeonRunAdoptPhase;
 using OverseerDecisions::DungeonRunEntryBlockers;
 using OverseerDecisions::DungeonRunEntryState;
 using OverseerDecisions::ExitFailureHearthStep;
+using OverseerDecisions::FailedExitKeepsRunOver;
 using OverseerDecisions::ExitHearthFacts;
 using OverseerDecisions::ExitHearthStep;
 using OverseerDecisions::OffContinentHearthLetThrough;
@@ -200,6 +201,51 @@ void AShorterPatienceStartsFromNow()
           StagedInsideClockAfter(100, 5 * 60, 15 * 60, 460) == 100);
 }
 
+// THE RUN THAT STALLED AND WHOSE FIRST EXIT FAILED (#1778). Mask 491 of the 511 map
+// 229 expects: the dungeon clear module said "All bosses cleared!", the mask
+// said otherwise, and the run was booked as a stall that walks out. Its walk
+// out failed with nobody able to hearth, the coordinator reset, and the run was
+// adopted again at STAGED_INSIDE and ended 'left'.
+void AStallSurvivesAFailedExitAndReAdoption()
+{
+    DungeonCompletion const completion = OverseerDecisions::DungeonRunCompletion(511u, 491u);
+    Check("the mask is short of complete", completion == DungeonCompletion::NotYet);
+
+    bool const kept = FailedExitKeepsRunOver(false, "dungeon clear stopped: All bosses cleared!");
+    Check("a failed EXIT keeps the end of a run that stalled", kept);
+
+    // Without the mark the run is adopted at STAGED_INSIDE and ends 'left'.
+    Check("unmarked, the re-adopted run stages again",
+          DungeonRunAdoptAt(false, completion, false) == DungeonRunAdoptPhase::StagedInside);
+    Check("marked, it is adopted straight at EXIT",
+          DungeonRunAdoptAt(false, completion, kept) == DungeonRunAdoptPhase::Exiting);
+    bool const proves = AdoptedExitProvesComplete(completion, false);
+    Check("and the short mask proves nothing", !proves);
+    std::string const outcome = DungeonRunExitOutcome(proves, true, false);
+    Check("so it ends stalled, not left", outcome == "stalled");
+    Check("and does not spend a run of the campaign", !DungeonRunCountsAsDone(outcome));
+}
+
+void ACompleteRunKeepsItsProofAcrossAFailedExit()
+{
+    Check("a run that proved itself keeps its end", FailedExitKeepsRunOver(true, ""));
+    Check("and still ends complete",
+          std::string(DungeonRunExitOutcome(AdoptedExitProvesComplete(
+                                                DungeonCompletion::Complete, true),
+                                            false, false)) == "complete");
+}
+
+void APlainFailedExitIsNotMarkedOver()
+{
+    Check("a run that neither stalled nor proved itself is left as it was",
+          !FailedExitKeepsRunOver(false, ""));
+    Check("it is staged again as before",
+          DungeonRunAdoptAt(false, DungeonCompletion::NotYet, false) ==
+              DungeonRunAdoptPhase::StagedInside);
+    Check("and ends left",
+          std::string(DungeonRunExitOutcome(false, false, false)) == "left");
+}
+
 void ARunProvedBeforeItsExitStaysProved()
 {
     Check("a map that cannot answer does not undo the clearing check's proof",
@@ -217,8 +263,9 @@ void TheReasonNamesWhyTheMemberIsNotComing()
           far.find("9076y from the door") != std::string::npos);
 
     party[0].distanceFromDoor = 126.f;
-    Check("a near member keeps the old word",
-          DungeonRunEntryBlockers(party, 8.f) == "Member (outside the trigger)");
+    Check("a member outside the trigger is named with its distance (#1316)",
+          DungeonRunEntryBlockers(party, 8.f) ==
+              "Member (outside the trigger, 126y from the door)");
 }
 
 }  // namespace
@@ -231,6 +278,9 @@ int main()
     ALivingMemberOutsideEndsTheHoldInsideFiveMinutes();
     AShorterPatienceStartsFromNow();
     ARunProvedBeforeItsExitStaysProved();
+    AStallSurvivesAFailedExitAndReAdoption();
+    ACompleteRunKeepsItsProofAcrossAFailedExit();
+    APlainFailedExitIsNotMarkedOver();
     TheReasonNamesWhyTheMemberIsNotComing();
 
     if (failures)

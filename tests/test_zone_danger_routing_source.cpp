@@ -121,6 +121,22 @@ int main()
     if (refusal.find("OverseerDecisions::VoidStretchRefusal(") == std::string::npos)
         return Fail("the drive must ask the no-ground stretch rule");
 
+    // #1573: a raid's far seats do not set the level a walker's road is judged
+    // at. The party levels come from the pure rule, told whether the group is
+    // a raid and how far a member may be and still walk with the walker.
+    std::string const levels =
+        Between(text, "static std::vector<std::uint32_t> PartyLevelsFor(Player* bot)",
+                "WHICH OF THE ROUTE'S SAMPLED POINTS STAND ON GUARDED GROUND");
+    if (levels.empty())
+        return Fail("cannot find PartyLevelsFor");
+    if (levels.find("OverseerDecisions::PartyLevelsWalkingWith(") == std::string::npos ||
+        levels.find("group && group->isRaidGroup(), FOLLOW_CATCH_UP_YARDS)") ==
+            std::string::npos)
+        return Fail("the party levels must come from PartyLevelsWalkingWith, raid-aware");
+    if (levels.find("member->GetMap() == bot->GetMap()") == std::string::npos ||
+        levels.find("bot->GetExactDist(member)") == std::string::npos)
+        return Fail("a raid member's reach must be read on the walker's own map");
+
     std::cout << "zone danger routing source: all checks passed\n";
     return EXIT_SUCCESS;
 }

@@ -35,14 +35,20 @@ spacing, with each sample's ground height interpolated from the polygon's
 detail triangles (or its base polygon when no detail mesh is present).
 
 The parser accepts the pinned AzerothCore/MMAP format used by this module:
-MMap generator version 20 and Detour tile version 7. It validates both headers,
-tile coordinates, array bounds and file length. A bad, old or truncated tile is
+MMap generator version 20 and Detour tile version 7, built with 64-bit
+`dtPolyRef`, so each link record is 16 bytes. It validates both headers, array
+bounds and file length. A tile's file name is its grid cell; its Detour header
+carries tile coordinates relative to the map's navmesh origin, which differ
+on real maps (map 0's `0004332.mmtile` is mesh tile 12/18). Neighboring tiles
+are linked by the header coordinates, and two files with the same header
+coordinates are refused. Path corners follow Detour's string-pull, with the
+portal sides named as Detour names them. A bad, old or truncated tile is
 reported by filename. A disconnected start and door fail with the named reason
 `no polygon path links start and door`.
 
 ## Getting tiles
 
-Use the `maps/` directory under the `DataDir` of an existing worldserver, or
+Use the `mmaps/` directory under the `DataDir` of an existing worldserver, or
 extract the maps with the matching AzerothCore `mapextractor`. Copy only the
 needed `.mmtile` files to a local directory and pass that directory with
 `--maps`. The files contain extracted game data and must not be committed.

@@ -273,16 +273,42 @@ void OwnershipNeedsEvidence()
 void TheLeaderAimReadsTheLeaderNotTheMissingReading()
 {
     Check("Uzza at (1940.6, -3766.7, 55.0), not falling, no polygon: unmeasurable",
-          ClassifyUnmeasuredLeaderGround(false, false) ==
+          ClassifyUnmeasuredLeaderGround(false, false, false) ==
               UnmeasuredLeaderGround::Unmeasurable,
           true);
     Check("not falling with a polygon at its feet: aim at the leader",
-          ClassifyUnmeasuredLeaderGround(false, true) ==
+          ClassifyUnmeasuredLeaderGround(false, true, false) ==
               UnmeasuredLeaderGround::AimAtLeader,
           true);
     Check("falling: wait for it to land, polygon or not",
-          ClassifyUnmeasuredLeaderGround(true, true) ==
+          ClassifyUnmeasuredLeaderGround(true, true, false) ==
               UnmeasuredLeaderGround::WaitForLanding,
+          true);
+}
+
+// The catch-up aim's wider probe: no polygon at the leader's feet but one
+// within a few yards, so the follower is aimed at the nearest ground the
+// leader is actually standing on (#3581 - Undercity's WMO floor).
+void TheWiderExtentFindsTheLeaderGround()
+{
+    Check("not falling, no polygon at the feet, a polygon within the extent: "
+          "aim at the nearest ground",
+          ClassifyUnmeasuredLeaderGround(false, false, true) ==
+              UnmeasuredLeaderGround::AimAtNearestGround,
+          true);
+    Check("falling still wins over the wider extent: wait for it to land",
+          ClassifyUnmeasuredLeaderGround(true, false, true) ==
+              UnmeasuredLeaderGround::WaitForLanding,
+          true);
+    Check("not falling, no polygon at the feet, nothing within the extent: "
+          "the current unmeasurable outcome",
+          ClassifyUnmeasuredLeaderGround(false, false, false) ==
+              UnmeasuredLeaderGround::Unmeasurable,
+          true);
+    Check("a polygon at the feet still aims at the leader even with the "
+          "extent probed",
+          ClassifyUnmeasuredLeaderGround(false, true, true) ==
+              UnmeasuredLeaderGround::AimAtLeader,
           true);
 }
 
@@ -300,6 +326,7 @@ int main()
     AnUnmeasuredReadingKeepsTheOldLadder();
     OwnershipNeedsEvidence();
     TheLeaderAimReadsTheLeaderNotTheMissingReading();
+    TheWiderExtentFindsTheLeaderGround();
 
     if (failures)
     {

@@ -80,6 +80,28 @@ void ModuleAllClearedNeedsTheMaskToAgree()
                                               DungeonCompletion::Complete), false);
 }
 
+void AClearCountedOnAnotherMemberStillProvesIt()
+{
+    // #1483: the module logs its stop on its own elected leader, which need
+    // not be the run's leader. The watchdog reads the party's stop texts with
+    // the leader first, so the leader's empty text must not hide the clear.
+    using OverseerDecisions::DungeonModuleStopProvesComplete;
+    using OverseerDecisions::FirstDungeonStopReason;
+    std::string const cleared = "Dungeon clear stopped: All bosses cleared!";
+    CheckBool("a clear held by a member other than the leader proves it",
+              DungeonModuleStopProvesComplete(FirstDungeonStopReason({"", cleared, ""}),
+                                              DungeonCompletion::Unknowable),
+              true);
+    CheckBool("the leader's empty text alone proves nothing",
+              DungeonModuleStopProvesComplete(FirstDungeonStopReason({""}),
+                                              DungeonCompletion::Unknowable),
+              false);
+    CheckBool("a clear on another member still needs the mask to agree",
+              DungeonModuleStopProvesComplete(FirstDungeonStopReason({"", cleared}),
+                                              DungeonCompletion::NotYet),
+              false);
+}
+
 void AMapThatCreditsNothingIsNeverFinished()
 {
     // THE TRAP THIS ENUM EXISTS FOR. Zero bits are all set, so a bool-returning
@@ -201,8 +223,22 @@ void TheUpperSpireIsNotPartOfALowerSpireRun()
     constexpr uint32_t spire = (1u << 14) - 1;
     constexpr uint32_t lower = (1u << 9) - 1;
     constexpr uint32_t wyrmthalak = 1u << 8;
-    CheckBool("a Lower Spire run expects the Lower Spire's nine bosses",
-             DungeonRunExpectedMask(229, spire, 0) == lower, true);
+    constexpr uint32_t urok = 1u << 4;
+    constexpr uint32_t voone = 1u << 2;
+    CheckBool("a Lower Spire run expects the Lower Spire's bosses but Urok",
+             DungeonRunExpectedMask(229, spire, 0) == (lower & ~urok), true);
+    // #1792: two Lower Spire runs ended at mask 491, every bit
+    // but Voone (2) and Urok (4). Urok is summoned at his tribute pile and
+    // nothing drives that, so his bit is not required; Voone is a standing
+    // boss and still is.
+    Check("a Lower Spire run is complete without Urok",
+          DungeonRunCompletion(DungeonRunExpectedMask(229, spire, 0), lower & ~urok),
+          DungeonCompletion::Complete);
+    Check("but not without War Master Voone (mask 491)",
+          DungeonRunCompletion(DungeonRunExpectedMask(229, spire, 0), 491u),
+          DungeonCompletion::NotYet);
+    CheckBool("491 is every Lower Spire bit but Voone and Urok",
+             491u == (lower & ~urok & ~voone), true);
     Check("a Lower Spire run is complete at Overlord Wyrmthalak",
           DungeonRunCompletion(DungeonRunExpectedMask(229, spire, 0), lower),
           DungeonCompletion::Complete);
@@ -289,6 +325,7 @@ int main()
     CheckBool("Maraudon is not a split-wing map",
           DungeonMapHasIndependentWings(349), false);
     ModuleAllClearedNeedsTheMaskToAgree();
+    AClearCountedOnAnotherMemberStillProvesIt();
     AMapThatCreditsNothingIsNeverFinished();
     EveryCreditedEncounterMeansComplete();
     OneEncounterShortIsNotFinished();

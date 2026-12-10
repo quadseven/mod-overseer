@@ -9,6 +9,7 @@ import unittest
 from replay_run_family import function
 
 ROOT = Path(__file__).resolve().parents[1]
+decisions = Path(os.environ.get("OVERSEER_DECISIONS_OBJECT", ROOT / "src/overseer_decisions.cpp"))
 
 
 class DisenchantReplay(unittest.TestCase):
@@ -33,18 +34,21 @@ class DisenchantReplay(unittest.TestCase):
         self.assertEqual(fixture.count("// PRODUCTION_LOOT_HOOK"), 1)
         compiler = shutil.which(os.environ.get("CXX", "c++"))
         self.assertIsNotNone(compiler, "C++17 and SQLite development files required")
-        with tempfile.TemporaryDirectory() as temp:
-            cpp, binary = Path(temp) / "replay.cpp", Path(temp) / "replay"
-            replay = fixture.replace("// RUNTIME_METHODS", bodies)
-            cpp.write_text(replay.replace("// PRODUCTION_LOOT_HOOK", hook_class + ";"))
-            built = subprocess.run([
-                compiler, "-std=c++17", "-Wall", "-Wextra",
-                "-I" + str(ROOT / "tests/fixtures/disenchant"),
-                "-I" + str(ROOT / "src"), str(cpp), str(ROOT / "src/overseer_decisions.cpp"), "-lsqlite3", "-o", str(binary),
-            ], capture_output=True, text=True, timeout=300)
-            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=20)
-            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        # Both trees: the pinned core, and the core's head where the queued
+        # connection factory is CreateAsyncConnection (core #27773).
+        for variant in ([], ["-DOVERSEER_FIXTURE_CORE_HEAD"]):
+          with self.subTest(core_head=bool(variant)), tempfile.TemporaryDirectory() as temp:
+              cpp, binary = Path(temp) / "replay.cpp", Path(temp) / "replay"
+              replay = fixture.replace("// RUNTIME_METHODS", bodies)
+              cpp.write_text(replay.replace("// PRODUCTION_LOOT_HOOK", hook_class + ";"))
+              built = subprocess.run([
+                  compiler, "-std=c++17", "-Wall", "-Wextra", *variant,
+                  "-I" + str(ROOT / "tests/fixtures/disenchant"),
+                  "-I" + str(ROOT / "src"), str(cpp), str(decisions), "-lsqlite3", "-o", str(binary),
+              ], capture_output=True, text=True, timeout=300)
+              self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+              ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=20)
+              self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 
 
 if __name__ == "__main__":

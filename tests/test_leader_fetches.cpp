@@ -205,6 +205,26 @@ void TheFetchHasACeiling()
          FetchStep::Arrived);
 }
 
+void LostAimsDoNotRestartForever()
+{
+    auto facts = Under(2137.f, 60);
+    facts.endedAims = 2;
+    Step("still within restart budget", ReadFetch(facts, LIMITS), FetchStep::Continue);
+    facts.endedAims = 3;
+    Step("three ended aims exhaust the budget", ReadFetch(facts, LIMITS), FetchStep::GiveUp);
+    facts.targetYards = 1200.f;
+    Step("arrival wins over the retry limit", ReadFetch(facts, LIMITS), FetchStep::Arrived);
+}
+
+void ASeparatedMemberIsNotFollowing()
+{
+    using OverseerDecisions::PassiveFollowWord;
+    Check("near on the same map", std::string(PassiveFollowWord(true, true, 30.f, 500.f)) == "following", true);
+    Check("far on the same map", std::string(PassiveFollowWord(true, true, 2137.f, 500.f)) == "separated from the leader", true);
+    Check("on another map", std::string(PassiveFollowWord(true, false, -1.f, 500.f)) == "separated from the leader", true);
+    Check("leader position unavailable", std::string(PassiveFollowWord(false, false, -1.f, 500.f)) == "leader position unknown", true);
+}
+
 // Anything that makes the fetch meaningless ends it before anything else.
 void AFetchWithNothingToServeIsAbandoned()
 {
@@ -323,6 +343,8 @@ int main()
     AHeldMemberInsideTheLineIsNotFetched();
     TheFetchEndsWhereTheHoldLifts();
     TheFetchHasACeiling();
+    LostAimsDoNotRestartForever();
+    ASeparatedMemberIsNotFollowing();
     AFetchWithNothingToServeIsAbandoned();
     ATransientPollGapKeepsTheFetch();
     ARunLendsTheLeaderWhileItIsAssembling();

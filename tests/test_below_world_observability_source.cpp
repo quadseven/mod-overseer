@@ -60,6 +60,19 @@ int main()
         Has(report, " reading.footingHolds =") ||
         Has(report, "reading.floorBelowZ)"))
         return Fail("the mismatch log must not write to the reading the recovery decides on");
+    // THE REPORT IS ONLY SAID FOR A CHARACTER NO INSTRUMENT FOUND GROUND UNDER
+    // (#1604). The probes the gate skipped are taken into the copy first, and
+    // the pure rule reads the copy: a floor under a ridge is not below the
+    // world. The line carries the copy's readings, so it says what was asked.
+    std::size_t const probeAt = report.find("reported.floorBelowValid = SurfaceAt(");
+    std::size_t const warrantedAt = report.find(
+        "OverseerDecisions::TerrainMismatchReportIsWarranted(");
+    std::size_t const logAt = report.find("LOG_ERROR(\"module.overseer\"");
+    if (probeAt == std::string::npos || warrantedAt == std::string::npos ||
+        logAt == std::string::npos || !(probeAt < warrantedAt) ||
+        !(warrantedAt < logAt) ||
+        !Has(report, "TERRAIN_RECOVERY_LIMITS.footingReach", warrantedAt))
+        return Fail("the mismatch report must be dropped, after probing, when a floor or polygon is found");
     std::size_t const reasonSwitch = text.find("switch (verdict.remedy)", observation);
     std::size_t const reasonEnd = text.find("std::string const lastMovementStep", reasonSwitch);
     if (reasonSwitch == std::string::npos || reasonEnd == std::string::npos)
@@ -72,6 +85,17 @@ int main()
         !Has(reasons, "TerrainRemedy::ReturnToLastGround") ||
         !Has(reasons, "TerrainRemedy::SetDown"))
         return Fail("the sustained mismatch log must explain each recovery outcome");
+
+    std::size_t const liftStart = text.find(
+        "if (verdict.remedy == OverseerDecisions::TerrainRemedy::LiftToSurface)", observation);
+    std::size_t const liftEnd = text.find("// NOTHING BELOW THIS POINT", liftStart);
+    if (liftStart == std::string::npos || liftEnd == std::string::npos)
+        return Fail("cannot find the below-world catch branch");
+    std::string const lift = text.substr(liftStart, liftEnd - liftStart);
+    if (!Has(lift, "if (!travelTarget.empty())") ||
+        !Has(lift, "_travelAims.Refuse(name, travelTarget,"))
+        return Fail("a caught fall must refuse the failed travel aim so it is not retried");
+
     if (!Has(text, "std::string CurrentTerrainMovementStep(") ||
         !Has(text, "FoldMovementGenerator(motion->GetCurrentMovementGeneratorType())") ||
         !Has(text, "g_aimSnapshot.find(LowerName(name))") ||

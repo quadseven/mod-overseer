@@ -8,8 +8,10 @@ quest log, the object manager and the removal packet.
 
 Pinned, a bot whose 25-slot log is full removes Dark Iron Legacy (3802: a
 dungeon-type quest of the Blackrock Depths zone, 2026-11-08) along with the
-other quests it judges not capable. Patched, 3802 and 3801 keep their slots and
-every other quest is removed exactly as before.
+other quests it judges not capable. Patched, the two 0023 trim patches go on
+first, as they do in the image, then 0024: 3802 and 3801
+keep their slots, the not-capable quest is removed, and the trim frees the log
+to three free slots and no further.
 
 No realm, database or network is used.
 """
@@ -22,7 +24,14 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = HERE.parent / "patches/mod-playerbots/0024-the-legacy-quests-keep-their-log-slot.patch"
+PATCHES = HERE.parent / "patches/mod-playerbots"
+# Applied in this order, the order apply-patches.sh sorts them into. The trims
+# also touch NewRpgInfo.h and RandomPlayerbotMgr.cpp; only TARGET is replayed.
+PREREQS = (
+    PATCHES / "0023-a-full-quest-log-is-trimmed-not-wiped.patch",
+    PATCHES / "0023-an-off-zone-quest-is-trimmed-with-the-rest-of-the-log.patch",
+)
+PATCH = PATCHES / "0024-the-legacy-quests-keep-their-log-slot.patch"
 FIXTURE = HERE / "fixtures/legacy_quest_log/NewRpgBaseAction.cpp"
 TARGET = Path("src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp")
 
@@ -40,9 +49,12 @@ def function_text(source):
 
 
 HARNESS = r"""
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <map>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -58,18 +70,39 @@ enum { CMSG_QUESTLOG_REMOVE_QUEST = 1 };
 
 #define LOG_DEBUG(...) ((void)0)
 
+constexpr int QUEST_OBJECTIVES_COUNT = 4;
+constexpr int QUEST_ITEM_OBJECTIVES_COUNT = 6;
+
 struct Quest
 {
     int zoneOrSort;
     int type;
     bool worth;
+    uint32 id = 0;
+    uint32 RequiredNpcOrGo[QUEST_OBJECTIVES_COUNT] = {};
+    uint32 RequiredNpcOrGoCount[QUEST_OBJECTIVES_COUNT] = {};
+    uint32 RequiredItemId[QUEST_ITEM_OBJECTIVES_COUNT] = {};
+    uint32 RequiredItemCount[QUEST_ITEM_OBJECTIVES_COUNT] = {};
     int32 GetZoneOrSort() const { return zoneOrSort; }
+    uint32 GetQuestId() const { return id; }
 };
+
+// The trims' helpers read objective progress and quest POIs. No quest here has
+// progress or a POI, so the trim orders the candidates by log slot alone.
+struct QuestStatusData
+{
+    uint32 CreatureOrGOCount[QUEST_OBJECTIVES_COUNT] = {};
+    uint32 ItemCount[QUEST_ITEM_OBJECTIVES_COUNT] = {};
+};
+struct QuestPOIPoint { float x; float y; };
+struct QuestPOI { uint32 MapId; std::vector<QuestPOIPoint> points; };
+using QuestPOIVector = std::vector<QuestPOI>;
 
 struct Templates
 {
     std::map<uint32, Quest> quests;
     Quest const* GetQuestTemplate(uint32 id) const { return &quests.at(id); }
+    QuestPOIVector const* GetQuestPOIVector(uint32) const { return nullptr; }
 };
 Templates templates;
 Templates* sObjectMgr = &templates;
@@ -100,7 +133,12 @@ struct Bot
     int GetZoneId() const { return 25; }  // Blackrock Mountain, not zone 1584
     char const* GetName() const { return "Zug"; }
     Session* GetSession() const { return session; }
+    std::map<uint32, QuestStatusData> statuses;
+    std::map<uint32, QuestStatusData> const& getQuestStatusMap() const { return statuses; }
+    uint32 GetMapId() const { return 0; }
+    float GetExactDist2d(float, float) const { return 0.0f; }
 };
+using Player = Bot;
 struct Session
 {
     Bot* bot;
@@ -115,7 +153,13 @@ struct Session
 struct Master {};
 struct BotAi
 {
-    struct { int questDropped = 0; } rpgStatistic;
+    struct
+    {
+        int questDropped = 0;
+        uint32 dropUnworthy = 0;
+        uint32 dropOffZone = 0;
+        uint32 dropWipe = 0;
+    } rpgStatistic;
     Master* GetMaster() { return nullptr; }
     void TellMasterNoFacing(std::string const&) {}
 };
@@ -167,11 +211,16 @@ int main()
     Harness h{&bot, &ai};
     h.OrganizeQuestLog();
 
+    int freeAfter = 0;
+    for (uint16 s = 0; s < MAX_QUEST_LOG_SIZE; ++s)
+        freeAfter += bot.log[s] == 0;
+
     bool legacyKept = bot.log[0] == 3802 && bot.log[1] == 3801;
     bool ordinaryRemoved = bot.log[2] == 0;
     std::printf("3802 and 3801 %s\n", legacyKept ? "kept" : "removed");
     std::printf("an ordinary dungeon-type quest %s\n", ordinaryRemoved ? "removed" : "kept");
     std::printf("quests removed in all: %zu\n", bot.removed.size());
+    std::printf("free slots after: %d\n", freeAfter);
     if (legacyKept != EXPECT_KEPT)
         ++wrong;
     if (!ordinaryRemoved)
@@ -207,11 +256,12 @@ class LegacyQuestLogReplayTest(unittest.TestCase):
             (tree / TARGET).parent.mkdir(parents=True)
             shutil.copy(FIXTURE, tree / TARGET)
             subprocess.run(["git", "init", "-q", str(tree)], check=True)  # noqa: S603,S607
-            applied = subprocess.run(  # noqa: S603,S607
-                ["git", "-C", str(tree), "apply", str(PATCH)],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(0, applied.returncode, applied.stderr)
+            for patch in (*PREREQS, PATCH):
+                applied = subprocess.run(  # noqa: S603,S607
+                    ["git", "-C", str(tree), "apply", "--include=" + str(TARGET), str(patch)],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(0, applied.returncode, patch.name + ": " + applied.stderr)
             return (tree / TARGET).read_text()
 
     def test_pinned_removes_the_legacy_quests_from_a_full_log(self):
@@ -224,6 +274,9 @@ class LegacyQuestLogReplayTest(unittest.TestCase):
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertIn("3802 and 3801 kept", run.stdout)
         self.assertIn("an ordinary dungeon-type quest removed", run.stdout)
+        # The not-capable 7001, then the trim to three free slots: two more.
+        self.assertIn("quests removed in all: 3", run.stdout)
+        self.assertIn("free slots after: 3", run.stdout)
 
 
 if __name__ == "__main__":

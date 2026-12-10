@@ -2,8 +2,9 @@
  * A death loop holds the idle AI off its zone (wow-overseer#2152).
  *
  * A character the bridge has flagged as dying over and over in one zone is
- * held off its own wandering there until it leaves the zone or a bounded time
- * passes. The rule, the flag the bridge writes, each refusal, the bound and
+ * held off its own wandering there until it leaves the zone or its flag
+ * expires. A bound that passes keeps the hold (wow-overseer#2871): the flag,
+ * not the bound, owns the exit. The rule, the flag the bridge writes, each refusal, the bound and
  * the step a poll takes are pinned here one case at a time, so a case that
  * stops holding (or starts) fails by name.
  *
@@ -136,10 +137,10 @@ void TestBound()
     f.flaggedAt = NOW - D::DEATH_LOOP_HOLD_DEFAULT_SECONDS + 1;
     Check("one second inside the bound still holds", D::DeathLoopHolds(f));
     f.flaggedAt = NOW - D::DEATH_LOOP_HOLD_DEFAULT_SECONDS;
-    Check("the hold ends at the bound",
+    Check("the bound is reported at the bound",
           D::DeathLoopHoldReason(f) == D::DeathLoopHoldWhy::BoundPassed);
     f.flaggedAt = NOW - 30 * 24 * HOUR;
-    Check("a month-old flag holds nobody",
+    Check("a flag that has passed the bound reports the bound",
           D::DeathLoopHoldReason(f) == D::DeathLoopHoldWhy::BoundPassed);
 
     Check("the bound defaults to a few hours",
@@ -189,6 +190,16 @@ void TestParseFlag()
           !D::ParseDeathLoopFlag("{\"map\": 1000000000000000000000001, \"zone\": 1377}").ok);
 }
 
+void TestNativeAvoidance()
+{
+    Check("bridge avoidance reaches native movement",
+          D::ParseDeathAvoidZones("{\"zones\": [28, 51]}") == std::set<uint32_t>({28, 51}));
+    Check("empty avoidance clears native movement", D::ParseDeathAvoidZones("{\"zones\": []}").empty());
+    Check("invalid zones fail closed", D::ParseDeathAvoidZones("{\"zones\": [51, -2]}").empty());
+    Check("zone zero is refused", D::ParseDeathAvoidZones("{\"zones\": [0]}").empty());
+    Check("overflow is refused", D::ParseDeathAvoidZones("{\"zones\": [18446744073709552993]}").empty());
+}
+
 void TestSteps()
 {
     using S = D::DeathLoopHoldStep;
@@ -201,7 +212,21 @@ void TestSteps()
           D::DeathLoopHoldStepFor(W::Holds, false, true, true) == S::Nothing);
     Check("left the zone after this rule took it off: hand it back",
           D::DeathLoopHoldStepFor(W::LeftZone, true, false, false) == S::HandBack);
-    Check("bound passed: hand it back", D::DeathLoopHoldStepFor(W::BoundPassed, true, false, false) == S::HandBack);
+    // A bound that passes does NOT end the hold (wow-overseer#2871). The
+    // member still stands in the flagged zone - LeftZone is decided first - so
+    // handing `new rpg` back there is what the health read counted: Vugg got it
+    // back at the bound and died six more times in the zone. The flag, not the
+    // bound, owns the exit, and it is finite.
+    Check("bound passed while carrying: take it off again",
+          D::DeathLoopHoldStepFor(W::BoundPassed, true, true, false) == S::TakeOff);
+    Check("bound passed and already off: nothing, the flag owns the exit",
+          D::DeathLoopHoldStepFor(W::BoundPassed, true, false, false) == S::Nothing);
+    Check("bound passed while another hold owns new rpg: nothing",
+          D::DeathLoopHoldStepFor(W::BoundPassed, true, true, true) == S::Nothing);
+    Check("bound passed and this rule never took it off: nothing",
+          D::DeathLoopHoldStepFor(W::BoundPassed, false, false, false) == S::Nothing);
+    Check("the flag itself still hands it back",
+          D::DeathLoopHoldStepFor(W::NotFlagged, true, false, false) == S::HandBack);
     Check("flag dropped: hand it back", D::DeathLoopHoldStepFor(W::NotFlagged, true, false, false) == S::HandBack);
     Check("switched off: hand it back", D::DeathLoopHoldStepFor(W::SwitchOff, true, false, false) == S::HandBack);
     Check("left the zone mid-walk: wait for the walk's own hold to end",
@@ -229,7 +254,21 @@ void TestWiring()
     Check("the adapter asks the step", src.find("D::DeathLoopHoldStepFor(") != std::string::npos);
     Check("the adapter reads the bridge's flag kind",
           src.find("OverseerDecisions::DEATH_LOOP_FLAG_KIND") != std::string::npos);
+    Check("the adapter reads the bridge's avoided zones",
+          src.find("OverseerDecisions::DEATH_AVOID_ZONES_KIND") != std::string::npos);
+    Check("the adapter passes avoided zones to native RPG movement",
+          src.find("ai->rpgInfo.avoidedZones = std::move(nativeZones)") != std::string::npos);
+    Check("leaving an avoided zone is logged only after the zone changes",
+          src.find("else if (_deathAvoidInside.erase(name))") != std::string::npos &&
+              src.find("left its avoided zone and reached zone") != std::string::npos);
     Check("the adapter polls the hold from OnUpdate", src.find("DriveDeathLoopHold();") != std::string::npos);
+    Check("a past bound is held, so it is never reported as not held",
+          src.find("bool const stillHeld") != std::string::npos &&
+              src.find("why == D::DeathLoopHoldWhy::BoundPassed") != std::string::npos);
+    Check("the hold's first message does not promise a hand-back at the bound",
+          src.find("after {} minutes at most") == std::string::npos);
+    Check("a passed bound says who owns the exit now",
+          src.find("passed its bound in zone") != std::string::npos);
 
     std::string const conf = Read("conf/mod_overseer.conf.dist");
     Check("the conf documents the switch, on by default",
@@ -237,6 +276,8 @@ void TestWiring()
     Check("the conf documents the bound",
           conf.find("#Overseer.DeathLoopHold.Seconds = 10800") != std::string::npos);
     Check("the conf default matches the decisions default", D::DEATH_LOOP_HOLD_DEFAULT_SECONDS == 10800);
+    Check("the conf no longer ends the hold at the bound",
+          conf.find("a bound that\n#                     passes keeps the hold") != std::string::npos);
 }
 
 }  // namespace
@@ -252,6 +293,7 @@ int main()
     TestBound();
     TestReasonNames();
     TestParseFlag();
+    TestNativeAvoidance();
     TestSteps();
     TestWiring();
     if (failures)

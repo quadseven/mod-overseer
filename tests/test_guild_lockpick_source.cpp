@@ -46,8 +46,9 @@ int main()
     std::string const roster = Body(text, "void DriveLockpick()");
     if (roster.empty())
         return Fail("cannot find DriveLockpick");
-    if (roster.find("ShouldClearLockpickErrand(bot->GetPureSkillValue(SKILL_LOCKPICKING)") ==
-        std::string::npos)
+    if (roster.find("skill = bot->GetPureSkillValue(SKILL_LOCKPICKING)") ==
+            std::string::npos ||
+        roster.find("ShouldClearLockpickErrand(skill, level)") == std::string::npos)
         return Fail("DriveLockpick must judge the level cap by the current Lockpicking value");
     if (roster.find("GetPureMaxSkillValue") != std::string::npos)
         return Fail("DriveLockpick must not judge the level cap by the maximum, which is at the cap already");
@@ -70,6 +71,8 @@ int main()
         return Fail("the Pick Lock cast must come after the Cast step of the decision");
     if (guild.find("after > before", cast) == std::string::npos)
         return Fail("the cast must be judged by the Lockpicking skill read-back");
+    if (guild.find("rejected.insert(target->GetSpawnId())", cast) == std::string::npos)
+        return Fail("a cast that did not raise Lockpicking must leave that box");
 
     // It is polled with the roster errands, on the same clock.
     std::size_t const poll = text.find("DriveLockpick();\n            DriveGuildLockpick();");

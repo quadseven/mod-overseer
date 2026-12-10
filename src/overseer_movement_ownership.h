@@ -540,6 +540,17 @@ public:
         return it != _claims.end() && it->second.aim == target;
     }
 
+    // Who holds `name`'s claim now, whatever its aim; false when nobody does
+    // (#1789: a town trip gives back only its own claim).
+    bool HeldBy(std::string const& name, OverseerDecisions::TravelOwner& owner) const
+    {
+        auto const it = _claims.find(name);
+        if (it == _claims.end())
+            return false;
+        owner = it->second.owner;
+        return true;
+    }
+
     // Which owner claimed `target` for `name`; false when this module did not.
     bool ClaimedBy(std::string const& name, std::string const& target,
                    OverseerDecisions::TravelOwner& owner) const

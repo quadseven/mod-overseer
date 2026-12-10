@@ -112,13 +112,27 @@ public:
     }
 
 protected:
-    MySQLConnection* CreateConnection(MySQLConnectionInfo& info) override
+    // ModuleDatabasePool differs between the pinned core and the core's head
+    // (core #27773): the queued-connection factory is the pure virtual
+    // CreateConnection(queue, info) in one and CreateAsyncConnection(queue,
+    // info), with a default body, in the other. Both are defined and neither
+    // is marked override, so each tree binds the one it declares and the other
+    // is an unused virtual. No override on any of the three, so a compiler that
+    // checks override consistency has nothing to flag. Both build the same
+    // Connection, so behaviour is identical in both trees.
+    MySQLConnection* CreateConnection(MySQLConnectionInfo& info)
     {
         return new Connection(info);
     }
 
     MySQLConnection* CreateConnection(ProducerConsumerQueue<SQLOperation*>* queue,
-                                      MySQLConnectionInfo& info) override
+                                      MySQLConnectionInfo& info)
+    {
+        return new Connection(queue, info);
+    }
+
+    MySQLConnection* CreateAsyncConnection(ProducerConsumerQueue<SQLOperation*>* queue,
+                                           MySQLConnectionInfo& info)
     {
         return new Connection(queue, info);
     }

@@ -883,12 +883,19 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
     bool standingOnGround, std::string const& movementStep,
     BelowTerrainObservationLimits const& limits, time_t now)
 {
+    // THE FINITE GUARD AND THE INSTRUMENTATION GATE ARE SEPARATE. A
+    // non-finite coordinate is not a reading at all. The movement flags only
+    // take a reading away from observing when the adapter measured them, so
+    // an unmeasured reading keeps observing and still reaches the sustained
+    // report rather than buying silence with a missing flag (#1604).
+    bool const finiteReading = std::isfinite(reading.z) &&
+                               std::isfinite(reading.terrainZ) &&
+                               std::isfinite(reading.x) &&
+                               std::isfinite(reading.y);
+    bool const measuredNotFalling = MeasuredNotFalling(reading);
     bool const validReading = reading.onOpenMap && reading.terrainValid &&
-                              !standingOnGround &&
-                              std::isfinite(reading.z) &&
-                              std::isfinite(reading.terrainZ) &&
-                              std::isfinite(reading.x) &&
-                              std::isfinite(reading.y);
+                              !standingOnGround && finiteReading &&
+                              !measuredNotFalling;
     if (!validReading || limits.toleranceYards <= 0.f)
     {
         state = BelowTerrainObservationState{};
@@ -962,6 +969,19 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
     return {true, report, seconds};
 }
 
+bool MeasuredNotFalling(TerrainReading const& reading)
+{
+    return reading.movementMeasured && !reading.falling;
+}
+
+bool TerrainMismatchReportIsWarranted(TerrainReading const& probed,
+                                      float footingReach)
+{
+    if (MeasuredNotFalling(probed))
+        return false;
+    return !ReadingStandsOnTheGround(probed, footingReach);
+}
+
 std::string TerrainMismatchReadings(TerrainReading const& reading,
                                     bool gatedProbesRan)
 {
@@ -1013,12 +1033,16 @@ std::string TerrainMismatchReadings(TerrainReading const& reading,
 }
 
 UnmeasuredLeaderGround ClassifyUnmeasuredLeaderGround(bool leaderFalling,
-                                                      bool polygonAtItsFeet)
+                                                      bool polygonAtItsFeet,
+                                                      bool polygonInWiderExtent)
 {
     if (leaderFalling)
         return UnmeasuredLeaderGround::WaitForLanding;
-    return polygonAtItsFeet ? UnmeasuredLeaderGround::AimAtLeader
-                            : UnmeasuredLeaderGround::Unmeasurable;
+    if (polygonAtItsFeet)
+        return UnmeasuredLeaderGround::AimAtLeader;
+    if (polygonInWiderExtent)
+        return UnmeasuredLeaderGround::AimAtNearestGround;
+    return UnmeasuredLeaderGround::Unmeasurable;
 }
 
 namespace
@@ -1683,6 +1707,58 @@ unsigned WadeRepeats(bool hadEarlier, long long secondsSinceEarlier, long long w
     return earlierRepeats < cap ? earlierRepeats + 1 : cap;
 }
 
+unsigned ActiveWadeRepeats(bool hadLast, long long secondsSinceLast, long long windowSeconds,
+                           unsigned lastRepeats)
+{
+    if (!hadLast || secondsSinceLast < 0 || secondsSinceLast > windowSeconds)
+        return 0;
+    return lastRepeats;
+}
+
+bool LegCrossesLethalLiquid(std::vector<bool> const& lethalSamples)
+{
+    for (bool const lethal : lethalSamples)
+        if (lethal)
+            return true;
+    return false;
+}
+
+bool MayResumeAfterWade(unsigned repeats, unsigned cap, bool legCrossesLava)
+{
+    if (cap == 0 || repeats < cap)
+        return true;
+    return !legCrossesLava;
+}
+
+bool WaterIsSwimDeep(float depthYards)
+{
+    return depthYards > HELD_WATER_SWIM_DEPTH_YARDS;
+}
+
+bool HeldMemberWadesOutOfWater(HeldInWaterFacts const& facts)
+{
+    return facts.farHold && facts.alive && !facts.inFlightOrOnTransport &&
+           !facts.walkingOnPurpose && facts.feetInSwimDeepWater;
+}
+
+float TriggerReachYards(float radius, float length, float width, float height)
+{
+    if (radius > 0.f)
+        return radius;
+    float const half = 0.5f * std::sqrt(length * length + width * width + height * height);
+    return half > 0.f ? half : 0.f;
+}
+
+bool ExplorationKnockDue(ExplorationKnockFacts const& facts)
+{
+    if (!facts.headless || !facts.alive || !facts.incomplete || facts.explored ||
+        !facts.sameMap || facts.teleport)
+        return false;
+    if (facts.reachYards <= 0.f)
+        return false;
+    return facts.yardsFromTrigger <= facts.reachYards + EXPLORATION_KNOCK_SLACK_YARDS;
+}
+
 bool StrideLiquidRefused(bool feetInLethalLiquid, bool strideLethal)
 {
     // A character already in the pool must be able to wade out: every bearing's
@@ -1806,6 +1882,8 @@ ExitRouteChoice ExitRouteWithoutSurvey(bool surveyHasRoute, NavmeshExitPathReadi
     if (!path.computed || path.noPath || path.partial || path.shortcut || path.endOffMesh)
         return ExitRouteChoice::NoRoute;
     if (path.points < 2 || !path.everyPointOnMesh)
+        return ExitRouteChoice::NoRoute;
+    if (path.legCrossesLethal)
         return ExitRouteChoice::NoRoute;
     if (!(path.endGapYards <= limits.endGapYards) || !(path.longestLegYards <= limits.legYards))
         return ExitRouteChoice::NoRoute;
@@ -2562,7 +2640,8 @@ std::string DungeonRunEntryBlockers(std::vector<DungeonRunEntryState> const& mem
             why = std::to_string(static_cast<int>(member.distanceFromDoor)) + "y from the door";
         else if (!member.insideDoor.value_or(member.distanceFromDoor <= doorstepYards))
             why = member.insideDoor.has_value()
-                ? "outside the trigger"
+                ? "outside the trigger, " + std::to_string(static_cast<int>(member.distanceFromDoor))
+                    + "y from the door"
                 : std::to_string(static_cast<int>(member.distanceFromDoor)) + "y from the door";
         else
             why = "at the door, not through";
@@ -3134,6 +3213,29 @@ bool StallSkipWouldSpendLastBoss(uint32_t mapId, uint32_t expectedMask, uint32_t
         return false;
     uint32_t const left = expectedMask & ~creditedMask;
     return left != 0 && (left & (left - 1)) == 0;
+}
+
+std::vector<std::string> DungeonClearSkipRecipients(
+    std::vector<DungeonRunEntryState> const& members, std::string const& leaderName)
+{
+    std::vector<std::string> recipients;
+    auto const asked = [](DungeonRunEntryState const& member)
+    { return member.seen && member.alive && member.through && !member.otherCopy; };
+    for (DungeonRunEntryState const& member : members)
+        if (member.name == leaderName && asked(member))
+        {
+            recipients.push_back(member.name);
+            break;
+        }
+    for (DungeonRunEntryState const& member : members)
+        if (member.name != leaderName && asked(member))
+            recipients.push_back(member.name);
+    return recipients;
+}
+
+bool DungeonClearSkipTaken(unsigned asked, unsigned refused)
+{
+    return asked > 0 && refused == 0;
 }
 
 std::string DungeonModuleStopWords(std::string const& raw)
@@ -4161,6 +4263,11 @@ bool AdoptedExitProvesComplete(DungeonCompletion completion, bool provedBeforeTh
     return provedBeforeTheExit || completion == DungeonCompletion::Complete;
 }
 
+bool FailedExitKeepsRunOver(bool provedComplete, std::string const& stalledReason)
+{
+    return provedComplete || !stalledReason.empty();
+}
+
 bool DungeonQuestGoalReady(std::vector<DungeonQuestObjective> const& objectives)
 {
     bool hasGoal = false;
@@ -4224,6 +4331,12 @@ uint32_t EventGatedEncounterMask(uint32_t mapId)
         case 209:  // Gahz'rilla: only when the Mallet of Zul'Farrak is used
                    // at the gong.
             return 1u << 1;
+        case 229:  // Urok Doomhowl (Lower Blackrock Spire): only when his
+                   // tribute pile is used with the quest's challenge item.
+                   // He has no static spawn and nothing in the clear drives
+                   // the summon, so two Lower Spire runs (#1792)
+                   // ended at mask 491 of 511 without his bit 4.
+            return 1u << 4;
         default:
             return 0;
     }
@@ -6965,7 +7078,7 @@ LootSteerGate LootSteerGateFor(LootSteerFacts const& facts)
         return LootSteerGate::NoGroup;
     if (facts.raid)
         return LootSteerGate::Raid;
-    if (facts.battleground || facts.battlefield || facts.finder)
+    if (facts.battleground || facts.battlefield || (facts.finder && !facts.allMembersOnRoster))
         return LootSteerGate::CoreGroup;
     if (!facts.onRoster)
         return LootSteerGate::NotOnRoster;
@@ -7298,6 +7411,11 @@ std::string LootCouncilRollKey(std::uint64_t rollItemGuid)
 std::string LootCouncilMasterKey(std::uint64_t sourceGuid, unsigned slot)
 {
     return "ml:" + std::to_string(sourceGuid) + ":" + std::to_string(slot);
+}
+
+bool LootCouncilCorpseLost(long secondsSinceOpened)
+{
+    return secondsSinceOpened >= LOOT_COUNCIL_CORPSE_REACH_SECONDS;
 }
 
 namespace
@@ -8113,6 +8231,24 @@ int FirstOpenBankBagPosition(uint32_t bought, std::array<bool, BANK_BAG_POSITION
     return -1;
 }
 
+int SmallerBankBagToSwap(uint32_t bought, std::array<BankBagHeld, BANK_BAG_POSITIONS> const& held,
+                         uint32_t incomingSlots)
+{
+    uint32_t const usable = bought < BANK_BAG_POSITIONS ? bought : BANK_BAG_POSITIONS;
+    int pick = -1;
+    for (uint32_t i = 0; i < usable; ++i)
+    {
+        BankBagHeld const& bag = held[i];
+        if (!bag.present)
+            return -1;
+        if (!bag.empty || !bag.general || bag.slots >= incomingSlots)
+            continue;
+        if (pick < 0 || bag.slots < held[pick].slots)
+            pick = static_cast<int>(i);
+    }
+    return pick;
+}
+
 uint32_t NearestBanker(std::vector<BankerCandidate> const& candidates)
 {
     uint32_t pick = 0;
@@ -8909,7 +9045,8 @@ bool FamilyLinked(std::vector<std::string> const& memberJobs)
 
 bool FamilyReLinks(FamilyReLinkFacts const& facts)
 {
-    return facts.anyMemberInRun || facts.summonAsked || FamilyLinked(facts.memberJobs);
+    return facts.anyMemberInRun || facts.summonAsked || facts.runRequested ||
+           FamilyLinked(facts.memberJobs);
 }
 
 bool ReleasesItsOwnErrand(bool wasWalkingOwnErrand, bool familyReLinks,
@@ -9015,6 +9152,8 @@ RoamRefusal IndividualRoamRefusal(IndividualRoamFacts const& facts)
         return RoamRefusal::FamilyLinked;
     if (!facts.ownAim.empty())
         return RoamRefusal::HasErrand;
+    if (facts.apartFromLeader)
+        return RoamRefusal::OtherMap;
     if (facts.now < facts.offUntil)
         return RoamRefusal::DeathLimit;
     if (!ZoneBandAdmits(facts.zoneHasBand, facts.zoneBandTop, facts.level))
@@ -9036,6 +9175,8 @@ char const* RoamRefusalName(RoamRefusal refusal)
             return "family linked";
         case RoamRefusal::HasErrand:
             return "has an errand";
+        case RoamRefusal::OtherMap:
+            return "on another map than its leader";
         case RoamRefusal::DeathLimit:
             return "death limit";
         case RoamRefusal::OutOfBand:
@@ -9294,6 +9435,24 @@ bool FarCatchUpStaysHeld(float gapYards, float footLimitYards, time_t heldForSec
     return heldForSeconds < retrySeconds;
 }
 
+bool WalkBackNotClosing(WalkBackState& state, bool walkingBack, float yards,
+                        time_t now, WalkBackLimits const& limits)
+{
+    if (!walkingBack || yards < 0.f || yards <= limits.gatheredYards)
+    {
+        state = WalkBackState{};
+        return false;
+    }
+    if (state.polledAt != 0 && (now - state.polledAt > limits.windowSeconds ||
+                                yards - state.lastYards > limits.leapYards))
+        state = WalkBackState{};
+    state.lastYards = yards;
+    state.polledAt = now;
+    RatchetLimits const nearer{RatchetReading::DistanceToTarget, limits.closeYards,
+                               limits.windowSeconds};
+    return Ratchet(state.nearest, yards, now, nearer).stalled;
+}
+
 std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
                             FetchLimits const& limits, bool regrouping)
 {
@@ -9318,12 +9477,12 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
             // STILL WALKING BACK, so the family is not gathered yet. UNLESS IT
             // IS NOT WALKING: a member that has stood still for the whole stall
             // window is never going to gather, and waiting for it forever left
-            // every held member behind it unfetched. It is judged on the same
-            // line a held member is, so one inside the foot limit is left to
-            // its own walk.
+            // every held member behind it unfetched. An unheld member still
+            // separated inside the foot limit needs a different arrival line:
+            // the leader gathers it at gatheredYards before returning to follow.
             if (member.stalledWalkingBack)
             {
-                if (member.yards <= limits.footLimitYards)
+                if (!member.heldOffLethalLeg && member.yards <= limits.gatheredYards)
                     continue;
             }
             else
@@ -9333,10 +9492,13 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
                 continue;
             }
         }
-        // A held member inside the line is one whose hold lifts this poll. For
-        // one held off a lethal leg (#697) the line is beside the leader.
+        // A held member inside the line is one whose hold lifts this poll. An
+        // unheld stalled member is gathered at the follow line. For one held
+        // off a lethal leg (#697) the line is beside the leader.
         float const lifts = member.heldOffLethalLeg && limits.lethalArrivalYards > 0.f
                                 ? limits.lethalArrivalYards
+                            : !member.heldTooFar && member.stalledWalkingBack
+                                ? limits.gatheredYards
                                 : limits.footLimitYards;
         if (member.stoodDown || member.yards <= lifts)
             continue;
@@ -9349,16 +9511,27 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
     return pick;
 }
 
+char const* PassiveFollowWord(bool leaderSeen, bool sameMap, float yards, float gatheredYards)
+{
+    if (!leaderSeen)
+        return "leader position unknown";
+    if (!sameMap || yards > gatheredYards)
+        return "separated from the leader";
+    return "following";
+}
+
 FetchStep ReadFetch(FetchFacts const& facts, FetchLimits const& limits)
 {
     if (!facts.leaderFree || !facts.targetFetchable || facts.aimRefused)
         return FetchStep::Abandon;
     float const arrives = facts.targetHeldOffLethalLeg && limits.lethalArrivalYards > 0.f
                               ? limits.lethalArrivalYards
+                          : facts.targetNeedsGathering ? limits.gatheredYards
                               : limits.footLimitYards;
     if (facts.targetYards >= 0.f && facts.targetYards <= arrives)
         return FetchStep::Arrived;
-    if (facts.fetchingForSeconds >= limits.ceilingSeconds)
+    if (facts.endedAims >= FETCH_ENDED_AIM_LIMIT ||
+        facts.fetchingForSeconds >= limits.ceilingSeconds)
         return FetchStep::GiveUp;
     return FetchStep::Continue;
 }
@@ -11227,6 +11400,45 @@ std::string TravelTargetExplanation(TravelTargetChoice const& choice,
 }
 
 
+unsigned DeathsAlongWalk(std::vector<LiquidDeathSpot> const& deaths, uint32_t mapId,
+                         float fromX, float fromY, float toX, float toY,
+                         DeathCrossingLimits const& limits)
+{
+    float const dx = toX - fromX;
+    float const dy = toY - fromY;
+    float const span2 = dx * dx + dy * dy;
+    float const corridor2 = limits.corridorYards * limits.corridorYards;
+    float const clear2 = limits.startClearYards * limits.startClearYards;
+    unsigned count = 0;
+    for (LiquidDeathSpot const& death : deaths)
+    {
+        if (death.mapId != mapId)
+            continue;
+        float const ox = death.x - fromX;
+        float const oy = death.y - fromY;
+        // Where the walker already stands is not ground the walk crosses.
+        if (ox * ox + oy * oy <= clear2)
+            continue;
+        // The nearest point of the walk itself, clamped to its two ends: a
+        // death past either end is not on the way.
+        float t = span2 > 0.f ? (ox * dx + oy * dy) / span2 : 0.f;
+        t = std::max(0.f, std::min(1.f, t));
+        float const px = ox - dx * t;
+        float const py = oy - dy * t;
+        if (px * px + py * py <= corridor2)
+            ++count;
+    }
+    return count;
+}
+
+bool WalkCrossesDeathGround(std::vector<LiquidDeathSpot> const& deaths, uint32_t mapId,
+                            float fromX, float fromY, float toX, float toY,
+                            DeathCrossingLimits const& limits)
+{
+    return limits.minDeaths &&
+           DeathsAlongWalk(deaths, mapId, fromX, fromY, toX, toY, limits) >= limits.minDeaths;
+}
+
 char const* KillerKindName(KillerKind kind)
 {
     switch (kind)
@@ -11458,6 +11670,30 @@ ErrandDeathVerdict ErrandDeathBreaker(ErrandDeathToll const& toll,
         verdict.remedy = ErrandDeathRemedy::Release;
 
     return verdict;
+}
+
+RefusedAimClaim ReadRefusedAimClaim(ErrandDeathToll const& toll,
+                                    ErrandDeathLimits const& limits)
+{
+    RefusedAimClaim claim;
+    ErrandDeathVerdict const verdict = ErrandDeathBreaker(toll, limits);
+    if (verdict.remedy != ErrandDeathRemedy::RefuseReissue)
+        return claim;
+    claim.refuse = true;
+    claim.coolOffRemaining = verdict.coolOffRemaining;
+    return claim;
+}
+
+std::string RefusedAimClaimLine(std::string const& name, std::string const& target,
+                                std::string const& reason, int64_t coolOffRemaining)
+{
+    return "overseer: '" + name + "' is not given '" + target +
+           "' - the travel drive called that errand off because " +
+           (reason.empty() ? std::string("of an earlier refusal") : reason) +
+           " and would call it off again on its next poll, so the claim is not written "
+           "and the leader is not taken for it for another " +
+           std::to_string(coolOffRemaining) +
+           "s (#1573). Said once until the refusal or the aim changes";
 }
 
 int64_t ErrandCooloffSeconds(uint32_t strikes, ErrandDeathLimits const& limits)
@@ -13759,6 +13995,18 @@ std::uint32_t LowestPartyLevel(std::vector<std::uint32_t> const& partyLevels)
         if (level && (!lowest || level < lowest))
             lowest = level;
     return lowest;
+}
+
+std::vector<std::uint32_t> PartyLevelsWalkingWith(std::uint32_t walkerLevel,
+                                                  std::vector<PartyMemberReach> const& members,
+                                                  bool raid, float togetherYards)
+{
+    std::vector<std::uint32_t> levels;
+    levels.push_back(walkerLevel);
+    for (PartyMemberReach const& member : members)
+        if (!raid || (member.sameMap && member.yards <= togetherYards))
+            levels.push_back(member.level);
+    return levels;
 }
 
 namespace
@@ -18239,12 +18487,29 @@ char const* RaidRunPhaseName(RaidRunPhase phase)
         case RaidRunPhase::Idle:     return "IDLE";
         case RaidRunPhase::Form:     return "FORM";
         case RaidRunPhase::Assemble: return "ASSEMBLE";
+        case RaidRunPhase::Restage:  return "RESTAGE";
         case RaidRunPhase::Enter:    return "ENTER";
         case RaidRunPhase::Hold:     return "HOLD";
         case RaidRunPhase::Clear:    return "CLEAR";
         case RaidRunPhase::Recover:  return "RECOVER";
     }
     return "IDLE";
+}
+
+bool RaidRunOwnsTheParty(RaidRunPhase phase)
+{
+    return phase != RaidRunPhase::Idle && phase != RaidRunPhase::Form &&
+           phase != RaidRunPhase::Restage;
+}
+
+bool GuildFinderMayLeaveRaid(bool inItsFamilyRaid, RaidRunPhase phase)
+{
+    return inItsFamilyRaid && !RaidRunOwnsTheParty(phase);
+}
+
+bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner)
+{
+    return !claimHeld || claimOwner == TravelOwner::TownTrip;
 }
 
 bool RaidReleaseDisbandsAnyway(std::time_t endingSince, std::time_t now)
@@ -18319,20 +18584,35 @@ bool RaidSeatNeedsRepair(unsigned lowestDurabilityPct, unsigned floorPct)
     return lowestDurabilityPct < floorPct;
 }
 
+RaidFormRepairStep RaidPreFormRepairStep(unsigned lowestDurabilityPct, unsigned floorPct,
+                                         long heldSeconds, bool repairerInReach,
+                                         bool seatMovable)
+{
+    if (!RaidSeatNeedsRepair(lowestDurabilityPct, floorPct))
+        return RaidFormRepairStep::Ready;
+    if (repairerInReach)
+        return RaidFormRepairStep::Repair;
+    if (!seatMovable)
+        return RaidFormRepairStep::Unmovable;
+    if (heldSeconds >= RAID_HOLD_WAIT_SECONDS)
+        return RaidFormRepairStep::TimedOut;
+    return RaidFormRepairStep::Walk;
+}
+
 bool RaidSeatNeedsRoom(unsigned freeSlots, unsigned floorSlots)
 {
     return freeSlots < floorSlots;
 }
 
 RaidBagStep RaidSeatBagStep(unsigned freeSlots, unsigned floorSlots, long heldSeconds,
-                            bool vendorInReach, bool seatMovable)
+                            bool vendorInReach, bool seatMovable, bool timedOutAlready)
 {
     if (!RaidSeatNeedsRoom(freeSlots, floorSlots))
         return RaidBagStep::Ready;
     if (!seatMovable)
         return RaidBagStep::Unmovable;
     if (heldSeconds >= RAID_HOLD_WAIT_SECONDS)
-        return RaidBagStep::TimedOut;
+        return timedOutAlready ? RaidBagStep::Settled : RaidBagStep::TimedOut;
     return vendorInReach ? RaidBagStep::Stand : RaidBagStep::Walk;
 }
 
@@ -18488,6 +18768,9 @@ RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
     // were walking with is inside. So is a ghost walking back to it.
     step.knockMembers = true;
     step.runBack = facts.ghosts > 0 && facts.headStreaming;
+    // ...and a living raider outside is walked back to the door to be knocked
+    // in, on the same terms as a ghost (#1753). Not into a raid that is done.
+    step.seatsToDoor = facts.livingOutside > 0 && facts.headStreaming && !facts.cleared;
 
     if (current == RaidRunPhase::Clear)
     {
@@ -18526,7 +18809,18 @@ RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
     }
     if (facts.insideCombat)
     {
-        step.why = "something inside is fighting the raid at the entrance";
+        // Bounded too (#1759): a combat flag that never clears must not hold
+        // the raid here for ever. From the ceiling on, the raid clears and the
+        // dungeon brain takes whatever fight is still real.
+        if (facts.heldSeconds < RAID_HOLD_COMBAT_CEILING_SECONDS)
+        {
+            step.why = "something inside is fighting the raid at the entrance";
+            return step;
+        }
+        step.phase = RaidRunPhase::Clear;
+        step.armClear = !facts.cleared;
+        step.why = "a fight inside outlasted the combat ceiling at the entrance; the "
+                   "raid clears with whoever is ready";
         return step;
     }
     if (!waited && facts.inside < facts.inWorld)
@@ -18596,6 +18890,10 @@ RaidRunStep StepRaidRunRecover(RaidRunPhase current, RaidRunFacts const& facts)
     // walks for a door the operator cannot watch); the bound is per ghost
     // (RaidGhostMayBeWalked).
     step.runBack = facts.headStreaming;
+    // So is every living raider outside: one the spirit healer raised at the
+    // graveyard, or a ghost past its window that the ordinary revival raised.
+    // Neither is a ghost, so the run-back above never walks it (#1753).
+    step.seatsToDoor = facts.headStreaming && facts.livingOutside > 0;
     // Ghosts and the living at the door are knocked through; the head last.
     step.knockMembers = true;
 
@@ -18611,6 +18909,7 @@ RaidRunStep StepRaidRunRecover(RaidRunPhase current, RaidRunFacts const& facts)
         // Nothing walks forty characters to a door the operator cannot watch,
         // the run-back included. The release is not a walk and still happens.
         step.runBack = false;
+        step.seatsToDoor = false;
         step.knockMembers = false;
         step.why = "the head is not in the world with a game client attached, so "
                    "the run-back holds";
@@ -18702,6 +19001,8 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
         {
             step.phase = wasInside ? current : RaidRunPhase::Hold;
             step.knockMembers = true;
+            step.seatsToDoor =
+                facts.livingOutside > 0 && facts.headStreaming && !facts.cleared;
             step.armClear = step.phase == RaidRunPhase::Clear && !facts.cleared;
             step.why = "the head is dead inside with the raid still standing; the "
                        "raid's healers are expected to raise him";
@@ -18801,6 +19102,21 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
             bool const onlyFarHeldMissing =
                 !allPresent && facts.heldTooFar == facts.inWorld - facts.assembled &&
                 facts.addable == 0 && !facts.stoneSummonPending;
+            if (!facts.headAssembled && waitOver)
+            {
+                step.phase = RaidRunPhase::Restage;
+                step.releaseHeadAim = true;
+                step.why = facts.headApproachFailures + 1 >=
+                                   RAID_HEAD_APPROACH_MAX_FAILURES
+                    // The budget is spent: the rest ahead is the longer capped
+                    // one, and the sentence names the cap and when the walk
+                    // fires - here, and on every poll that keeps the hold
+                    // (#1817).
+                    ? RAID_HEAD_RESTAGE_CAP_WHY
+                    : "the head did not reach staging before the approach wait; "
+                      "the raid holds before trying the door walk again";
+                return step;
+            }
             if (facts.headAssembled && quorum && (allPresent || onlyFarHeldMissing || waitOver))
             {
                 step.phase = RaidRunPhase::Enter;
@@ -18851,6 +19167,61 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                            ? "waiting for the raid at the door; stragglers are summoned "
                              "at the meeting stone"
                            : "waiting for the raid at the door";
+            return step;
+        }
+
+        case RaidRunPhase::Restage:
+        {
+            if (facts.headApproachFailures >= RAID_HEAD_APPROACH_MAX_FAILURES &&
+                !facts.headAssembled)
+            {
+                // THE BUDGET IS SPENT, BUT THE RUN DOES NOT PARK FOR EVER
+                // (#1817). A run held here used to stand with no travel aim
+                // for the head, no follow for the seats and no town trip for
+                // anybody, for good, since a parked run is never released. It
+                // rests the longer capped wait instead, saying the cap and
+                // when the walk fires in the same words the poll that spent
+                // the budget said, and then retries the same door walk below,
+                // the raid order and lineup unchanged.
+                if (facts.heldSeconds < RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS)
+                {
+                    step.phase = RaidRunPhase::Restage;
+                    step.why = RAID_HEAD_RESTAGE_CAP_WHY;
+                    return step;
+                }
+                step.phase = RaidRunPhase::Assemble;
+                step.aimStaging = true;
+                step.aimSeats = true;
+                step.form = facts.addable > 0;
+                step.why = "the capped door walks have rested; trying staging "
+                           "again with the same raid";
+                return step;
+            }
+            if (!facts.raidFormed)
+            {
+                step.phase = RaidRunPhase::Form;
+                step.form = true;
+                step.why = "the raid lost its group while the head's door walk rested";
+                return step;
+            }
+            if (facts.headAssembled)
+            {
+                step.phase = RaidRunPhase::Assemble;
+                step.aimSeats = true;
+                step.why = "the head reached staging while the raid rested; assembling again";
+                return step;
+            }
+            if (facts.heldSeconds >= RAID_HEAD_RESTAGE_WAIT_SECONDS)
+            {
+                step.phase = RaidRunPhase::Assemble;
+                step.aimStaging = true;
+                step.aimSeats = true;
+                step.form = facts.addable > 0;
+                step.why = "the head's door walk rested; trying staging again with the same raid";
+                return step;
+            }
+            step.phase = RaidRunPhase::Restage;
+            step.why = "the head missed staging; the raid rests before another door walk";
             return step;
         }
 
@@ -22852,6 +23223,74 @@ bool ExitHearthHoldsAdoption(std::vector<ExitHearthStep> const& steps, uint32_t 
     return episodeSeconds < ceilingSeconds && ExitFailureHearthInPlay(steps);
 }
 
+ExitEffects ExitStep(ExitReading const& reading)
+{
+    ExitEffects effects;
+    effects.members.reserve(reading.members.size());
+    for (ExitMemberReading const& member : reading.members)
+    {
+        ExitMemberEffect effect;
+        effect.facts = member.facts;
+        effect.facts.doorMapKnown = reading.doorMapKnown;
+        effect.facts.doorMapId = reading.doorMapId;
+        effect.facts.familyHearthedOut = reading.familyHearthedOut;
+        effect.facts.landingWithinLeaderWalkRange = true;
+        effect.step = ExitFailureHearthStep(effect.facts);
+        effects.members.push_back(effect);
+    }
+
+    // The leader ends this pass on its bind if it is about to cast, and where
+    // it stands otherwise.
+    ExitHearthLanding leaderLanding = reading.leaderStanding;
+    for (std::size_t i = 0; i < reading.members.size(); ++i)
+        if (reading.members[i].name == reading.leaderName)
+        {
+            if (effects.members[i].step == ExitHearthStep::Cast)
+                leaderLanding = reading.leaderBind;
+            break;
+        }
+
+    std::vector<ExitHearthStep> steps;
+    steps.reserve(reading.members.size());
+    for (std::size_t i = 0; i < reading.members.size(); ++i)
+    {
+        ExitMemberReading const& member = reading.members[i];
+        ExitMemberEffect& effect = effects.members[i];
+        if (effect.step == ExitHearthStep::Cast)
+        {
+            effect.facts.landingWithinLeaderWalkRange =
+                ExitHearthLandingWithinWalkRange(member.bind, leaderLanding, reading.maxWalkYards);
+            effect.step = ExitFailureHearthStep(effect.facts);
+        }
+        effect.changed = effect.step != ExitHearthStep::NotInside &&
+                         member.lastStep != ExitHearthStepWord(effect.step);
+        if (effect.step == ExitHearthStep::Impossible)
+            effect.impossibleReason = ExitHearthImpossibleReason(effect.facts);
+        steps.push_back(effect.step);
+    }
+    effects.holdsAdoption = ExitHearthHoldsAdoption(steps, reading.episodeSeconds);
+    return effects;
+}
+
+ExitFinalizationEffect ExitFinalized(ExitFinalizationReading const& reading)
+{
+    ExitFinalizationEffect effect;
+    bool allOutside = !reading.members.empty();
+    for (ExitFinalizedMember const& m : reading.members)
+        allOutside = allOutside && m.outside;
+    effect.complete = allOutside;
+    if (!allOutside)
+        return effect;
+
+    effect.outcome = reading.leaderClientLost
+        ? "client_lost"
+        : OverseerDecisions::DungeonRunExitOutcome(
+              reading.provedComplete, reading.stalled, reading.evacuated);
+    effect.reason = reading.stalled ? reading.stalledReason
+        : "the failed exit recovered by hearth; every member is outside";
+    return effect;
+}
+
 HearthRegroupPlan PlanHearthRegroup(std::vector<HearthRegroupMember> const& family,
                                     uint32_t doorMapId, float innYards)
 {
@@ -24752,11 +25191,45 @@ GuildFinderFamilySeat GuildFinderFamilySeatOf(GuildFinderFamilyFacts const& fact
         return GuildFinderFamilySeat::NotFamily;
     if (facts.familyCampaign)
         return GuildFinderFamilySeat::Campaign;
+    if (facts.familyCarry)
+        return GuildFinderFamilySeat::Lent;
     if (facts.head)
         return GuildFinderFamilySeat::Head;
     if (facts.seat != GuildSeat::Tank && facts.seat != GuildSeat::Healer)
         return GuildFinderFamilySeat::DamageSeat;
     return GuildFinderFamilySeat::Lent;
+}
+
+bool GuildFinderFamilyCarryReady(bool source, std::vector<GuildFinderFamilyCarryMember> const& members,
+                                 std::string const& passiveCarrier)
+{
+    if (!source || members.size() != 5 || passiveCarrier.empty())
+        return false;
+    std::string family;
+    std::uint32_t guildId = 0;
+    unsigned own = 0, guests = 0, heads = 0, passive = 0;
+    for (GuildFinderFamilyCarryMember const& member : members)
+    {
+        if (!member.guildId || (guildId && member.guildId != guildId))
+            return false;
+        guildId = member.guildId;
+        if (member.family.empty())
+        {
+            if (member.level >= 50 || member.level == 0 || member.seat != GuildSeat::Damage)
+                return false;
+            ++guests;
+            continue;
+        }
+        if (!family.empty() && family != member.family)
+            return false;
+        family = member.family;
+        if (member.level != 60 || member.job != "guild carry")
+            return false;
+        ++own;
+        heads += member.head;
+        passive += member.name == passiveCarrier && member.seat == GuildSeat::Damage;
+    }
+    return own == 4 && guests == 1 && heads == 1 && passive == 1;
 }
 
 char const* GuildFinderFamilySeatWord(GuildFinderFamilySeat seat)
@@ -26642,6 +27115,14 @@ bool EndLeaderIntent(LeaderIntentState& state, LeaderIntentKind kind,
     return true;
 }
 
+bool DungeonRunRequested(std::vector<LeaderIntentRequest> const& onTheTable)
+{
+    for (LeaderIntentRequest const& ask : onTheTable)
+        if (ask.kind == LeaderIntentKind::DungeonRun)
+            return true;
+    return false;
+}
+
 std::vector<LeaderIntentRequest> LeaderIntentsOnTheTable(LeaderIntentState const& state,
                                                          std::time_t now,
                                                          LeaderIntentLimits const& limits,
@@ -27284,7 +27765,6 @@ TownRetry BattlegroundQueueRetry(std::string const& detail)
         "no such battleground",
         "no bracket of that battleground holds this level",
         "level is not allowed into that battleground",
-        "a group member is queued by its leader",
     };
     for (char const* literal : NEVER)
         if (detail == literal)
@@ -27672,15 +28152,20 @@ bool ParseObserveRow(std::string const& command, ObserveRow& out)
     for (std::string& w : words)
         for (char& ch : w)
             ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    if (words.size() == 2 && words[0] == "appear")
+    if (words.size() == 2 && (words[0] == "appear" || words[0] == WATCH_VERB))
     {
         if (name.size() < 2 || name.size() > 12)
             return false;
         for (char ch : name)
             if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')))
                 return false;
-        out.verb = ObserveVerb::Appear;
+        out.verb = words[0] == "appear" ? ObserveVerb::Appear : ObserveVerb::Watch;
         out.name = name;
+        return true;
+    }
+    if (words.size() == 1 && words[0] == UNWATCH_VERB)
+    {
+        out.verb = ObserveVerb::Unwatch;
         return true;
     }
     if (words.size() == 3 && words[0] == "instance" && words[1] == "unbind" && words[2] == "all")
@@ -27706,6 +28191,59 @@ char const* ObserveGate(ObserveFacts const& facts)
 bool ObserveIsBot(bool headlessSession, bool /*hasPlayerbotAI*/)
 {
     return headlessSession;
+}
+
+WatchVerdict DecideWatch(WatchFacts const& facts)
+{
+    WatchVerdict v;
+    if (char const* wall = ObserveGate(facts.watcher); *wall)
+        v.reason = wall;
+    else if (!facts.targetInWorld)
+        v.reason = WatchRefusal::TargetOffline;
+    else if (facts.targetIsWatcher)
+        v.reason = WatchRefusal::TargetIsWatcher;
+    else if (facts.targetInArena)
+        v.reason = WatchRefusal::Arena;
+    else if (facts.watcherMap != facts.targetMap || facts.watcherInstance != facts.targetInstance)
+        v.reason = WatchRefusal::OtherMap;
+    else if (facts.watcherOnVehicle)
+        v.reason = WatchRefusal::OnVehicle;
+    else
+        v.action = WatchAction::Attach;
+    return v;
+}
+
+std::uint64_t WatchBook::Attach(std::uint64_t watcher, std::uint64_t target)
+{
+    std::uint64_t const was = Release(watcher);
+    _watches[watcher] = target;
+    return was;
+}
+
+std::uint64_t WatchBook::Release(std::uint64_t watcher)
+{
+    auto const it = _watches.find(watcher);
+    if (it == _watches.end())
+        return 0;
+    std::uint64_t const target = it->second;
+    _watches.erase(it);
+    return target;
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> WatchBook::Leave(std::uint64_t leaver)
+{
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
+    for (auto it = _watches.begin(); it != _watches.end();)
+    {
+        if (it->first == leaver || it->second == leaver)
+        {
+            out.emplace_back(it->first, it->second);
+            it = _watches.erase(it);
+        }
+        else
+            ++it;
+    }
+    return out;
 }
 
 char const* LeaveGroupGate(LeaveGroupFacts const& facts)
@@ -28032,12 +28570,26 @@ char const* CrossGate(CrossFacts const& f)
     if (f.busy)
         return R::Busy;
     if (!f.routeKnown)
+    {
+        if (!f.rideRequest && f.originMap == DEATH_KNIGHT_START_MAP_ID)
+            return "no transport is known that serves both maps. "
+                   "Finish the death knight starting quests to leave the Scarlet Enclave.";
         return R::NoRoute;
+    }
     if (f.campaignArmed)
         return R::Campaign;
     if (f.crossingsUnderWay >= f.atOnce)
         return R::AtCap;
     return "";
+}
+
+std::string CrossNoRouteReason(std::string const& detail, std::uint32_t destinationMap,
+                               unsigned level)
+{
+    // The pinned playerbots DarkPortalAzerothAction requires level 58.
+    if (destinationMap == Classic::OUTLAND_MAP_ID && level < 58)
+        return detail + ". For Outland, the Dark Portal requires level 58.";
+    return detail;
 }
 
 bool CrossRefusalRetryable(std::string const& reason)
@@ -28576,6 +29128,21 @@ char const* HuntStepWord(HuntStep step)
         case HuntStep::NoDrop:   return "nodrop";
     }
     return "unknown";
+}
+
+char const* HuntQuestSlotWhy(HuntQuestSlotFacts const& facts)
+{
+    if (!facts.questNeedsIt)
+        return "no quest in the log needs it";
+    if (!facts.allowed)
+        return "the core does not allow this character the item";
+    if (!facts.listed)
+        return "it is not on this character's quest loot list";
+    if (facts.slotLooted)
+        return "its slot is already marked looted";
+    if (!facts.bagHasRoom)
+        return "no bag can store it";
+    return "it was listed, allowed and storable, and the take left it";
 }
 
 namespace
@@ -29226,19 +29793,26 @@ std::size_t RecoveriesPerHour(std::vector<time_t> const& remedyTimes,
 
 bool IsLockpickTargetEntry(std::uint32_t entry)
 {
-    // The live lockbox entries DriveLockpick trains on, for the 1-100
-    // open-world bracket. These are gameobject_template entries from the
-    // pinned world database and must be verified against it before this drive
-    // can find anything. An entry that does not match the live database fails
-    // safe: FindNearestLockpickTarget finds nothing, the errand stands, and the
-    // bot walks nowhere. Do not ship a guess here.
-    // Buccaneer's Strongbox (the Barrens shore, 123330-123333) and Practice
-    // Lockbox (Redridge, 178244-178246): chest-type gameobjects whose lock is
-    // lock 5, the one the bracket-1 lockpicker practices on. The entries this
-    // table held before (1660 and 1733) read back from the world database as a
-    // generic "Silverpine" object and a "Silver Vein" mining node, so the drive
-    // never had a lockbox to find (mod-overseer#1440).
-    return (entry >= 123330u && entry <= 123333u) || (entry >= 178244u && entry <= 178246u);
+    // Entries verified as spawned practice chests in gameobject_template and
+    // gameobject: the first two ranges teach 1-100; the later entries are the
+    // battered, waterlogged, dented, mossy and Scarlet footlockers used after
+    // 100. Lock.dbc, read by the adapter, decides their actual requirements.
+    return (entry >= 123330u && entry <= 123333u)
+        || (entry >= 178244u && entry <= 178246u)
+        || (entry >= 179486u && entry <= 179494u)
+        || (entry >= 179496u && entry <= 179498u);
+}
+
+bool LockpickPracticeTarget(std::uint32_t entry, std::uint32_t skill,
+                            std::uint32_t requiredSkill)
+{
+    if (!IsLockpickTargetEntry(entry) || skill >= LOCKPICK_OPEN_WORLD_SKILL_CEILING
+        || skill < requiredSkill)
+        return false;
+    if (entry < 179486u)
+        return skill < 100u;
+    // A zero requirement is not evidence of a usable Lockpicking case.
+    return requiredSkill > 0u && skill >= 100u && skill - requiredSkill < 100u;
 }
 
 bool IsLockpickTargetCandidate(std::uint32_t entry, bool spawned, bool sameZone,
@@ -29657,6 +30231,148 @@ bool PolyAdmitted(std::uint16_t flags, std::vector<RoutePoint> const& corners)
             return false;
     }
     return true;
+}
+
+bool WalkwayStepHasPhysicalSupport(bool groundHolds, bool clearPath, float navmeshZ,
+                                  float measuredFootingZ,
+                                  float maxVerticalDifferenceYards)
+{
+    return groundHolds && clearPath && std::isfinite(navmeshZ) &&
+           std::isfinite(measuredFootingZ) &&
+           std::isfinite(maxVerticalDifferenceYards) && maxVerticalDifferenceYards >= 0.f &&
+           std::fabs(navmeshZ - measuredFootingZ) <= maxVerticalDifferenceYards;
+}
+
+char const* WalkwayCorridorRefusal(bool failed, bool outOfNodes, bool bufferTooSmall,
+                                   bool endsOnAim)
+{
+    if (failed)
+        return "the navmesh search failed";
+    if (endsOnAim)
+        return "";
+    if (outOfNodes)
+        return "the search ran out of nodes before it reached the target";
+    if (bufferTooSmall)
+        return "the corridor is longer than the polygons it may hold";
+    return "no corridor on admitted ground reaches the target from here";
+}
+
+float WalkwayStepYards(std::vector<MailWalkPoint> const& points)
+{
+    namespace W = MoltenCoreWalkway;
+    auto const nearASeam = [](float x, float y, float z)
+    {
+        for (unsigned i = 0; i < W::SEAM_COUNT; ++i)
+        {
+            float const dx = x - W::SEAM_X[i];
+            float const dy = y - W::SEAM_Y[i];
+            if (dx * dx + dy * dy <= W::SEAM_GUARD_YARDS * W::SEAM_GUARD_YARDS &&
+                std::fabs(z - W::SEAM_Z[i]) <= W::SEAM_GUARD_HEIGHT_YARDS)
+                return true;
+        }
+        return false;
+    };
+    if (points.empty())
+        return W::STEP_YARDS;
+    if (nearASeam(points.front().x, points.front().y, points.front().z))
+        return W::STEP_YARDS;
+    // The farthest corner the straight line from the feet to (x, y, z) passes
+    // by, for corners 1 .. upTo. The mover and the footing check both walk that
+    // straight line, so a step past a bend may not cut it by more than
+    // STRAIGHT_CUT_YARDS.
+    MailWalkPoint const& feet = points.front();
+    auto const cutsABend = [&](std::size_t upTo, float x, float y, float z)
+    {
+        float const lx = x - feet.x;
+        float const ly = y - feet.y;
+        float const lz = z - feet.z;
+        float const lengthSq = lx * lx + ly * ly + lz * lz;
+        for (std::size_t k = 1; k <= upTo; ++k)
+        {
+            float const cx = points[k].x - feet.x;
+            float const cy = points[k].y - feet.y;
+            float const cz = points[k].z - feet.z;
+            float t = lengthSq > 0.f ? (cx * lx + cy * ly + cz * lz) / lengthSq : 0.f;
+            t = t < 0.f ? 0.f : (t > 1.f ? 1.f : t);
+            float const ox = cx - t * lx;
+            float const oy = cy - t * ly;
+            float const oz = cz - t * lz;
+            if (ox * ox + oy * oy + oz * oz > W::STRAIGHT_CUT_YARDS * W::STRAIGHT_CUT_YARDS)
+                return true;
+        }
+        return false;
+    };
+    // Sampled a yard at a time along the route, as far as a long step reaches.
+    float walked = 0.f;
+    float reached = 0.f;
+    for (std::size_t i = 1; i < points.size() && walked < W::LONG_STEP_YARDS; ++i)
+    {
+        MailWalkPoint const& a = points[i - 1];
+        MailWalkPoint const& b = points[i];
+        float const dx = b.x - a.x;
+        float const dy = b.y - a.y;
+        float const length = std::sqrt(dx * dx + dy * dy);
+        if (!std::isfinite(length) || !std::isfinite(b.z))
+            return W::STEP_YARDS;
+        for (float along = 1.f; along <= length + 0.5f; along += 1.f)
+        {
+            float const t = along >= length ? 1.f : along / length;
+            float const at = walked + t * length;
+            if (at > W::LONG_STEP_YARDS)
+                return W::LONG_STEP_YARDS;
+            float const x = a.x + dx * t;
+            float const y = a.y + dy * t;
+            float const z = a.z + (b.z - a.z) * t;
+            if (nearASeam(x, y, z) || cutsABend(i - 1, x, y, z))
+                return reached > W::STEP_YARDS ? reached : W::STEP_YARDS;
+            reached = at;
+            if (t >= 1.f)
+                break;
+        }
+        walked += length;
+    }
+    return W::LONG_STEP_YARDS;
+}
+
+bool WalkwayStockPathWalks(bool wholePath, float endX, float endY, float endZ, float askedX,
+                           float askedY, float askedZ)
+{
+    return wholePath && WalkwayRouteArrives(endX, endY, endZ, askedX, askedY, askedZ);
+}
+
+WalkwaySearchTarget WalkwaySearchTargetFor(float fromX, float fromY, float aimX, float aimY,
+                                           float aimZ)
+{
+    namespace W = MoltenCoreWalkway;
+    WalkwaySearchTarget target;
+    target.x = aimX;
+    target.y = aimY;
+    target.z = aimZ;
+    if (!std::isfinite(fromX) || !std::isfinite(fromY))
+        return target;
+    float const lx = fromX - W::LOTHOS_X;
+    float const ly = fromY - W::LOTHOS_Y;
+    if (lx * lx + ly * ly <= W::SEARCH_REACH_YARDS * W::SEARCH_REACH_YARDS)
+        return target;
+    unsigned best = 0;
+    float bestSq = 0.f;
+    for (unsigned i = 0; i < W::GATE_COUNT; ++i)
+    {
+        float const gx = fromX - W::GATE_X[i];
+        float const gy = fromY - W::GATE_Y[i];
+        float const sq = gx * gx + gy * gy;
+        if (i == 0 || sq < bestSq)
+        {
+            best = i;
+            bestSq = sq;
+        }
+    }
+    target.x = W::GATE_X[best];
+    target.y = W::GATE_Y[best];
+    target.z = W::GATE_Z[best];
+    target.gate = true;
+    target.gateIndex = best;
+    return target;
 }
 
 bool WalkwayRouteArrives(float endX, float endY, float endZ, float aimX, float aimY, float aimZ)
@@ -30196,6 +30912,51 @@ DeathLoopFlag ParseDeathLoopFlag(std::string const& value)
     return flag;
 }
 
+std::set<uint32_t> ParseDeathAvoidZones(std::string const& value)
+{
+    std::set<uint32_t> zones;
+    std::size_t const key = value.find("\"zones\"");
+    if (value.empty() || value.front() != '{' || key == std::string::npos)
+        return zones;
+    std::size_t at = key + 7;
+    while (at < value.size() && (value[at] == ' ' || value[at] == '\t'))
+        ++at;
+    if (at >= value.size() || value[at++] != ':')
+        return {};
+    while (at < value.size() && (value[at] == ' ' || value[at] == '\t'))
+        ++at;
+    if (at >= value.size() || value[at++] != '[')
+        return {};
+    while (at < value.size())
+    {
+        while (at < value.size() && (value[at] == ' ' || value[at] == '\t'))
+            ++at;
+        if (at < value.size() && value[at] == ']')
+            return zones;
+        uint64_t number = 0;
+        std::size_t digits = 0;
+        while (at < value.size() && value[at] >= '0' && value[at] <= '9')
+        {
+            number = number * 10 + uint64_t(value[at++] - '0');
+            if (number > 0xFFFFFFFFull)
+                return {};
+            ++digits;
+        }
+        if (!digits || !number || zones.size() >= 32)
+            return {};
+        zones.insert(uint32_t(number));
+        while (at < value.size() && (value[at] == ' ' || value[at] == '\t'))
+            ++at;
+        if (at >= value.size())
+            return {};
+        if (value[at] == ']')
+            return zones;
+        if (value[at++] != ',')
+            return {};
+    }
+    return {};
+}
+
 DeathLoopHoldWhy DeathLoopHoldReason(DeathLoopHoldFacts const& facts)
 {
     if (!facts.enabled || facts.boundSeconds <= 0)
@@ -30250,7 +31011,11 @@ DeathLoopHoldStep DeathLoopHoldStepFor(DeathLoopHoldWhy why, bool tookItOff, boo
         return tookItOff ? DeathLoopHoldStep::Forget : DeathLoopHoldStep::Nothing;
     if (otherHoldInForce)
         return DeathLoopHoldStep::Nothing;
-    if (why == DeathLoopHoldWhy::Holds)
+    // A bound that passes does NOT end the hold (wow-overseer#2871). The
+    // member still stands in the flagged zone - LeftZone is decided before the
+    // bound - so handing `new rpg` back here is what walks it back into the
+    // deaths that were counted. The flag owns the exit, and it is finite.
+    if (why == DeathLoopHoldWhy::Holds || why == DeathLoopHoldWhy::BoundPassed)
         return carriesNewRpg ? DeathLoopHoldStep::TakeOff : DeathLoopHoldStep::Nothing;
     if (!tookItOff)
         return DeathLoopHoldStep::Nothing;

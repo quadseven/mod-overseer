@@ -37,7 +37,7 @@ int main()
     std::size_t const cleared = ending.find(
         "coord.clearSkipRefused &&\n"
         "            OverseerDecisions::DungeonModuleStopProvesComplete(\n"
-        "                DungeonBrainStopReason(leader),");
+        "                endStopReason,");
     if (cleared == std::string::npos)
         return Fail("the stall path must ask whether a refused skip followed a cleared stop");
 
@@ -52,7 +52,13 @@ int main()
     if (ending.find("coord.stalledReason =") < cleared)
         return Fail("stalledReason must not be set before the cleared check");
 
-    if (ending.find("OverseerDecisions::DungeonModuleStopWords(DungeonBrainStopReason(leader)) +\n"
+    // The stop text is the party's, read after the refused skip (#1483).
+    std::size_t const read = ending.find(
+        "std::string const endStopReason = PartyBrainStopReason(leader, states);");
+    if (read == std::string::npos || read > cleared)
+        return Fail("the ending reads the party's stop text before the cleared check");
+
+    if (ending.find("OverseerDecisions::DungeonModuleStopWords(endStopReason) +\n"
                     "                          \"; it refused 'dc skip' \"",
                     stalled) == std::string::npos)
         return Fail("a refused skip with any other stop reason must still name it in "
