@@ -71,8 +71,7 @@ void ARefusalBlocksReClaimAndPersistsRow()
           store.rows["Ann"].refusedTarget == "vendor" &&
               store.rows["Ann"].reason == "it was killing this character" &&
               store.rows["Ann"].refusedAt == T0 &&
-              store.rows["Ann"].refusedUntil ==
-                  OverseerDecisions::TravelRefusalEndsAt(T0, limits.cooloffSeconds));
+              store.rows["Ann"].refusedUntil == T0 + limits.cooloffSeconds);
     Check("refused reason is target-scoped",
           ledger.RefusedReason("Ann", "vendor") == "it was killing this character" &&
               ledger.RefusedReason("Ann", "banker").empty());

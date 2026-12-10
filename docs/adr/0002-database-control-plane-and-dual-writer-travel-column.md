@@ -10,4 +10,4 @@ The outside bridge and `mod-overseer` communicate exclusively through `overseer_
 ## Consequences
 
 - Because two writers share `travel_npc`, every internal claim and release must pass through Movement Ownership (`src/overseer_movement_ownership.h`) with foreign-aim fencing, synchronous compare-and-swap clears, and a hand-back clock.
-- Refusal and strike memory must persist synchronously to `overseer_travel_refusal` (`src/overseer_travel_refusal.h`) so a restart does not walk straight back into a lethal or loop-refused bridge aim.
+- Refusal and strike memory must persist synchronously to `overseer_travel_refusal` (`DatabaseRefusalStore` in `src/mod_overseer.cpp`) so a restart does not walk straight back into a lethal or loop-refused bridge aim.
