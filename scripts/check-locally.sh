@@ -54,6 +54,21 @@ run_decisions() {
   test "$file" = "$header" || { echo "version drift: VERSION=$file header=$header" >&2; return 1; }
   printf '%s\n' "$file" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not semver: $file" >&2; return 1; }
 
+  # The decisions translation unit is over sixteen thousand lines. Compiled once
+  # here and linked into every replay and test below: compiled per test it took
+  # 9 min 58 s of CI's 10-minute limit. -Wall -Wextra because this translation
+  # unit's warnings are not drowned out by a core's. No include path into a core:
+  # if an AzerothCore type gets into the decisions, this stops compiling, which
+  # is half of what it tests.
+  echo "== decisions: compile the shared object"
+  g++ --version | head -1
+  local workdir
+  workdir="$(mktemp -d)"
+  scratch_dirs+=("$workdir")
+  g++ -std=c++17 -Wall -Wextra -Isrc -c src/overseer_decisions.cpp -o "$workdir/overseer_decisions.o"
+  export CXX=g++
+  export OVERSEER_DECISIONS_OBJECT="$workdir/overseer_decisions.o"
+
   python3 -B tests/replay_exit_hearth_finalization.py
   python3 -B tests/replay_travel_claim_cache.py
   python3 -B tests/replay_main_tank_cache.py
@@ -102,21 +117,9 @@ run_decisions() {
     echo "== decisions: MySQL migration replay skipped (OVERSEER_MYSQL_REPLAY unset)"
   fi
 
-  # Compiled once, not once per test: the file is over sixteen thousand lines,
-  # and compiling it per test once took 9 min 58 s of CI's 10-minute limit.
-  # -Wall -Wextra because this translation unit's warnings are not drowned out
-  # by a core's. No include path into a core: if an AzerothCore type gets into
-  # the decisions, this stops compiling, which is half of what it tests. An
-  # empty tests/ fails rather than passing vacuously.
   echo "== decisions: compile and run"
-  g++ --version | head -1
   shopt -s nullglob
   local found=0 test_src name
-  local workdir
-  workdir="$(mktemp -d)"
-  scratch_dirs+=("$workdir")
-  # Compiled once and linked into every test, as check.decisions.yml does.
-  g++ -std=c++17 -Wall -Wextra -Isrc -c src/overseer_decisions.cpp -o "$workdir/overseer_decisions.o"
   # tests/WindowContaminationTest.cpp predates the test_*.cpp naming and keeps
   # its old name, so the loop names it by hand; anything matching the glob
   # needs no line here.
@@ -128,6 +131,9 @@ run_decisions() {
     "$workdir/$name"
   done
   test "$found" = 1 || { echo "no tests/test_*.cpp found" >&2; return 1; }
+  if [ "${OVERSEER_MYSQL_REPLAY:-}" = 1 ]; then
+    python3 -B tests/replay_raid_first_clear_evidence.py "$workdir/test_raid_first_clear_evidence"
+  fi
 }
 
 run_adapter() {

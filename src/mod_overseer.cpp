@@ -4410,17 +4410,46 @@ void RecordLootWon(Player* looter, OverseerDecisions::LootedItem const& noted, u
                OverseerDecisions::LootWonDetail(via, count, source), extra);
 }
 
+// Record the first final-boss kill for the guild leading this raid. The
+// leader must be present in this exact copy of the instance.
+void RecordRaidFirstClear(Player* killer, Creature* killed, Map const* map)
+{
+    uint32 const mapId = map->GetId();
+    uint32 const bossEntry = killed->GetEntry();
+    if (!map->IsRaid() || !OverseerDecisions::RaidFinalBossKeyword(mapId, bossEntry))
+        return;
+    Group* const group = killer->GetGroup();
+    if (!group || !group->isRaidGroup())
+        return;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* const leader = ref->GetSource();
+        if (leader && leader->GetGUID() == group->GetLeaderGUID() &&
+            leader->IsInWorld() && leader->FindMap() == map)
+        {
+            std::string const sql = OverseerDecisions::RaidFirstClearEvidenceSql(
+                mapId, bossEntry, leader->GetGuildId());
+            if (!sql.empty())
+                CharacterDatabase.Execute(sql.c_str());
+            return;
+        }
+    }
+}
+
 // A BOSS'S DEATH, TOLD APART FROM ANY OTHER CREATURE'S (#971). The core's own
 // encounter list for the map is asked first, the same DungeonEncounter.dbc rows
 // that credit the run's encounter mask (MapEncounterMask), then the template's
 // dungeon-boss flag. Both are static data, safe to read on a map thread.
 void RecordBossKill(Player* killer, Creature* killed)
 {
-    if (!killer || !killed || !OnRoster(killer->GetName()))
+    if (!killer || !killed)
         return;
     Map const* map = killed->FindMap();
     bool const inDungeon = map && map->IsDungeon();
     if (!inDungeon)
+        return;
+    RecordRaidFirstClear(killer, killed, map);
+    if (!OnRoster(killer->GetName()))
         return;
     std::string encounterName;
     bool credited = false;
