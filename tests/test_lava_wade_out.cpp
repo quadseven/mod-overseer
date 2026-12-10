@@ -38,8 +38,13 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
+using OverseerDecisions::ActiveWadeRepeats;
 using OverseerDecisions::HeldStillFacts;
+using OverseerDecisions::LegCrossesLethalLiquid;
+using OverseerDecisions::LegLineCrossesLethalLiquid;
+using OverseerDecisions::MayResumeAfterWade;
 using OverseerDecisions::PickWadeOut;
 using OverseerDecisions::PickWadeOutRepeat;
 using OverseerDecisions::RetakeTheHold;
@@ -307,6 +312,77 @@ int main()
     Check("a repeat with a zero stride finds nothing",
           PickWadeOutRepeat(0.f, 0.f, 128.f, 60.f, 0.f, 16, 3, lake).found, false);
 
+    // RESUMING A TRAVEL LEG AFTER WADE-OUT REPEATS (#1834).
+    Check("no earlier wade carries zero active repeats",
+          ActiveWadeRepeats(false, 0, 60, 3) == 0, true);
+    Check("active repeats are kept inside the window",
+          ActiveWadeRepeats(true, 20, 60, 3) == 3, true);
+    Check("active repeats are kept on the window boundary",
+          ActiveWadeRepeats(true, 60, 60, 3) == 3, true);
+    Check("active repeats expire after the window",
+          ActiveWadeRepeats(true, 61, 60, 3) == 0, true);
+    Check("active repeats clear on a backwards clock",
+          ActiveWadeRepeats(true, -1, 60, 3) == 0, true);
+
+    Check("empty sample list does not cross lethal liquid",
+          LegCrossesLethalLiquid(std::vector<bool>{}), false);
+    Check("all-dry samples do not cross lethal liquid",
+          LegCrossesLethalLiquid(std::vector<bool>{false, false, false}), false);
+    Check("any lethal sample marks the leg as crossing lethal liquid",
+          LegCrossesLethalLiquid(std::vector<bool>{false, true, false}), true);
+
+    // Straight-line sampling across a lava lake vs along dry ground.
+    Check("a straight leg across the lake crosses lethal liquid",
+          LegLineCrossesLethalLiquid(-50.f, 0.f, 134.f, 50.f, 0.f, 134.f, 4.f, 10.f, 250.f, lake),
+          true);
+    Check("a straight leg on dry ground outside the lake does not cross lethal liquid",
+          LegLineCrossesLethalLiquid(-50.f, 50.f, 134.f, 50.f, 50.f, 134.f, 4.f, 10.f, 250.f, lake),
+          false);
+    Check("a zero-span leg does not cross lethal liquid",
+          LegLineCrossesLethalLiquid(50.f, 0.f, 134.f, 50.f, 0.f, 134.f, 4.f, 10.f, 250.f, lake),
+          false);
+    Check("a zero sample stride refuses nothing",
+          LegLineCrossesLethalLiquid(-50.f, 0.f, 134.f, 50.f, 0.f, 134.f, 0.f, 10.f, 250.f, lake),
+          false);
+    Check("an unmeasurable hole is not called lethal",
+          LegLineCrossesLethalLiquid(-50.f, 0.f, 134.f, 50.f, 0.f, 134.f, 4.f, 10.f, 250.f, holey),
+          false);
+    Check("maxSpanYards bounds how far ahead the straight leg is sampled",
+          LegLineCrossesLethalLiquid(-100.f, 0.f, 134.f, 100.f, 0.f, 134.f, 4.f, 10.f, 40.f, lake),
+          false);
+    Check("a longer maxSpanYards reaches the lake and flags it",
+          LegLineCrossesLethalLiquid(-100.f, 0.f, 134.f, 100.f, 0.f, 134.f, 4.f, 10.f, 80.f, lake),
+          true);
+
+    // At the repeat cap (3), a lava-crossing leg is refused and a dry leg is allowed;
+    // below the cap, behaviour is unchanged.
+    Check("at the cap a lava-crossing leg is not resumed",
+          MayResumeAfterWade(3, 3, true), false);
+    Check("above the cap a lava-crossing leg is not resumed",
+          MayResumeAfterWade(4, 3, true), false);
+    Check("at the cap a dry leg is allowed",
+          MayResumeAfterWade(3, 3, false), true);
+    Check("below the cap (0) a lava-crossing leg is unchanged",
+          MayResumeAfterWade(0, 3, true), true);
+    Check("below the cap (2) a lava-crossing leg is unchanged",
+          MayResumeAfterWade(2, 3, true), true);
+    Check("below the cap (2) a dry leg is allowed",
+          MayResumeAfterWade(2, 3, false), true);
+    Check("a zero cap leaves behaviour unchanged",
+          MayResumeAfterWade(3, 0, true), true);
+
+    // Combined scenario: character on dry ground west of the lake after repeat 3.
+    bool const acrossLake = LegLineCrossesLethalLiquid(
+        -50.f, 0.f, 134.f, 50.f, 0.f, 134.f, 4.f, 10.f, 250.f, lake);
+    bool const alongShore = LegLineCrossesLethalLiquid(
+        -50.f, 0.f, 134.f, -50.f, 60.f, 134.f, 4.f, 10.f, 250.f, lake);
+    Check("at repeat 3 the leg back across the lake is refused",
+          MayResumeAfterWade(3, 3, acrossLake), false);
+    Check("at repeat 3 a dry leg along the shore is resumed",
+          MayResumeAfterWade(3, 3, alongShore), true);
+    Check("at repeat 2 the same leg across the lake is not blocked yet",
+          MayResumeAfterWade(2, 3, acrossLake), true);
+
     // THE ADAPTER ASKS THE RULE, from each place that can hold a character.
     std::ifstream source("src/mod_overseer.cpp");
     if (!source)
@@ -364,6 +440,25 @@ int main()
           true);
     Check("and drops it nowhere else", driveBody.find("_wadeLast.erase(") ==
                                            driveBody.rfind("_wadeLast.erase("), true);
+
+    // THE TRAVEL DRIVE GATES RESUMPTION AT THE WADE REPEAT CAP (#1834).
+    std::size_t const travel = text.find("void DriveTravel()");
+    std::size_t const travelEnd =
+        travel == std::string::npos ? travel : text.find("EndTravelPoll(stillAimed);", travel);
+    std::string const travelBody =
+        travel == std::string::npos || travelEnd == std::string::npos
+            ? std::string()
+            : text.substr(travel, travelEnd - travel);
+    Check("the travel drive reads active wade repeats through the shared decision",
+          Has(travelBody, "OverseerDecisions::ActiveWadeRepeats("), true);
+    Check("the travel drive asks MayResumeAfterWade before resuming a leg",
+          Has(travelBody, "OverseerDecisions::MayResumeAfterWade("), true);
+    Check("the travel drive samples the leg with LegLineCrossesLethalLiquid",
+          Has(travelBody, "OverseerDecisions::LegLineCrossesLethalLiquid("), true);
+    Check("the travel drive holds on dry ground without interrupting an active wade-out",
+          Has(travelBody, "if (!FeetInLethalLiquid(bot) && !_wadeIssuedAt.count(name))\n"
+                          "                                StopRefusedWalk(bot, botAI);"),
+          true);
 
     if (failures)
     {

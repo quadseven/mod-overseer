@@ -9,11 +9,14 @@ import tempfile
 from replay_run_family import function
 
 ROOT = Path(__file__).resolve().parents[1]
+decisions = Path(os.environ.get("OVERSEER_DECISIONS_OBJECT", ROOT / "src/overseer_decisions.cpp"))
 source = Path(os.environ.get("OVERSEER_REPLAY_SOURCE", ROOT / "src/mod_overseer.cpp")).read_text()
 start = source.index("                OverseerDecisions::ErrandDeathToll toll;")
 end = source.index("                // THE SECOND REASON", start)
 methods = [
     "    bool Claim(std::string const& name,",
+    "    bool ClaimReArmsRefusal(std::string const& name,",
+    "    uint32_t LethalStrikes(std::string const& name,",
     "    bool RunOwns(std::string const& name,",
     "    bool ErrandLetGo(std::string const& name,",
     "    bool HoldsLanding(std::string const& name,",
@@ -25,7 +28,7 @@ methods = [
     "    void ReleaseImpl(std::string const& name,",
     "    void Release(std::string const& name,",
 ]
-types = ["    struct Refusal\n", "    struct ErrandEnd\n", "    struct Landing\n",
+types = ["    struct Refusal\n", "    struct LethalStrike\n","    struct ErrandEnd\n", "    struct Landing\n",
          "    struct RememberedCounterArrival\n", "    struct LastWrite\n"]
 harness = (ROOT / "tests/fixtures/errand_death_owner/replay.cpp").read_text()
 harness = harness.replace("// BOOK_TYPES", "\n".join(function(source, t) + ";" for t in types))
@@ -39,7 +42,7 @@ with tempfile.TemporaryDirectory() as directory:
     compiler = shutil.which(os.environ.get("CXX", "c++"))
     subprocess.run(
         [compiler, "-std=c++17", "-Wall", "-Wextra", "-I" + str(ROOT / "src"),
-         str(ROOT / "src/overseer_decisions.cpp"), str(cpp), "-o", str(binary)],
+         str(decisions), str(cpp), "-o", str(binary)],
         check=True, timeout=60,
     )
     subprocess.run([str(binary)], check=True, timeout=5)

@@ -23,6 +23,9 @@
  *   - THE BANKER CHOICE IS DETERMINISTIC. Interactable before not, nearest
  *     before farther, lowest id on a tie, and nothing at all when the only
  *     bankers in reach are ones the character may not talk to.
+ *   - A BIGGER SACK SWAPS OUT ONLY A SMALLER EMPTY GENERAL BAG (#1857), and
+ *     only once no bought position is open: a bag with items, a specialised
+ *     bag, a bag at least as large or an unbought position is never chosen.
  *
  * Compiled against src/overseer_decisions.cpp and NOTHING ELSE, like its
  * siblings: if a core type ever gets into one of these decisions this stops
@@ -38,12 +41,14 @@
 #include <vector>
 
 using OverseerDecisions::BANK_BAG_POSITIONS;
+using OverseerDecisions::BankBagHeld;
 using OverseerDecisions::BankerCandidate;
 using OverseerDecisions::FirstOpenBankBagPosition;
 using OverseerDecisions::BankRequest;
 using OverseerDecisions::BankVerb;
 using OverseerDecisions::NearestBanker;
 using OverseerDecisions::ParseBankRequest;
+using OverseerDecisions::SmallerBankBagToSwap;
 
 namespace
 {
@@ -186,9 +191,51 @@ void APlacedBagGoesToTheFirstOpenBoughtPosition()
     CheckOpen("more than seven bought reads as seven", 9, {true, true, true, true, true, true, false}, 6);
 }
 
+// A BIGGER SACK INTO AN OCCUPIED POSITION (#1857): only when no bought position
+// is open, only an empty general bag with fewer slots than the incoming one,
+// the smallest of those, the lowest position on a tie.
+void CheckSwap(char const* why, uint32_t bought, std::array<BankBagHeld, BANK_BAG_POSITIONS> held,
+               uint32_t incomingSlots, int want)
+{
+    int const got = SmallerBankBagToSwap(bought, held, incomingSlots);
+    if (got == want)
+        return;
+    std::printf("FAIL bank bag to swap (%s): got %d, wanted %d\n", why, got, want);
+    ++failures;
+}
+
+void ABiggerSackReplacesTheSmallestEmptyGeneralBag()
+{
+    BankBagHeld const none{};
+    BankBagHeld const six{true, true, true, 6};
+    BankBagHeld const eight{true, true, true, 8};
+    BankBagHeld const ten{true, true, true, 10};
+    BankBagHeld const twelve{true, true, true, 12};
+    BankBagHeld const sixWithItems{true, false, true, 6};
+    BankBagHeld const sixSpecialised{true, true, false, 6};
+
+    CheckSwap("nothing bought", 0, {}, 12, -1);
+    CheckSwap("an open bought position goes first", 2, {six, none}, 12, -1);
+    CheckSwap("an open position goes first even after it", 3, {six, eight, none}, 12, -1);
+    CheckSwap("the only bought bag, smaller", 1, {six}, 12, 0);
+    CheckSwap("the smallest of several smaller bags", 3, {ten, six, eight}, 12, 1);
+    CheckSwap("a tie goes to the lowest position", 3, {eight, six, six}, 12, 1);
+    CheckSwap("a bag as large as the incoming one is kept", 1, {twelve}, 12, -1);
+    CheckSwap("a bag larger than the incoming one is kept", 1, {twelve}, 10, -1);
+    CheckSwap("only the smaller one of mixed sizes", 2, {twelve, ten}, 12, 1);
+    CheckSwap("a bag with items in it is never chosen", 1, {sixWithItems}, 12, -1);
+    CheckSwap("a smallest bag with items gives way to a larger empty one", 2, {sixWithItems, ten}, 12, 1);
+    CheckSwap("a specialised bag is never chosen", 1, {sixSpecialised}, 12, -1);
+    CheckSwap("a smallest specialised bag gives way to a general one", 2, {sixSpecialised, eight}, 12, 1);
+    CheckSwap("an unbought position is never chosen", 1, {twelve, six}, 12, -1);
+    CheckSwap("more than seven bought reads as seven", 9, {ten, ten, ten, ten, ten, ten, six}, 12, 6);
+    CheckSwap("an incoming bag of no slots replaces nothing", 1, {six}, 0, -1);
+}
+
 int main()
 {
     APlacedBagGoesToTheFirstOpenBoughtPosition();
+    ABiggerSackReplacesTheSmallestEmptyGeneralBag();
     TheThreeVerbsParse();
     BlanksDoNotMatter();
     TheWrongTextIsRefusedByName();

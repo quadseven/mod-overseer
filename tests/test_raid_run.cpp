@@ -211,19 +211,35 @@ void ThePrePullHoldIsWiredIntoTheRun()
           Has(body, "cannot log pre-pull"));
     Check("the hold is gated on the boss decision",
           Has(body, "RaidPullRepairDecision(bossesDone, false, 0, 300) !=\n"
-                    "                    OverseerDecisions::RaidPullRepairAction::Ignore"));
-    Check("the hold reads every seat", Has(body, "RaidPullRepairForSeats("));
-    Check("each seat steps through the seat decision", Has(body, "RaidPullSeatRepairStep("));
-    Check("the wall clock is read once per poll",
-          Has(body, "long const heldNow = long(std::time(nullptr) - run.repairHoldSince);"));
+                    "                                  OverseerDecisions::RaidPullRepairAction::Ignore"));
+    Check("the run delegates the hold to the prep gates module (#1840)",
+          Has(body, "OverseerDecisions::RaidPrepGateKind::PrePull") &&
+              Has(body, "StepPrepGates(run.prep, pull)"));
+    Check("the brain change is the module's answer",
+          Has(body, "bool const shouldPause = pullEffects.pauseBrain;"));
     Check("a seat at a repairer pays through the ordinary verb",
-          Has(body, "DoRepair(member, \"all\", status, evidence)"));
-    Check("a seat that cannot pay is logged", Has(body, "could not repair '{}'"));
+          Has(source, "answer = DoRepair(member, \"all\", status, evidence);"));
+    Check("a seat that cannot pay is logged", Has(source, "could not repair '{}'"));
+
+    // The pull's decisions live in the module: the hold reads every seat, each
+    // seat steps through the seat decision, the clock is read once per poll,
+    // and the brain pauses only while held and not timed out.
+    std::ifstream moduleIn("src/overseer_raid_prep_gates.h");
+    std::stringstream moduleText;
+    moduleText << moduleIn.rdbuf();
+    std::string const module = moduleText.str();
+    std::size_t const pullAt = module.find("inline RaidPrepEffects StepPrePullGates(");
+    Check("the module's pre-pull gate exists", pullAt != std::string::npos);
+    std::string const pull = pullAt == std::string::npos ? "" : module.substr(pullAt);
+    Check("the hold reads every seat", Has(pull, "RaidPullRepairForSeats("));
+    Check("each seat steps through the seat decision", Has(pull, "RaidPullSeatRepairStep("));
+    Check("the wall clock is read once per poll",
+          Has(pull, "long const held = long(reading.now - state.prePullSince);"));
     Check("the end of the hold is logged as a timeout or as complete",
-          Has(body, "timed out after 300 seconds") &&
-              Has(body, "complete - every seat is at or above"));
+          Has(pull, "timed out after 300 seconds") &&
+              Has(pull, "complete - every seat is at or above"));
     Check("the brain pauses only while held and not timed out",
-          Has(body, "bool const shouldPause = repairHold && !repairHoldTimedOut;"));
+          Has(pull, "bool const shouldPause = effects.hold && !holdTimedOut;"));
 }
 
 void CheckString(char const* what, std::string const& got, std::string const& want)
@@ -315,12 +331,19 @@ void TheConsumableUseIsWiredIntoThePullHold()
     Check("the consumable pass exists", at != std::string::npos);
     std::size_t const end = at == std::string::npos ? at : source.find("RaidClearStall(", at);
     std::string const body = end == std::string::npos ? "" : source.substr(at, end - at);
-    Check("the pass reads the decision", Has(body, "RaidSeatConsumableStep("));
-    Check("the pass holds the pull", Has(body, "consumableHold = true;"));
     Check("a use is logged with the boss",
           Has(body, "overseer: raid run for family '{}': {} used {} before {}"));
-    Check("nothing to use is logged", Has(body, "has nothing to use"));
-    Check("the hold includes the consumable pass", Has(body, "consumableHold;"));
+    Check("a busy seat has not tried the item",
+          Has(body, "run.prep.consumableTried[effect.name].insert(effect.itemEntry);"));
+    // The decision, the hold, and the once-only line live in the module (#1840).
+    std::ifstream moduleIn("src/overseer_raid_prep_gates.h");
+    std::stringstream moduleText;
+    moduleText << moduleIn.rdbuf();
+    std::string const module = moduleText.str();
+    Check("the pass reads the decision", Has(module, "RaidSeatConsumableStep("));
+    Check("the pass holds the pull", Has(module, "consumableHold = true;"));
+    Check("nothing to use is logged", Has(module, "has nothing to use"));
+    Check("the hold includes the consumable pass", Has(module, "consumableHold;"));
     Check("the use goes through the core handler",
           source.find("session->HandleUseItemOpcode(raw);",
                       source.find("static char const* UseRaidConsumable")) != std::string::npos);
@@ -501,6 +524,121 @@ void AssembleWaitsForTheRaidThenForNobodyForever()
     facts.heldSeconds = 60;
     RaidRunStep const latecomers = StepRaidRun(RaidRunPhase::Assemble, facts);
     Check("a seat that logged in during ASSEMBLE is still invited", latecomers.form);
+}
+
+void AHeadThatNeverReachesStagingLeavesAssembleWithoutEndingTheOrder()
+{
+    RaidRunFacts facts = Ready();
+    facts.headAssembled = false;
+    facts.assembled = 37;
+    facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS - 1;
+    RaidRunStep const walking = StepRaidRun(RaidRunPhase::Assemble, facts);
+    CheckPhase("the head still has the ordinary approach window", walking.phase,
+               RaidRunPhase::Assemble);
+    Check("the approach is still aimed at staging", walking.aimStaging);
+
+    facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS;
+    RaidRunStep const timedOut = StepRaidRun(RaidRunPhase::Assemble, facts);
+    CheckPhase("the missed approach enters the recovery phase", timedOut.phase,
+               RaidRunPhase::Restage);
+    Check("a head missing the staging deadline leaves ASSEMBLE without ending the order",
+          timedOut.phase != RaidRunPhase::Assemble && timedOut.phase != RaidRunPhase::Idle &&
+              !timedOut.release && !timedOut.quorumEnds);
+    Check("only the failed head travel aim is retired", timedOut.releaseHeadAim);
+    Check("the failed approach stops walking the head and seats",
+          !timedOut.aimStaging && !timedOut.aimSeats);
+    Check("the recovery reason names the missing head and staging point",
+          std::string(timedOut.why).find("head") != std::string::npos &&
+              std::string(timedOut.why).find("staging") != std::string::npos);
+
+    facts.awayOnOtherMap = 1;
+    facts.heldSeconds = RaidAssembleWaitSeconds(1) - 1;
+    CheckPhase("an overseas seat extends the head approach window",
+               StepRaidRun(RaidRunPhase::Assemble, facts).phase,
+               RaidRunPhase::Assemble);
+    facts.heldSeconds = RaidAssembleWaitSeconds(1);
+    CheckPhase("the extended deadline is still bounded",
+               StepRaidRun(RaidRunPhase::Assemble, facts).phase,
+               RaidRunPhase::Restage);
+
+    facts.awayOnOtherMap = 0;
+    facts.headApproachFailures = 1; // the adapter counted the first deadline
+    facts.heldSeconds = OverseerDecisions::RAID_HEAD_RESTAGE_WAIT_SECONDS - 1;
+    RaidRunStep const resting = StepRaidRun(RaidRunPhase::Restage, facts);
+    CheckPhase("restaging waits before retrying the failed route", resting.phase,
+               RaidRunPhase::Restage);
+    Check("the quiet recovery has no repeated aim or raid release",
+          !resting.aimStaging && !resting.aimSeats && !resting.releaseHeadAim &&
+              !resting.release);
+    Check("the raid does not own its party while it rests",
+          !OverseerDecisions::RaidRunOwnsTheParty(RaidRunPhase::Restage));
+    CheckString("the timeline names the recovery phase",
+                OverseerDecisions::RaidRunPhaseName(RaidRunPhase::Restage), "RESTAGE");
+
+    facts.heldSeconds = OverseerDecisions::RAID_HEAD_RESTAGE_WAIT_SECONDS;
+    RaidRunStep const retry = StepRaidRun(RaidRunPhase::Restage, facts);
+    CheckPhase("the retry returns to assembly after the recovery wait", retry.phase,
+               RaidRunPhase::Assemble);
+    Check("the same raid begins a fresh head and seat approach",
+          retry.aimStaging && retry.aimSeats && !retry.release);
+
+    facts.headApproachFailures =
+        OverseerDecisions::RAID_HEAD_APPROACH_MAX_FAILURES - 1;
+    facts.now = 86340; // 23:59 UTC: the capped retry is named on the next day
+    facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS;
+    RaidRunStep const lastMiss = StepRaidRun(RaidRunPhase::Assemble, facts);
+    CheckPhase("the last missed approach still leaves ASSEMBLE", lastMiss.phase,
+               RaidRunPhase::Restage);
+    Check("the last miss keeps the order and lineup without another aim",
+          !lastMiss.release && !lastMiss.aimStaging && !lastMiss.aimSeats);
+    CheckString("the budget's last miss names the cap and the next retry",
+                lastMiss.why,
+                "the head missed staging on all 3 walks the cap allows; the raid "
+                "order and lineup stand and the door walk retries after a two-hour rest");
+
+    facts.headApproachFailures =
+        OverseerDecisions::RAID_HEAD_APPROACH_MAX_FAILURES;
+    facts.now = 86640; // entered RESTAGE when the budget was spent at 86340
+    facts.heldSeconds = 5 * 60;
+    RaidRunStep const held = StepRaidRun(RaidRunPhase::Restage, facts);
+    CheckPhase("the capped hold still rests before it retries", held.phase,
+               RaidRunPhase::Restage);
+    Check("the capped hold keeps the order and raid without another aim",
+          !held.release && !held.releaseHeadAim && !held.aimStaging &&
+              !held.aimSeats);
+    CheckString("the capped hold says the entry poll's words, so the log says it once",
+                held.why, std::string(lastMiss.why));
+
+    facts.now = 93540;
+    facts.heldSeconds = OverseerDecisions::RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS;
+    RaidRunStep const cappedRetry = StepRaidRun(RaidRunPhase::Restage, facts);
+    CheckPhase("the capped rest ends and the door walk retries", cappedRetry.phase,
+               RaidRunPhase::Assemble);
+    Check("the capped retry walks the same raid and keeps the order",
+          cappedRetry.aimStaging && cappedRetry.aimSeats && !cappedRetry.release &&
+              !cappedRetry.releaseHeadAim && !cappedRetry.quorumEnds);
+
+    facts.now = 129540;
+    facts.heldSeconds = 12 * 60 * 60; // hours past the capped rest
+    RaidRunStep const retried = StepRaidRun(RaidRunPhase::Restage, facts);
+    CheckPhase("a bad route still retries on a longer rest after its retry budget",
+               retried.phase, RaidRunPhase::Assemble);
+    Check("the retry after the long rest aims the same walk with the order kept",
+          retried.aimStaging && retried.aimSeats && !retried.release &&
+              !retried.releaseHeadAim);
+
+    facts.headAssembled = true;
+    facts.assembled = facts.inWorld;
+    facts.heldSeconds = 12 * 60 * 60;
+    CheckPhase("a head manually reaching staging resumes the capped raid",
+               StepRaidRun(RaidRunPhase::Restage, facts).phase,
+               RaidRunPhase::Assemble);
+    facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS - 1;
+    RaidRunStep const arrived = StepRaidRun(RaidRunPhase::Assemble, facts);
+    CheckPhase("a head arriving before the deadline enters normally", arrived.phase,
+               RaidRunPhase::Enter);
+    Check("the ordinary entry knocks members and keeps the raid", arrived.knockMembers &&
+          !arrived.release && !arrived.releaseHeadAim);
 }
 
 // #1703: a head already at the staging point is not re-claimed every poll.
@@ -1061,12 +1199,18 @@ void TheAdapterLogsAndWalksTheBagGate()
     std::stringstream text;
     text << in.rdbuf();
     std::string const source = text.str();
-    Check("the adapter logs each seat's free slots",
-          Has(source, "overseer: raid run for family '{}': free slots {} {}"));
     Check("the adapter reads the gate's floor from config",
           Has(source, "Overseer.Raid.FreeSlotFloor"));
-    Check("each seat steps through the bag decision", Has(source, "RaidSeatBagStep("));
-    Check("the pull hold reads every seat", Has(source, "RaidBagHold("));
+    Check("the adapter delegates the bag gate to the prep gates module (#1840)",
+          Has(source, "OverseerDecisions::RaidPrepGateKind::BagRoom"));
+    std::ifstream moduleIn("src/overseer_raid_prep_gates.h");
+    std::stringstream moduleText;
+    moduleText << moduleIn.rdbuf();
+    std::string const module = moduleText.str();
+    Check("the gate logs each seat's free slots",
+          Has(module, "\"': free slots \" + seat.name + \" \" +"));
+    Check("each seat steps through the bag decision", Has(module, "RaidSeatBagStep("));
+    Check("the pull hold reads every seat", Has(module, "RaidBagHold("));
 }
 
 void TheAdapterArmsTheRunsWing()
@@ -1088,6 +1232,22 @@ void TheAdapterArmsTheRunsWing()
           Has(text, "RaidClearProgress(*door, slots)"));
 }
 
+// RaidRunOwnsTheParty: false for IDLE, FORM and RESTAGE, true for every
+// phase past FORM. This must fail on current main, where RESTAGE still owns
+// the party.
+void RaidRunOwnsThePartyIsFalseInRestage()
+{
+    Check("IDLE does not own the party", !RaidRunOwnsTheParty(RaidRunPhase::Idle));
+    Check("FORM does not own the party", !RaidRunOwnsTheParty(RaidRunPhase::Form));
+    Check("RESTAGE does not own the party",
+          !RaidRunOwnsTheParty(RaidRunPhase::Restage));
+    Check("ASSEMBLE owns the party", RaidRunOwnsTheParty(RaidRunPhase::Assemble));
+    Check("ENTER owns the party", RaidRunOwnsTheParty(RaidRunPhase::Enter));
+    Check("HOLD owns the party", RaidRunOwnsTheParty(RaidRunPhase::Hold));
+    Check("CLEAR owns the party", RaidRunOwnsTheParty(RaidRunPhase::Clear));
+    Check("RECOVER owns the party", RaidRunOwnsTheParty(RaidRunPhase::Recover));
+}
+
 int main()
 {
     TheRepairFloorIsStrictAndConfigurable();
@@ -1104,6 +1264,7 @@ int main()
     AnOrderFormsFirstAndKeepsFormingWhileSeatsCanJoin();
     AFormedRaidUnderTheQuorumHoldsInFormAndSaysSo();
     AssembleWaitsForTheRaidThenForNobodyForever();
+    AHeadThatNeverReachesStagingLeavesAssembleWithoutEndingTheOrder();
     AHeadAtTheStagingPointIsNotWalkedAgain();
     TheHeadWaitLogNamesTheQuorumAndResetsAfterEachWait();
     FarHeldSeatsDoNotKeepAnOtherwiseAssembledRaidWaiting();
@@ -1124,6 +1285,7 @@ int main()
     TheAdapterArmsTheRunsWing();
     TheFreeSlotFloorDecidesWhoIsSentToFreeRoom();
     TheAdapterLogsAndWalksTheBagGate();
+    RaidRunOwnsThePartyIsFalseInRestage();
 
     if (failures)
     {

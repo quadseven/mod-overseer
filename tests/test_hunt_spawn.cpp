@@ -281,6 +281,34 @@ void ThePollDecidesTheNextMove()
                             Is(D::HuntStepWord(D::HuntStep::NoDrop), "nodrop"));
 }
 
+void AKeptQuestItemNamesItsWall()
+{
+    D::HuntQuestSlotFacts f;
+    Check("a quest nobody holds is the first wall",
+          Is(D::HuntQuestSlotWhy(f), "no quest in the log needs it"));
+    f.questNeedsIt = true;
+    Check("then the core's own permission",
+          Is(D::HuntQuestSlotWhy(f), "the core does not allow this character the item"));
+    f.allowed = true;
+    Check("then the corpse's list for this looter",
+          Is(D::HuntQuestSlotWhy(f), "it is not on this character's quest loot list"));
+    f.listed = true;
+    f.slotLooted = true;
+    Check("then a slot already marked looted",
+          Is(D::HuntQuestSlotWhy(f), "its slot is already marked looted"));
+    f.slotLooted = false;
+    Check("then bag room", Is(D::HuntQuestSlotWhy(f), "no bag can store it"));
+    f.bagHasRoom = true;
+    Check("with no wall the take itself is named",
+          Is(D::HuntQuestSlotWhy(f), "it was listed, allowed and storable, and the take left it"));
+
+    std::string const adapter = ReadFile("src/mod_overseer.cpp");
+    Check("adapter names the wall after the takes",
+          adapter.find("HuntSayQuestItemsKept(who, corpse, before);") != std::string::npos);
+    Check("adapter says when no window followed the open",
+          adapter.find("and no loot window ") != std::string::npos);
+}
+
 void TheAdapterAndTheConfAreWired()
 {
     std::string const adapter = ReadFile("src/mod_overseer.cpp");
@@ -313,6 +341,7 @@ int main()
     EachGateWallRefusesByName();
     RefusalsSayWhetherToAskAgain();
     ThePollDecidesTheNextMove();
+    AKeptQuestItemNamesItsWall();
     TheAdapterAndTheConfAreWired();
     if (failures)
     {
