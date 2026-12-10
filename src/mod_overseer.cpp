@@ -83531,6 +83531,19 @@ private:
                              "after {}ms",
                              check.id, check.targetName, check.ev.from.mapId,
                              check.ev.now.mapId, check.ev.waitedMs);
+                    // A LANDED HEARTH INVALIDATES A HOLD PLACED ON WHERE IT
+                    // STOOD (wow-overseer#3183). A stranded member's "too far
+                    // to walk back" hold is measured from the spot it stood on.
+                    // The strand-hearth escalation in the app sends it home
+                    // precisely so a flight can carry it from there, but the
+                    // hold kept it standing at its bind until its fifteen-minute
+                    // retry, so the flight was never asked for. The module's own
+                    // lethal-leg hearth already ends the hold on landing for the
+                    // same reason. End it here for every hearth that lands, and
+                    // let the next party poll judge the catch-up from the bind.
+                    EndFarHold(check.targetName,
+                               "its hearthstone landed somewhere new, so the catch-up "
+                               "leg is judged again from there (wow-overseer#3183)");
                     // Home on a deck of Acherus, a death knight settles at its
                     // bind point for its next row (2026-10-09).
                     SettleOnTheDeck(bot, "hearth");
