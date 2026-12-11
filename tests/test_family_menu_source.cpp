@@ -186,7 +186,7 @@ int main()
     // Every page is built in Open, and only after its gate.
     std::string const open = Between(region, "void Open(Player* viewer, D::FamilyMenuChoice const& choice)",
                                      "}  // namespace OverseerFamilyMenu");
-    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 4,
+    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 5,
           "every page is built in Open");
     Check(InOrder(open, {"D::FamilyMenuViewerGate(GateReading(viewer, nullptr, 0))",
                          "if (refusal != D::FamilyMenuRefusal::None)", "ShowRefusal(viewer, refusal, choice);",
@@ -216,6 +216,29 @@ int main()
     Check(Has(gear, "item->GetUInt32Value(ITEM_FIELD_DURABILITY)") &&
               Has(gear, "item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY)"),
           "the Gear producer reads durability and its maximum from the item's fields");
+
+    // THE OVERVIEW SECTION (#1892): first in the section list, opened after
+    // the gate, and read from a const member so the producer can only read.
+    Check(Has(sectionList, "return {\n        FamilyMenuRow{\"Overview\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Overview)},"),
+          "Overview is first in each member's section list");
+    Check(InOrder(open, {"D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member))", "ShowRefusal(",
+                         "case D::FamilyMenuSection::Overview:", "D::FamilyMenuBuildPage(",
+                         "D::FamilyMenuOverviewRows(OverviewFacts(target, locale))"}),
+          "the Overview page is gated, then built from the Overview producer");
+    std::string const overview = Between(region, "D::FamilyOverview OverviewFacts(", "struct Line");
+    Check(Has(overview, "OverviewFacts(Player const* member, LocaleConstant locale)"),
+          "the Overview producer takes the member as const");
+    for (char const* read : {"member->GetLevel()", "member->getClass()", "member->getRace()",
+                             "OverseerWatch::AreaName(member->GetZoneId())", "member->GetMoney()",
+                             "member->GetHealth()", "member->GetMaxHealth()", "member->IsMaxLevel()",
+                             "member->GetUInt32Value(PLAYER_XP)", "member->GetUInt32Value(PLAYER_NEXT_LEVEL_XP)",
+                             "member->GetFreeInventorySpace()",
+                             "D::FamilyMenuBrokenGearCount(GearSlots(member, locale))"})
+        if (!Has(overview, read))
+        {
+            std::cerr << "FAIL the Overview producer does not read " << read << "\n";
+            ++failures;
+        }
 
     Check(InOrder(region, {"menu->GetGossipMenu().SetMenuId(D::FAMILY_MENU_GOSSIP_ID);",
                            "menu->SendGossipMenu(DEFAULT_GOSSIP_MESSAGE, viewer->GetGUID());"}),
