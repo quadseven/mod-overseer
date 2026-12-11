@@ -54247,6 +54247,7 @@ private:
                                OverseerDecisions::BerthLimits const& limits,
                                float& outX, float& outY, float& outZ)
     {
+        namespace W = OverseerDecisions::MoltenCoreWalkway;
         if (!map)
             return false;
         dtNavMesh const* const mesh = map->GetMapCollisionData().GetMMapData().GetNavMesh();
@@ -54266,7 +54267,7 @@ private:
             boundTo = nullptr;
             if (!ownQuery)
                 ownQuery.reset(dtAllocNavMeshQuery());
-            if (!ownQuery || dtStatusFailed(ownQuery->init(mesh, OverseerDecisions::QUERY_NODES)))
+            if (!ownQuery || dtStatusFailed(ownQuery->init(mesh, W::QUERY_NODES)))
                 return false;
             boundTo = mesh;
         }
@@ -54274,9 +54275,9 @@ private:
 
         // GROUND-ONLY FILTER: water, slime, magma and steep are not pier ground.
         dtQueryFilter filter;
-        filter.setIncludeFlags(OverseerDecisions::NAV_GROUND);
-        filter.setExcludeFlags(OverseerDecisions::NAV_WATER | OverseerDecisions::NAV_SLIME |
-                               OverseerDecisions::NAV_MAGMA | OverseerDecisions::NAV_GROUND_STEEP);
+        filter.setIncludeFlags(W::NAV_GROUND);
+        filter.setExcludeFlags(W::NAV_WATER | W::NAV_SLIME |
+                               W::NAV_MAGMA | W::NAV_GROUND_STEEP);
 
         // Probe at each deck level: the nearest ground polygon to the mooring
         // at that height, admitted through the tested `BerthFromGroundProbe`
@@ -54304,19 +54305,24 @@ private:
         return false;
     }
 
-    // READ ONCE, AND `read` IS SET BEFORE THE QUERIES RUN, for the survey's own
-    // reason: a realm without the tables must not retry every poll.
+    // READ ONCE, AND `read` IS SET ONLY WHEN THE CATALOGUE IS COMPLETE, for the
+    // survey's own reason: a realm without the tables must not retry every poll,
+    // and a map whose navmesh tile has not loaded must not leave a berthless
+    // stop behind. A first read that finds a tile unavailable is rebuilt until
+    // every stop can be probed, so a berthless result is never persisted for it.
     static std::vector<CrossingTransportInfo> const& ReadCrossingCatalogue()
     {
         static bool read = false;
         std::vector<CrossingTransportInfo>& catalogue = CrossingCatalogue();
         if (read)
             return catalogue;
-        read = true;
+        catalogue.clear();  // a previous read may have left an incomplete catalogue
 
         QueryResult transports = WorldDatabase.Query("SELECT entry FROM transports");
         if (!transports)
             return catalogue;
+
+        bool incomplete = false;  // a stop could not be probed because a tile was unavailable
 
         // The crew of every transport, from spawn data rather than live
         // passengers: a transport on an unloaded grid has not spawned its crew,
@@ -54430,6 +54436,20 @@ private:
                     // grounded by the map's own navmesh, admitted through the
                     // same `BerthFromGroundProbe` test `PickBerth` applies.
                     Map* const probeMap = sMapMgr->FindBaseMap(stop.mapId);
+                    // THE TILE MAY NOT BE LOADED ON THE FIRST READ. A map whose
+                    // navmesh tile has not arrived cannot be probed, and a
+                    // berthless stop must not be persisted for it: leave the
+                    // stop un-finalized, mark the catalogue incomplete, and
+                    // rebuild when the tile loads. A mesh that exists but holds
+                    // no pier ground is a real refusal and stays refused.
+                    dtNavMesh const* const probeMesh = probeMap
+                        ? probeMap->GetMapCollisionData().GetMMapData().GetNavMesh()
+                        : nullptr;
+                    if (!probeMap || !probeMesh)
+                    {
+                        incomplete = true;
+                        continue;
+                    }
                     float probeX{0.f}, probeY{0.f}, probeZ{0.f};
                     if (ProbeStopBerth(probeMap, stop.mooringX, stop.mooringY, decks, limits,
                                        probeX, probeY, probeZ))
@@ -54457,6 +54477,8 @@ private:
                      static_cast<uint32>(info.crew.size()));
             catalogue.push_back(std::move(info));
         } while (transports->NextRow());
+        if (!incomplete)
+            read = true;
         return catalogue;
     }
 
