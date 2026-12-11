@@ -30424,7 +30424,12 @@ private:
                     // regroup wait. Nothing new starts on this poll: the next
                     // one finds the family regrouping and waits for it.
                     // A fetch that ended at the foot limit is marked, so a
-                    // second one for the same member gathers (#1907).
+                    // second one for the same member gathers (#1907). The
+                    // two flags below are the two arrivals that are NOT the
+                    // foot limit (the gathered line, and beside the leader
+                    // for a lethal leg, #697): those gathered the member, so
+                    // the mark is cleared. Every other arrival is the foot
+                    // limit, and marks it.
                     if (facts.targetNeedsGathering || facts.targetHeldOffLethalLeg)
                         _fetchEndedAtFootLimit.erase(fetch.target);
                     else
