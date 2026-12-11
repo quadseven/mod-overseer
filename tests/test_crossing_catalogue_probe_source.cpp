@@ -107,11 +107,26 @@ int main()
               Has(catalogue,
                   "probeMesh->getTilesAt(tileX, tileY, &tileAtMooring, 1) > 0;"));
     std::string::size_type const probeAttempt = catalogue.find("if (ProbeStopBerth(");
+    std::string::size_type const probeConditionEnd =
+        probeAttempt == std::string::npos ? std::string::npos : catalogue.find("))", probeAttempt);
     std::string::size_type const absentCenterRetry =
         catalogue.find("else if (!mooringTileLoaded)");
-    Check("a failed nearest-ground probe is required before retrying an absent center tile",
-          probeAttempt != std::string::npos && absentCenterRetry != std::string::npos &&
-              probeAttempt < absentCenterRetry &&
+    std::string const acceptedProbeCondition =
+        probeConditionEnd == std::string::npos
+            ? std::string()
+            : catalogue.substr(probeAttempt, probeConditionEnd - probeAttempt);
+    std::string const acceptedProbeBody =
+        probeConditionEnd == std::string::npos || absentCenterRetry == std::string::npos ||
+                probeConditionEnd + 2 > absentCenterRetry
+            ? std::string()
+            : catalogue.substr(probeConditionEnd + 2,
+                               absentCenterRetry - (probeConditionEnd + 2));
+    Check("a valid ground probe is not gated on the center tile",
+          !acceptedProbeCondition.empty() && !Has(acceptedProbeCondition, "mooringTileLoaded"));
+    Check("an accepted neighboring-cell probe is stored before the retry branch",
+          Has(acceptedProbeBody, "stop.levelBerths.push_back(") &&
+              Has(acceptedProbeBody, "stop.berthProbed = true;") &&
+              probeConditionEnd < absentCenterRetry &&
               Has(catalogue,
                   "else if (!mooringTileLoaded)\n                    {\n                        // No admissible ground and no center-cell layer:"));
     Check("a failed probe with a loaded center tile is a final refusal",
