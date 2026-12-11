@@ -31,6 +31,21 @@ void Expect(char const* what, bool ok)
 constexpr unsigned HEART = 17744;
 constexpr unsigned OTHER = 11302;
 
+// THE ORACLE, worked by hand from the issue's rule and not from the helper.
+// wow-overseer#2358: "a trinket is worn once, in either trinket slot". Equipping
+// into a slot REPLACES what that slot holds (the core swaps the worn piece out
+// to the bags), so after the equip the two trinket slots hold:
+//
+//   into slot 1: { candidate, slot 2's entry }
+//   into slot 2: { slot 1's entry, candidate }
+//
+// The piece is a second copy exactly when that resulting pair holds the same
+// trinket twice, that is when the slot it does NOT go into already holds it.
+// The landing slot's own entry is about to leave, so it never makes a copy.
+// The issue's reproduction (2026-12-07): slot 1 wears HEART, slot 2 is empty,
+// the core names slot 2 for a carried HEART; the result { HEART, HEART } is a
+// copy and must be refused. Each expectation below is that table read off.
+
 // The reproduction: slot 1 wears the Heart, slot 2 is empty, and a copy is
 // carried. The core names slot 2, which is the case the old guard skipped.
 void ACopyIsRefusedWhenItWouldLandInTheSecondSlot()
@@ -48,6 +63,17 @@ void ACopyIsRefusedWhenItWouldLandInTheFirstSlot()
            OverseerDecisions::GearIsSecondCopyInSlot(true, HEART, HEART, HEART, true));
     Expect("a copy into the second slot is refused when both hold it",
            OverseerDecisions::GearIsSecondCopyInSlot(true, HEART, HEART, HEART, false));
+}
+
+// Control: a copy landing in the slot that already wears it replaces that very
+// piece, so the result { HEART, 0 } holds the trinket once and is not refused.
+// Refusing it would leave nothing wrong to fix and is not what the issue asks.
+void AReplacementInTheSameSlotIsNotACopy()
+{
+    Expect("a copy into the first slot, which already wears it, is a replacement",
+           !OverseerDecisions::GearIsSecondCopyInSlot(true, HEART, HEART, 0, true));
+    Expect("a copy into the second slot, which already wears it, is a replacement",
+           !OverseerDecisions::GearIsSecondCopyInSlot(true, HEART, 0, HEART, false));
 }
 
 // Control: two different trinkets are the legitimate two-trinket use.
@@ -81,6 +107,7 @@ int main()
 {
     ACopyIsRefusedWhenItWouldLandInTheSecondSlot();
     ACopyIsRefusedWhenItWouldLandInTheFirstSlot();
+    AReplacementInTheSameSlotIsNotACopy();
     TwoDifferentTrinketsAreLegitimate();
     AnEmptyOtherSlotARingOrNothingIsNotACopy();
 
