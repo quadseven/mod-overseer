@@ -28307,6 +28307,166 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> WatchBook::Leave(std::uint6
     return out;
 }
 
+WatchStateRow* WatchStateBoard::RowFor(std::uint64_t watcher, std::string const& watcherName)
+{
+    auto const it = _rows.find(watcher);
+    if (it != _rows.end())
+    {
+        if (!watcherName.empty())
+            it->second.watcher = watcherName;
+        return &it->second;
+    }
+    if (watcherName.empty())
+        return nullptr;
+    WatchStateRow& row = _rows[watcher];
+    row.watcher = watcherName;
+    return &row;
+}
+
+namespace
+{
+void ClearWatchPlace(WatchStateRow& row)
+{
+    row.targetGuild.clear();
+    row.zone.clear();
+    row.subzone.clear();
+    row.map = 0;
+    row.instance = 0;
+    row.attached = false;
+    row.attachedSince = 0;
+}
+}  // namespace
+
+void WatchStateBoard::Attached(std::uint64_t watcher, std::string const& watcherName,
+                               WatchStateTarget const& target, std::time_t now)
+{
+    WatchStateRow* const row = RowFor(watcher, watcherName);
+    if (!row)
+        return;
+    bool const same = row->attached && row->target == target.name;
+    if (row->attached && !same)
+        row->lastReplaceReason = "moved from " + row->target + " to " + target.name;
+    if (!same)
+        row->attachedSince = now;
+    row->target = target.name;
+    row->targetGuild = target.guild;
+    row->zone = target.zone;
+    row->subzone = target.subzone;
+    row->map = target.map;
+    row->instance = target.instance;
+    row->attached = true;
+    row->refusalReason.clear();
+    _changed.insert(watcher);
+}
+
+void WatchStateBoard::Refused(std::uint64_t watcher, std::string const& watcherName,
+                              std::string const& requested, std::string const& reason,
+                              bool released)
+{
+    WatchStateRow* const row = RowFor(watcher, watcherName);
+    if (!row)
+        return;
+    row->refusalReason = reason;
+    if (row->attached && !released)
+    {
+        _changed.insert(watcher);
+        return;
+    }
+    if (row->attached)
+        row->lastReplaceReason = "let go of " + row->target + " to watch " + requested;
+    ClearWatchPlace(*row);
+    row->target = requested;
+    _changed.insert(watcher);
+}
+
+void WatchStateBoard::Detached(std::uint64_t watcher, std::string const& watcherName,
+                               std::string const& why)
+{
+    WatchStateRow* const row = RowFor(watcher, watcherName);
+    if (!row)
+        return;
+    if (row->attached)
+        row->lastReplaceReason = why;
+    ClearWatchPlace(*row);
+    row->target.clear();
+    row->refusalReason.clear();
+    _changed.insert(watcher);
+}
+
+std::vector<WatchStateRow> WatchStateBoard::TakeChanged()
+{
+    std::vector<WatchStateRow> out;
+    for (std::uint64_t const watcher : _changed)
+    {
+        auto const it = _rows.find(watcher);
+        if (it != _rows.end())
+            out.push_back(it->second);
+    }
+    _changed.clear();
+    return out;
+}
+
+namespace
+{
+// A MySQL string literal of at most `maxBytes` bytes of `text`, cut on a UTF-8
+// boundary (so never more characters than the column holds), with every
+// character mysql_real_escape_string escapes escaped.
+std::string WatchStateLiteral(std::string text, std::size_t maxBytes)
+{
+    if (text.size() > maxBytes)
+    {
+        std::size_t cut = maxBytes;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
+            --cut;
+        text.resize(cut);
+    }
+    std::string out = "'";
+    for (char const c : text)
+    {
+        switch (c)
+        {
+            case '\0': out += "\\0"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\\': out += "\\\\"; break;
+            case '\'': out += "\\'"; break;
+            case '"': out += "\\\""; break;
+            case '\x1a': out += "\\Z"; break;
+            default: out += c; break;
+        }
+    }
+    out += "'";
+    return out;
+}
+}  // namespace
+
+std::string WatchStateUpsertSql(WatchStateRow const& row)
+{
+    // The widths are the columns of overseer_watch_state's base SQL file.
+    std::ostringstream sql;
+    sql << "REPLACE INTO overseer_watch_state (watcher, target, target_guild, zone, subzone, "
+           "map_id, instance_id, attached, attached_since, last_replace_reason, refusal_reason) "
+           "VALUES ("
+        << WatchStateLiteral(row.watcher, 12) << ", " << WatchStateLiteral(row.target, 64) << ", "
+        << WatchStateLiteral(row.targetGuild, 24) << ", " << WatchStateLiteral(row.zone, 64)
+        << ", " << WatchStateLiteral(row.subzone, 64) << ", " << row.map << ", " << row.instance
+        << ", " << (row.attached ? 1 : 0) << ", ";
+    if (row.attached && row.attachedSince > 0)
+        sql << static_cast<long long>(row.attachedSince);
+    else
+        sql << "NULL";
+    sql << ", " << WatchStateLiteral(row.lastReplaceReason, 255) << ", "
+        << WatchStateLiteral(row.refusalReason, 255) << ")";
+    return sql.str();
+}
+
+std::string WatchStateResetSql()
+{
+    return "UPDATE overseer_watch_state SET target = '', target_guild = '', zone = '', "
+           "subzone = '', map_id = 0, instance_id = 0, attached = 0, attached_since = NULL, "
+           "last_replace_reason = 'the worldserver restarted', refusal_reason = ''";
+}
+
 char const* LeaveGroupGate(LeaveGroupFacts const& facts)
 {
     namespace R = LeaveGroupRefusal;
