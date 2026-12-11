@@ -234,7 +234,7 @@ void Members()
     Check("choosing a member row opens that member", row.key == 77);
 
     std::vector<FamilyMenuRow> const sections = FamilyMenuSectionRows();
-    Check("this slice's section list holds only Bags", sections.size() == 1 && sections.front().text == "Bags");
+    Check("the section list starts with Bags", !sections.empty() && sections.front().text == "Bags");
     Check("choosing Bags opens the Bags section",
           !sections.empty() && sections.front().key == static_cast<std::uint32_t>(FamilyMenuSection::Bags));
 }
