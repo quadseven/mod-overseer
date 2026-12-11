@@ -14,8 +14,8 @@
  * about a seam.
  *
  * So they live here instead, as free functions in a namespace, in a pair of
- * files that include NOTHING from AzerothCore or from mod-playerbots: <string>
- * and <vector>, and nothing else, on purpose. That is the property worth
+ * files that include NOTHING from AzerothCore or from mod-playerbots - only
+ * the C++ standard library, on purpose. That is the property worth
  * protecting, and it is the reason this is a separate file rather than another
  * region of the big one. A test - or a reader - can compile these two on their
  * own, and anything that would drag a core type in here has to fail to build
@@ -51,10 +51,13 @@
 #include <cstdio>
 #include <ctime>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 #include <optional>
 #include <vector>
@@ -8473,13 +8476,48 @@ RepairThought OperatorRepairThoughtFor(OperatorRepairRecord const& record);
 bool OperatorAdditemIsWatched(std::string const& commandText, bool console,
                               bool gameMasterSession);
 
-// How long a noted watch stays meaningful. The command runs synchronously on
-// the invoker's thread, so the store that belongs to it lands at once; a
-// watch that outlived its command could only ever label a store that is not
-// the command's, so it dies at the window's edge.
+// How long a noted watch stays meaningful even if its command's completion
+// never fires. The patched seam (patches/azerothcore-wotlk/0004) clears the
+// watch at the command's end whatever the outcome, so a live watch normally
+// never outlives its command and the window is not reached; it stays as the
+// ceiling a note can never pass on the one exit the completion misses (a
+// veto after the note, an invoker that never becomes visible), so the worst
+// a lost clear can do is expire a watch early.
 constexpr int OperatorGrantWatchSeconds = 5;
 
 bool OperatorGrantStillFresh(std::time_t notedAt, std::time_t now);
+
+// THE WATCH TABLE (mod-overseer#964). One note per thread: who ordered an
+// additem, and when. The note's life is the command's - taken by the
+// pre-execution hook, consumed by the first store on that thread while the
+// command still runs, cleared by the post-execution hook at the command's end
+// whatever the outcome - so a failed command's note cannot label an earned
+// store, and a store on a map thread never sees a note at all. Kept here
+// beside the decisions it feeds because every step is plain std: a test can
+// walk the whole lifecycle with no world and no core.
+struct OperatorWatchGrant
+{
+    std::string invoker;
+};
+
+// The pre-execution hook's note: this thread now carries the named invoker's
+// watch, noted at `now`. A nested command replaces the outer note (and the
+// outer command's later stores read back empty - fail-closed), and notes no
+// window could still reach are swept.
+void OperatorNoteAdditemWatch(std::string invoker, std::time_t now);
+
+// The store's consume: the note on this thread, taken away - the first store
+// on the thread matches the command and no store can match twice. Empty when
+// no watch is live, and empty again when one has outlived its window.
+OperatorWatchGrant OperatorTakeAdditemWatch(std::time_t now);
+
+// The completion hook's clear (patches/azerothcore-wotlk/0004): the watch
+// window is exactly the command, so the note dies at the command's end
+// whether the invocation succeeded or failed. The one exit the completion
+// does not fire on - a command vetoed after the note, or an invoker that
+// never becomes visible - leaves the note to the window instead, which is
+// what makes the window a backstop rather than dead code.
+void OperatorClearAdditemWatch();
 
 // The row key: "roll:<roll item guid>" for a group-loot roll, and
 // "ml:<creature raw guid>:<loot slot>" for a master-loot drop.

@@ -76,3 +76,18 @@ Its natural homes are this repo's own `patches/azerothcore-wotlk/` (temporary by
 - The store-side half (`OperatorAdditemIsWatched`, the thread note, `RecordOperatorIntervention`, the composed-record tests) is kept as written — the dependency does not change it, and it is the second half of the future pairing.
 - The review's regression is not shipped failing; it is named here as the first test the core hook unlocks, together with the success-witness test that pairs with it.
 - Until the after-hook exists, the producer must be read as known-unsafe rather than fail-closed, and the success-branch comment in `src/mod_overseer.cpp` overstates what the hook can know. Correcting that comment belongs to the slice that lands the dependency, not to this one.
+
+## Departure (2026-12-11): the seam landed on main; this slice wires it and ships the regression
+
+Two things changed after the section above was written, and both point the same way.
+
+1. **The ticket was re-specified.** The refile of quadseven/mod-overseer#964 now reads: "Use the repository's existing pinned-core patch path for the missing lifecycle seam", "Write the existing intervention thought once the command's success and the exact store are both known", "Extend the existing operator-repair test seam for a successful matching store and for a failed command followed by an earned store", and "The existing audit draft owns the producer wiring and durable thought regression after that seam lands." Reported-not-built was the earlier slice's reading; the ticket now directs the build.
+2. **The seam landed on main.** quadseven/mod-overseer#1887 added `patches/azerothcore-wotlk/0004-audit-observer-command-seam.patch`: `OnCommandStart(handler, cmdStr)` around the invoker and `OnCommandCompleted(handler, cmdStr, succeeded)` after it, dispatched from `TryExecuteCommand`'s invocation branch. Main carries the seam; no module on main overrides either hook yet.
+
+So this slice builds the wiring the review's changes-requested finding (`hot-path-unguarded`, #1862) demanded - the per-command clear - instead of disabling the producer:
+
+- The note table moves from `src/mod_overseer.cpp` into `overseer_decisions.{h,cpp}` (`OperatorNoteAdditemWatch`, `OperatorTakeAdditemWatch`, `OperatorClearAdditemWatch`): still one note per thread keyed by `std::thread::id`, same window, and now core-free, so `tests/test_loot_council.cpp` can walk the whole lifecycle - success consumes, failed-then-earned takes nothing, the clear is unconditional, a nested command replaces the outer note, and the window remains the ceiling for the one exit the completion does not fire on (a veto after the note, an invoker that never becomes visible).
+- `OverseerCommandScript` clears the thread's note in `OnCommandCompleted`, whatever the outcome. The watch window is exactly the command: a failed command's note dies with it, and an earned store is attributed exactly as before.
+- `OperatorGrantWatchSeconds` stays as the backstop behind the clear, not the thing that ends a note.
+
+The comments the departure above said belonged to the slice that lands the dependency are corrected in the same slice: the pairing comment in `src/mod_overseer.cpp` and the window comment in `src/overseer_decisions.h` now state the clear-at-completion mechanism instead of the false note-dies-at-the-window's-edge claim the Elder flagged (`doc-code-claim-drift`, #1862). The regression the review asked for - a failed invocation followed by an earned store writes nothing - is the second scenario of `AWatchLivesOnlyWithinItsCommand`, and it is green.

@@ -4520,69 +4520,38 @@ std::string LootSourceName(Player const* looter, ObjectGuid source)
     return "";
 }
 
-// THE OPERATOR'S OWN GRANT, NOTED (mod-overseer#964). The watch and the store
-// pair up here. The pinned core hands every matched dot-command to
-// OnTryExecuteCommand (ChatCommand.cpp) before it runs, on the thread that
-// will run it; OverseerCommandScript notes there that the operator's additem
-// verb is in flight, and Player::StoreNewItem calls the module's store hook on
-// that same thread while it lands the item (PlayerStorage.cpp), which is where
-// the successful post-store record is read. Neither moment proves anything
-// alone: the store hook fires for every earned store in the world, and a
-// parsed command is not a grant. Together they are the trusted producer the
-// retired kind='gm' rows never were - a record is written only when an
-// operator's command actually put an item in a character's bags, with the
-// recipient, entry and count read off the item that landed.
+// THE OPERATOR'S OWN GRANT, NOTED (mod-overseer#964). The watch, the store
+// and the command's end pair up here. The pinned core hands every matched
+// dot-command to OnTryExecuteCommand (ChatCommand.cpp) before it runs, on the
+// thread that will run it; OverseerCommandScript notes there that the
+// operator's additem verb is in flight, and Player::StoreNewItem calls the
+// module's store hook on that same thread while it lands the item
+// (PlayerStorage.cpp), which is where the successful post-store record is
+// read. Neither moment proves anything alone: the store hook fires for every
+// earned store in the world, and a parsed command is not a grant. Together
+// they are the trusted producer the retired kind='gm' rows never were - a
+// record is written only when an operator's command actually put an item in a
+// character's bags, with the recipient, entry and count read off the item
+// that landed.
 //
 // The note is keyed by thread because the pairing is the same thread: the
-// command runs synchronously, so the next store on that thread is the
-// command's or there is none, and a loot on a map thread never sees it. A
+// command runs synchronously, so the store that belongs to it is the next
+// store on that thread or there is none, and a loot on a map thread never
+// sees it. The note's life is the command's: patches/
+// azerothcore-wotlk/0004 adds the invocation-scoped seam the pin is missing
+// (OnCommandStart, OnCommandCompleted), and OverseerCommandScript clears the
+// note in the completion hook at the command's end whatever the outcome. A
 // watched command that fails (a bad id, no room, an offline target) stores
-// nothing and the note dies at the watch window's edge
-// (OverseerDecisions::OperatorGrantWatchSeconds), so nothing later on the
-// thread is labelled by it. The watch is audit-only in both directions: the
-// hook always answers true, adds no permission and vetoes nothing, and this
-// module still grants nothing (tests/test_natural_only.cpp).
-struct InFlightOperatorGrant
-{
-    std::string invoker;
-    std::time_t notedAt = 0;
-};
-
-std::mutex g_operatorGrantMutex;
-std::unordered_map<std::thread::id, InFlightOperatorGrant> g_operatorGrants;
-
-void NoteOperatorAdditemInFlight(std::string invoker)
-{
-    std::lock_guard<std::mutex> guard(g_operatorGrantMutex);
-    std::time_t const now = std::time(nullptr);
-    // Nothing lives past the window, so the map holds at most one live entry
-    // per thread that has run a watched command.
-    for (auto it = g_operatorGrants.begin(); it != g_operatorGrants.end();)
-    {
-        if (!OverseerDecisions::OperatorGrantStillFresh(it->second.notedAt, now))
-            it = g_operatorGrants.erase(it);
-        else
-            ++it;
-    }
-    g_operatorGrants[std::this_thread::get_id()] =
-        InFlightOperatorGrant{std::move(invoker), now};
-}
-
-// The watch on this thread, consumed: exactly one store is ever matched to a
-// command, and an expired note reads back empty like a missing one.
-InFlightOperatorGrant TakeOperatorAdditemInFlight()
-{
-    std::lock_guard<std::mutex> guard(g_operatorGrantMutex);
-    std::time_t const now = std::time(nullptr);
-    auto it = g_operatorGrants.find(std::this_thread::get_id());
-    if (it == g_operatorGrants.end())
-        return {};
-    InFlightOperatorGrant grant = std::move(it->second);
-    g_operatorGrants.erase(it);
-    if (!OverseerDecisions::OperatorGrantStillFresh(grant.notedAt, now))
-        return {};
-    return grant;
-}
+// nothing and its note dies with the command, so an earned store later on
+// the thread is attributed exactly as before; without that patch the note
+// survived a failed command until the window's edge
+// (OverseerDecisions::OperatorGrantWatchSeconds) and an earned store could
+// consume it - the hole the lead review of this branch confirmed, and the
+// reason the seam is a build dependency rather than a report. The window
+// stays as a backstop behind the clear, never the thing that ends a note.
+// The watch is audit-only in both directions: the hooks always answer true or
+// nothing, add no permission and veto nothing, and this module still grants
+// nothing (tests/test_natural_only.cpp).
 
 // The durable intervention thought. Roster-gated through RecordEvent like
 // every other recorded kind: the thought store exists for the roster's
@@ -4592,7 +4561,8 @@ void RecordOperatorIntervention(Player* recipient, Item* item, uint32 count)
 {
     if (!recipient || !item)
         return;
-    InFlightOperatorGrant const grant = TakeOperatorAdditemInFlight();
+    OverseerDecisions::OperatorWatchGrant const grant =
+        OverseerDecisions::OperatorTakeAdditemWatch(std::time(nullptr));
     if (grant.invoker.empty())
         return;
     ItemTemplate const* proto = item->GetTemplate();
@@ -4600,7 +4570,10 @@ void RecordOperatorIntervention(Player* recipient, Item* item, uint32 count)
         return;
     uint32 const itemGuid = item->GetGUID().GetCounter();
     // Authorized because only the watch marks a record; completed because the
-    // item is in the bags - a command that failed never reached this hook.
+    // item is in the bags; and this hook only ever runs inside the invocation,
+    // because the watch it consumes is cleared at the command's end whatever
+    // the outcome (patches/azerothcore-wotlk/0004) - a store later on the
+    // thread reads back empty here.
     OverseerDecisions::OperatorRepairRecord record;
     record.operatorAuthorized = true;
     record.completed = true;
@@ -8832,9 +8805,12 @@ public:
     void OnPlayerStoreNewItem(Player* player, Item* item, uint32 count) override
     {
         NoteStoredItem(player, item, count);
-        // The successful post-store record of an operator's additem, when one
-        // is in flight on this thread; every other store reads back empty and
-        // is attributed exactly as before.
+        // The post-store record of an operator's additem, when the command
+        // that ordered it is still in flight on this thread - which is the
+        // only time a note exists to take, because the completion hook
+        // (patches/azerothcore-wotlk/0004) clears it at the command's end
+        // whatever the outcome. Every other store reads back empty and is
+        // attributed exactly as before.
         RecordOperatorIntervention(player, item, count);
     }
 
@@ -96523,15 +96499,21 @@ public:
 };
 
 // THE WATCH ON THE OPERATOR'S OWN VERB (mod-overseer#964). The pinned core
-// hands every matched dot-command here before it runs, on the thread that
-// will run it (ChatCommand.cpp's OnTryExecuteCommand dispatch), so this is
-// the moment an intervention's provenance is knowable. Audit-only, in both
-// directions: it reads who is running additem and notes it, and it always
-// answers true. It adds no permission - a session the core would refuse is
-// refused exactly as before - and it vetoes nothing, so a watched command
-// runs precisely as the core would have run it unwatched. The note is
-// consumed by a successful store, in RecordOperatorIntervention, which is
-// the only thing that reads it. See docs/plans/964-operator-repair-thought.md.
+// hands every matched dot-command to OnTryExecuteCommand before it runs, on
+// the thread that will run it (ChatCommand.cpp's dispatch), so that is the
+// moment an intervention's provenance is knowable; OnCommandCompleted -
+// which the pin does not carry and patches/azerothcore-wotlk/0004 adds,
+// dispatched around the invoker with its result - is the command's end.
+// Between the two the note's life is exactly the command's: the store that
+// belongs to the command consumes it while the invocation runs, the clear
+// takes whatever is left when the invoker returns, and a failed command's
+// note can never label an earned store. Audit-only, in both directions: the
+// pre-hook reads who is running additem and always answers true, the
+// completion answers true and vetoes nothing. Neither adds a permission - a
+// session the core would refuse is refused exactly as before - so a watched
+// command runs precisely as the core would have run it unwatched. The note is
+// consumed by a store in RecordOperatorIntervention, the only reader. See
+// docs/plans/964-operator-repair-thought.md.
 class OverseerCommandScript : public AllCommandScript
 {
 public:
@@ -96549,9 +96531,21 @@ public:
                 : (session && session->GetPlayer()
                        ? std::string(session->GetPlayer()->GetName())
                        : std::string("operator"));
-            NoteOperatorAdditemInFlight(invoker);
+            OverseerDecisions::OperatorNoteAdditemWatch(invoker, std::time(nullptr));
         }
         // Audit-only: the answer is always yes, whatever was watched.
+        return true;
+    }
+
+    // The command's end, succeeded or not; the clear is unconditional, so no
+    // note outlives its invocation on this thread. A command vetoed after
+    // the note, or an invoker that never becomes visible, fires no
+    // completion - its note dies at the window instead, the backstop behind
+    // this clear.
+    bool OnCommandCompleted(ChatHandler& /*handler*/, std::string_view /*cmdStr*/,
+                            bool /*succeeded*/) override
+    {
+        OverseerDecisions::OperatorClearAdditemWatch();
         return true;
     }
 };

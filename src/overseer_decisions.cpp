@@ -20,7 +20,10 @@
 
 #include <iterator>
 #include <limits>
+#include <mutex>
 #include <sstream>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace OverseerDecisions
@@ -26791,6 +26794,55 @@ bool OperatorGrantStillFresh(std::time_t notedAt, std::time_t now)
     if (now < notedAt)
         return false;   // a watch never runs backward
     return now - notedAt < OperatorGrantWatchSeconds;
+}
+
+// THE WATCH TABLE, and its one lock. Every step is plain std: <thread>'s id is
+// the key, <ctime> is the freshness, <mutex> is the lock, <unordered_map> is
+// the table. The module's hooks are the only callers in the realm - note from
+// the pre-execution hook, take from the store hook, clear from the completion
+// hook - and the test walks the same three calls by hand.
+struct OperatorWatchNote
+{
+    std::string invoker;
+    std::time_t notedAt = 0;
+};
+
+std::mutex g_operatorWatchMutex;
+std::unordered_map<std::thread::id, OperatorWatchNote> g_operatorWatches;
+
+void OperatorNoteAdditemWatch(std::string invoker, std::time_t now)
+{
+    std::lock_guard<std::mutex> guard(g_operatorWatchMutex);
+    // Nothing lives past the window, so the map holds at most one live entry
+    // per thread that has run a watched command.
+    for (auto it = g_operatorWatches.begin(); it != g_operatorWatches.end();)
+    {
+        if (!OperatorGrantStillFresh(it->second.notedAt, now))
+            it = g_operatorWatches.erase(it);
+        else
+            ++it;
+    }
+    g_operatorWatches[std::this_thread::get_id()] =
+        OperatorWatchNote{std::move(invoker), now};
+}
+
+OperatorWatchGrant OperatorTakeAdditemWatch(std::time_t now)
+{
+    std::lock_guard<std::mutex> guard(g_operatorWatchMutex);
+    auto it = g_operatorWatches.find(std::this_thread::get_id());
+    if (it == g_operatorWatches.end())
+        return {};
+    OperatorWatchNote note = std::move(it->second);
+    g_operatorWatches.erase(it);
+    if (!OperatorGrantStillFresh(note.notedAt, now))
+        return {};
+    return OperatorWatchGrant{std::move(note.invoker)};
+}
+
+void OperatorClearAdditemWatch()
+{
+    std::lock_guard<std::mutex> guard(g_operatorWatchMutex);
+    g_operatorWatches.erase(std::this_thread::get_id());
 }
 
 GmAttribution GmIssuedInstancesOf(std::string const& target, std::vector<GmIssue> const& issues,

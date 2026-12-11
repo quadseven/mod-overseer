@@ -764,6 +764,59 @@ void AnOperatorAdditemWatchMarksOnlyTheOperatorVerb()
            "the written thought is the intervention's, for the named recipient");
 }
 
+void AWatchLivesOnlyWithinItsCommand()
+{
+    // The note table is thread-keyed state, so every scenario below ends with
+    // its note consumed by a take or gone by a clear - the same two calls the
+    // module's store hook and completion hook make - and no scenario inherits
+    // the one before it.
+
+    // THE SUCCESSFUL COMMAND (patches/azerothcore-wotlk/0004 wires the
+    // completion; this is the lifecycle it gives the watch). The pre-hook
+    // notes, the store inside the invocation takes, and nothing is left for
+    // a later store to find.
+    OperatorNoteAdditemWatch("Konig", 1'000'000);
+    Expect(OperatorTakeAdditemWatch(1'000'000).invoker == "Konig",
+           "the store inside the invocation takes the watch");
+    Expect(OperatorTakeAdditemWatch(1'000'000).invoker.empty(),
+           "a store can never match a command twice");
+
+    // THE REVIEW'S REGRESSION (#1862): a failed invocation - the completion
+    // hook clears whatever the outcome - followed by an earned store on the
+    // same thread takes nothing, so nothing writes.
+    OperatorNoteAdditemWatch("Konig", 1'000'000);
+    OperatorClearAdditemWatch();
+    Expect(OperatorTakeAdditemWatch(1'000'002).invoker.empty(),
+           "an earned store after a failed command takes nothing");
+
+    // THE CLEAR IS UNCONDITIONAL: a note no store consumed dies all the same,
+    // which is what makes a removal or a usage-line refusal leave nothing.
+    OperatorNoteAdditemWatch("Konig", 1'000'000);
+    OperatorClearAdditemWatch();
+    Expect(OperatorTakeAdditemWatch(1'000'000).invoker.empty(),
+           "the clear takes a note no store consumed");
+
+    // A NESTED COMMAND REPLACES THE OUTER NOTE: the nested command's store
+    // takes the nested watch, and the outer command's store after the nested
+    // completion reads back empty rather than label with a stale name.
+    OperatorNoteAdditemWatch("Konig", 1'000'000);
+    OperatorNoteAdditemWatch("Ugga", 1'000'001);
+    Expect(OperatorTakeAdditemWatch(1'000'001).invoker == "Ugga",
+           "a nested command's store takes the nested watch");
+    Expect(OperatorTakeAdditemWatch(1'000'001).invoker.empty(),
+           "the outer command's store after the nested clear takes nothing");
+
+    // THE BACKSTOP: a completion that never fires (a veto after the note, an
+    // invoker that never becomes visible) leaves the note to the window,
+    // which is the ceiling a note can never pass.
+    OperatorNoteAdditemWatch("Konig", 2'000'000);
+    Expect(OperatorTakeAdditemWatch(2'000'000 + OperatorGrantWatchSeconds - 1).invoker == "Konig",
+           "the note lives to the window's edge when no completion fires");
+    OperatorNoteAdditemWatch("Konig", 2'000'000);
+    Expect(OperatorTakeAdditemWatch(2'000'000 + OperatorGrantWatchSeconds).invoker.empty(),
+           "and dies at the window's edge");
+}
+
 void SeatRoles()
 {
     Expect(GearRoleForSeat(1, "tank") == GearRole::Tank, "a tank seat tanks");
@@ -997,6 +1050,7 @@ int main()
     AMandateEndsOnlyInTheNamedHands();
     AnOperatorRepairIsAnAttributedIntervention();
     AnOperatorAdditemWatchMarksOnlyTheOperatorVerb();
+    AWatchLivesOnlyWithinItsCommand();
     SeatRoles();
     TheSteerSaysWhichGateTurnedARollAway();
     KeysAndJson();
