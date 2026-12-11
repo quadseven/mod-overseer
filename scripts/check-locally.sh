@@ -96,6 +96,8 @@ run_decisions() {
   python3 -B tests/replay_share_retention.py
   python3 -B tests/test_route_cost_build_input.py
   python3 -B tests/test_route_cost_replay.py
+  python3 -B tests/test_share_refusal_contract.py
+  python3 -B tests/replay_raid_door_walk_stall.py
   # Fails for any tests/test_*.py or tests/replay_*.py named nowhere here and
   # with no tests/test_*.cpp wrapper that runs it.
   python3 -B tests/test_python_tests_are_wired.py
@@ -133,6 +135,7 @@ run_decisions() {
   test "$found" = 1 || { echo "no tests/test_*.cpp found" >&2; return 1; }
   if [ "${OVERSEER_MYSQL_REPLAY:-}" = 1 ]; then
     python3 -B tests/replay_raid_first_clear_evidence.py "$workdir/test_raid_first_clear_evidence"
+    python3 -B tests/replay_watch_state.py "$workdir/test_watch_state"
   fi
 }
 

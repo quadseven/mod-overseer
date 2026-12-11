@@ -10467,6 +10467,20 @@ struct IndividualRoamFacts
     // grant keeps DriveCatchUp from starting its crossing back. False when the
     // leader is not read, so an unread leader changes nothing.
     bool apartFromLeader{false};
+    // HOW FAR FROM ITS LEADER, ON THE SAME MAP (#1907). A member granted the
+    // roam 2,000 yards from its leader, or at the bind its hearthstone took it
+    // to, is one the fetch and the regroup both pass over, so the family
+    // neither waited for it nor went back for it. Negative when the leader is
+    // not read or stands on another map, which changes nothing here.
+    float leaderYards{-1.f};
+    // The member holds the grant already. A grant is made only inside
+    // `grantYards` and taken back only past `keepYards`, so a roamer near the
+    // edge is not granted and taken back on alternate polls.
+    bool holdsGrant{false};
+    // FOLLOW_CATCH_UP_YARDS, the family's gathered line, and
+    // CATCH_UP_FOOT_LIMIT_YARDS, the line a catch-up may walk.
+    float grantYards{0.f};
+    float keepYards{0.f};
     // The band of the zone the member stands in, for the member's side.
     bool zoneHasBand{false};
     uint32_t zoneBandTop{0};
@@ -10486,6 +10500,7 @@ enum class RoamRefusal
     FamilyLinked,
     HasErrand,
     OtherMap,
+    FarFromLeader,
     DeathLimit,
     OutOfBand,
 };
@@ -11075,6 +11090,17 @@ struct FetchFacts
     // to gather it. The foot-limit arrival rule would complete immediately.
     bool targetNeedsGathering{false};
 };
+
+// A REPEAT FETCH GATHERS (#1907). A fetch for a held member ends at the foot
+// limit and leaves the rest to the member's own walk. When that walk has
+// already failed once (the last fetch for this member ended at the foot limit
+// and it has not been read inside the gathered line since), ending at the foot
+// limit again only starts the same failed walk: measured on the dev realm, a
+// leader carried back to 827 and then 1,207 yards of a member stranded behind
+// a choke, twice, and the member stalled both times. So that fetch ends at the
+// gathered line, as one for an unheld member whose walk back stopped closing
+// does.
+bool FetchNeedsGathering(bool targetHeld, bool lastFetchEndedAtFootLimit);
 
 // THE ORDER IS THE BOUND. Anything that makes the fetch meaningless ends it
 // first; then arriving, which is asked before the ceiling so a leader who gets
@@ -12190,6 +12216,29 @@ std::vector<BerthCandidate> LevelBerths(std::vector<BerthCandidate> survey,
                                         float mooringY, std::vector<float> const& deckLevels,
                                         BerthLimits const& limits);
 
+// --------------------------- a ground probe when no survey found the pier --
+//
+// RUT'THERAN VILLAGE, MAP 1. The Moonspray's stop has no surveyed berth: every
+// walk into its mooring node ends in the water, no creature spawns within 60
+// yards of the mooring, and the only gameobject on the pier is a seasonal
+// banner. The navmesh, though, holds the pier: ground at (8545.2, 1017.0, 6.09)
+// stands 10.9 yards from the mooring and 0.02 from the 6.07 deck, inside both
+// `PickBerth` limits, and a bot-filter path reaches it from the shore.
+//
+// THE PROBE POINT ITSELF IS NOT AN AIM. It is only evidence that the world puts
+// ground at the pier, admitted through the same `PickBerth` test the survey
+// and the spawns already go through: finite, within `reachYards` of the
+// mooring on the plane, and within `deckStepYards` of a deck level. Answered
+// once per stop and kept as `berthProbed` on `CrossingStopInfo`, so the
+// existing `LevelBerths` gating decides it and no new rule is invented.
+//
+// The probe's point enters `LevelBerths` as a pier spawn when no surveyed or
+// spawned berth was found, so the same reach and deck-step gating that refused
+// the water line at Valaar's Berth still refuses a probed point in the water.
+bool BerthFromGroundProbe(float probeX, float probeY, float probeZ, float mooringX,
+                          float mooringY, std::vector<float> const& deckLevels,
+                          BerthLimits const& limits);
+
 // --------------------------------- whose boat it is (faction-correct docks) --
 //
 // MEASURED, NOT ASSUMED: the dev realm offered an Alliance leader the Horde
@@ -12320,6 +12369,17 @@ SameMapRideSelection SelectSameMapRideStops(std::vector<SameMapRideStop> const& 
                                             std::uint32_t mapId, float fromX, float fromY,
                                             float goalX, float goalY);
 std::string SameMapRideReason(SameMapRideSelection const& selection, std::uint32_t mapId);
+
+// A same-map area-trigger teleport does not change the map, so it is
+// recognised by position: the character now stands at the trigger's target.
+// True when within the arrival tolerance of that target position.
+bool SameMapTriggerLanded(float nowX, float nowY, float targetX, float targetY);
+
+// True when a same-map ride's first leg should be the area trigger that
+// carries the member down from the Teldrassil/Darnassus canopy to the
+// sea-level stop: Darnassus (zone 1657) is all canopy, and Teldrassil (zone
+// 141) counts when the member stands well above the stop's own level.
+bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ);
 
 // ------------------------ a member stranded on another continent (#274) --
 //
@@ -22297,6 +22357,66 @@ char const* RaidPullBossName(unsigned bossesDone);
 //     RAID_HOLD_COMBAT_CEILING_SECONDS from the start of HOLD (#1759).
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts);
 
+// THE RAID HEAD'S ASSEMBLE DOOR WALK CAN STALL SILENTLY (#1788). The head's
+// travel aim is claimed once (the pinned once-per-errand "sent to" line) and
+// then nothing moves: no instrument explains the stall, the 60-second no
+// progress release needs the upstream stuck counter at 1, and the twenty
+// minute travel backstop's first eligible release lands past the observed
+// window. This decision gives ASSEMBLE its own stall watch: after a stillness
+// window of a sent-but-not-moving walk it names the measured cause, and once
+// per stillness episode it re-issues the walk through the same single-poll
+// exception the dungeon staging watchdog uses.
+//
+// All facts are already reduced: nothing here reads the world.
+constexpr long RAID_DOOR_WALK_STALL_SECONDS = 5 * 60;
+constexpr float RAID_DOOR_WALK_STALL_MOVE_YARDS = 3.f;
+
+enum class RaidDoorWalkStall : std::uint8_t
+{
+    // The walk is being issued and the head is moving toward it.
+    Walking,
+    // The head is still on a sent walk: issue it once more this episode.
+    Reissue,
+    // A second stall in the same episode: name the refusal.
+    NameRefusal,
+};
+
+struct RaidDoorWalkStallFacts
+{
+    // The travel column holds an aim for this head that names the same
+    // destination the head's rpg wander aim points to: the walk was sent.
+    bool sent{false};
+    // Seconds the head has stood still on this episode, measured against the
+    // move threshold. Zero while the episode is fresh or the head moved.
+    long stillSeconds{0};
+    // The single-poll re-issue exception for this episode was already spent.
+    bool reissued{false};
+};
+
+// The verdict for one poll of the raid head's still door walk: keep watching,
+// re-issue the same walk once this episode, or name a second stall as a
+// refusal. Pure: world state arrives only as already-reduced facts.
+RaidDoorWalkStall RaidDoorWalkStallVerdict(RaidDoorWalkStallFacts const& facts,
+                                           long stallSeconds);
+
+enum class RaidDoorWalkStallCause : std::uint8_t
+{
+    // The head cannot act on the walk at all: no `new rpg`, held, or not
+    // streaming. The silence is explained by incapacity, not by a lost walk.
+    CannotAct,
+    // The walk was never sent: no aim names the destination. Nothing stalls.
+    NeverTried,
+    // The walk was sent, the head can act, and upstream has counted it stuck:
+    // the walk is stuck.
+    TriedAndStuck,
+};
+
+// Reduce the head's ability to act and its upstream stuck counter to the stall
+// cause. `canAct` is true when the head carries `new rpg` and is not held.
+// `stuckAttempts` is upstream's `rpgInfo.stuckAttempts` for the head.
+RaidDoorWalkStallCause RaidDoorWalkStallCauseOf(bool canAct,
+                                                unsigned stuckAttempts);
+
 // Who is knocked, in order: every member standing in the door first, the head
 // last, and the head only when `headMayCross`. The head crossing first takes
 // the anchor the others follow away from them; that is the dungeon
@@ -31502,6 +31622,8 @@ constexpr char Arena[] = "the target is in an arena; the camera does not watch a
 constexpr char OtherMap[] =
     "the target is on another map or instance; the camera must be placed there first";
 constexpr char OnVehicle[] = "the camera is on a vehicle, which takes no shared vision";
+// Not the decision's: the adapter's read-back found the view did not take.
+constexpr char DidNotTake[] = "the viewpoint did not take; the camera may hold a spell's view";
 }  // namespace WatchRefusal
 
 // Attach, or refuse naming the reason. The observer gate speaks first.
@@ -31522,6 +31644,78 @@ public:
 private:
     std::map<std::uint64_t, std::uint64_t> _watches;
 };
+
+// THE CAMERA'S VIEWPOINT IS PUBLISHED (#1889).
+//
+// The site's Watcher card says "Now watching" only from a row of
+// overseer_watch_state whose `attached` is true, keyed by the camera's name
+// (wow-overseer#3950 reads it, and reads no row as "not confirmed"). The view
+// is confirmed in memory by the PLAYER_FARSIGHT read-back, and given back by
+// `unwatch` and by the hooks that run before either side leaves the map. This
+// board is that state as rows: the adapter tells it each change under the
+// watch lock (memory only, because a release can run on a map thread), and the
+// world thread writes what changed.
+//
+// A refusal that released nothing leaves a held view attached: the camera is
+// still on the character it was on, and the row says so beside the refusal.
+struct WatchStateTarget
+{
+    std::string name;
+    std::string guild;
+    std::string zone;
+    std::string subzone;
+    std::uint32_t map = 0;
+    std::uint32_t instance = 0;
+};
+
+struct WatchStateRow
+{
+    std::string watcher;
+    std::string target;
+    std::string targetGuild;
+    std::string zone;
+    std::string subzone;
+    std::uint32_t map = 0;
+    std::uint32_t instance = 0;
+    bool attached = false;
+    std::time_t attachedSince = 0;  // 0 while not attached: NULL in the row
+    std::string lastReplaceReason;  // why the last attached view ended or moved
+    std::string refusalReason;      // why the last watch line did not attach
+};
+
+class WatchStateBoard
+{
+public:
+    // The read-back proved the view on `target`. The same target again keeps
+    // its attached_since; another one records what it replaced.
+    void Attached(std::uint64_t watcher, std::string const& watcherName,
+                  WatchStateTarget const& target, std::time_t now);
+    // A watch line on `requested` did not attach. `released` says the view the
+    // camera held was given up first (an attach that did not take); without
+    // it, a held view stays attached and only the refusal is recorded.
+    void Refused(std::uint64_t watcher, std::string const& watcherName,
+                 std::string const& requested, std::string const& reason, bool released);
+    // The view was given back. `watcherName` may be empty when the camera is
+    // not at hand; a camera this board has never seen is then left alone.
+    void Detached(std::uint64_t watcher, std::string const& watcherName, std::string const& why);
+    // The rows changed since the last call, each once.
+    std::vector<WatchStateRow> TakeChanged();
+
+private:
+    WatchStateRow* RowFor(std::uint64_t watcher, std::string const& watcherName);
+
+    std::map<std::uint64_t, WatchStateRow> _rows;
+    std::set<std::uint64_t> _changed;
+};
+
+// One row, written whole, keyed by the camera's name. Every text is escaped
+// here and cut to its column, so a zone such as Un'Goro Crater cannot break
+// the statement.
+std::string WatchStateUpsertSql(WatchStateRow const& row);
+
+// No view survives a worldserver restart, so a row the last process left is
+// not a watch, nor is its refusal news: every row is cleared once at startup.
+std::string WatchStateResetSql();
 
 struct LeaveGroupFacts
 {

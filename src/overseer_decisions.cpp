@@ -9162,6 +9162,9 @@ RoamRefusal IndividualRoamRefusal(IndividualRoamFacts const& facts)
         return RoamRefusal::HasErrand;
     if (facts.apartFromLeader)
         return RoamRefusal::OtherMap;
+    if (facts.leaderYards >= 0.f &&
+        facts.leaderYards > (facts.holdsGrant ? facts.keepYards : facts.grantYards))
+        return RoamRefusal::FarFromLeader;
     if (facts.now < facts.offUntil)
         return RoamRefusal::DeathLimit;
     if (!ZoneBandAdmits(facts.zoneHasBand, facts.zoneBandTop, facts.level))
@@ -9185,6 +9188,8 @@ char const* RoamRefusalName(RoamRefusal refusal)
             return "has an errand";
         case RoamRefusal::OtherMap:
             return "on another map than its leader";
+        case RoamRefusal::FarFromLeader:
+            return "too far from its leader";
         case RoamRefusal::DeathLimit:
             return "death limit";
         case RoamRefusal::OutOfBand:
@@ -9542,6 +9547,11 @@ FetchStep ReadFetch(FetchFacts const& facts, FetchLimits const& limits)
         facts.fetchingForSeconds >= limits.ceilingSeconds)
         return FetchStep::GiveUp;
     return FetchStep::Continue;
+}
+
+bool FetchNeedsGathering(bool targetHeld, bool lastFetchEndedAtFootLimit)
+{
+    return !targetHeld || lastFetchEndedAtFootLimit;
 }
 
 char const* FetchStepWord(FetchStep step)
@@ -10474,6 +10484,41 @@ std::vector<BerthCandidate> LevelBerths(std::vector<BerthCandidate> survey,
     return EveryLevelBerth(std::move(standing), mooringX, mooringY, deckLevels, limits);
 }
 
+bool BerthFromGroundProbe(float probeX, float probeY, float probeZ, float mooringX,
+                          float mooringY, std::vector<float> const& deckLevels,
+                          BerthLimits const& limits)
+{
+    // A limit that is not a positive finite number admits nothing.
+    if (!(limits.reachYards > 0.f) || !(limits.deckStepYards > 0.f) ||
+        !std::isfinite(limits.reachYards) || !std::isfinite(limits.deckStepYards))
+        return false;
+
+    // The probe itself must be a real point: NaN or infinity is not ground.
+    if (!std::isfinite(probeX) || !std::isfinite(probeY) || !std::isfinite(probeZ))
+        return false;
+
+    // Within reach of the mooring on the plane.
+    float const plane = std::hypot(probeX - mooringX, probeY - mooringY);
+    if (!(plane <= limits.reachYards))
+        return false;
+
+    // Level with a deck: the nearest deck level is within the step.
+    bool level = false;
+    float step = 0.f;
+    for (float deck : deckLevels)
+    {
+        if (!std::isfinite(deck))
+            continue;
+        float const gap = std::fabs(probeZ - deck);
+        if (!level || gap < step)
+        {
+            level = true;
+            step = gap;
+        }
+    }
+    return level && step <= limits.deckStepYards;
+}
+
 CrewWelcome ReadCrewWelcome(std::size_t crewRead, std::size_t crewUnwelcoming)
 {
     if (crewUnwelcoming)
@@ -10639,6 +10684,32 @@ std::string SameMapRideReason(SameMapRideSelection const& selection, std::uint32
             return "no berth at " + stopName(selection.landingStop, "landing stop");
     }
     return "same-map ride route is unreadable";
+}
+
+// A same-map area-trigger teleport does not change the map, so it is
+// recognised by position: the character now stands at the trigger's target.
+// True when within the arrival tolerance of that target position.
+bool SameMapTriggerLanded(float nowX, float nowY, float targetX, float targetY)
+{
+    // A teleport lands the character on the target; any small drift is still
+    // "at" it. Use the same arrival tolerance every other aim uses.
+    constexpr float landedYards = 5.0f;
+    float const dx = nowX - targetX;
+    float const dy = nowY - targetY;
+    return dx * dx + dy * dy <= landedYards * landedYards;
+}
+
+// True when a same-map ride's first leg should be the area trigger that
+// carries the member down from the Teldrassil/Darnassus canopy to the
+// sea-level stop: Darnassus (zone 1657) is all canopy, and Teldrassil (zone
+// 141) counts when the member stands well above the stop's own level.
+bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ)
+{
+    if (zoneId == 1657)
+        return true;  // Darnassus: the whole zone is the canopy.
+    if (zoneId == 141 && z > berthZ + 200.0f)
+        return true;  // Teldrassil above the Rut'theran (sea) level.
+    return false;
 }
 
 char const* StrandedWayName(StrandedWay way)
@@ -18633,6 +18704,40 @@ bool RaidBagHold(std::vector<unsigned> const& seatFreeSlots, unsigned floorSlots
         if (RaidSeatNeedsRoom(free, floorSlots))
             return true;
     return false;
+}
+
+// ----------------------------------------- raid head ASSEMBLE door-walk stall --
+
+RaidDoorWalkStall RaidDoorWalkStallVerdict(RaidDoorWalkStallFacts const& facts,
+                                           long stallSeconds)
+{
+    // No walk was sent: there is nothing to stall and nothing to re-issue.
+    if (!facts.sent)
+        return RaidDoorWalkStall::Walking;
+    // Still within the stall window: keep watching. This also lets a re-issued
+    // head finish a fresh window before a second stall can name a refusal.
+    if (facts.stillSeconds < stallSeconds)
+        return RaidDoorWalkStall::Walking;
+    // The single-poll re-issue exception for this episode was already spent: a
+    // second stall in the same episode is a refusal, not another re-issue.
+    if (facts.reissued)
+        return RaidDoorWalkStall::NameRefusal;
+    // Sent, still, past the window, and the exception is free: re-issue once.
+    return RaidDoorWalkStall::Reissue;
+}
+
+RaidDoorWalkStallCause RaidDoorWalkStallCauseOf(bool canAct,
+                                                unsigned stuckAttempts)
+{
+    // The head cannot act on a walk at all: incapacity, not a lost walk.
+    if (!canAct)
+        return RaidDoorWalkStallCause::CannotAct;
+    // The walk was never sent: upstream has not counted an attempt.
+    if (stuckAttempts == 0)
+        return RaidDoorWalkStallCause::NeverTried;
+    // The walk was sent, the head can act, and upstream has counted it stuck:
+    // the walk is stuck.
+    return RaidDoorWalkStallCause::TriedAndStuck;
 }
 
 RaidPullRepairAction RaidPullRepairDecision(unsigned bossesDone, bool anySeatBelowFloor,
@@ -28252,6 +28357,166 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> WatchBook::Leave(std::uint6
             ++it;
     }
     return out;
+}
+
+WatchStateRow* WatchStateBoard::RowFor(std::uint64_t watcher, std::string const& watcherName)
+{
+    auto const it = _rows.find(watcher);
+    if (it != _rows.end())
+    {
+        if (!watcherName.empty())
+            it->second.watcher = watcherName;
+        return &it->second;
+    }
+    if (watcherName.empty())
+        return nullptr;
+    WatchStateRow& row = _rows[watcher];
+    row.watcher = watcherName;
+    return &row;
+}
+
+namespace
+{
+void ClearWatchPlace(WatchStateRow& row)
+{
+    row.targetGuild.clear();
+    row.zone.clear();
+    row.subzone.clear();
+    row.map = 0;
+    row.instance = 0;
+    row.attached = false;
+    row.attachedSince = 0;
+}
+}  // namespace
+
+void WatchStateBoard::Attached(std::uint64_t watcher, std::string const& watcherName,
+                               WatchStateTarget const& target, std::time_t now)
+{
+    WatchStateRow* const row = RowFor(watcher, watcherName);
+    if (!row)
+        return;
+    bool const same = row->attached && row->target == target.name;
+    if (row->attached && !same)
+        row->lastReplaceReason = "moved from " + row->target + " to " + target.name;
+    if (!same)
+        row->attachedSince = now;
+    row->target = target.name;
+    row->targetGuild = target.guild;
+    row->zone = target.zone;
+    row->subzone = target.subzone;
+    row->map = target.map;
+    row->instance = target.instance;
+    row->attached = true;
+    row->refusalReason.clear();
+    _changed.insert(watcher);
+}
+
+void WatchStateBoard::Refused(std::uint64_t watcher, std::string const& watcherName,
+                              std::string const& requested, std::string const& reason,
+                              bool released)
+{
+    WatchStateRow* const row = RowFor(watcher, watcherName);
+    if (!row)
+        return;
+    row->refusalReason = reason;
+    if (row->attached && !released)
+    {
+        _changed.insert(watcher);
+        return;
+    }
+    if (row->attached)
+        row->lastReplaceReason = "let go of " + row->target + " to watch " + requested;
+    ClearWatchPlace(*row);
+    row->target = requested;
+    _changed.insert(watcher);
+}
+
+void WatchStateBoard::Detached(std::uint64_t watcher, std::string const& watcherName,
+                               std::string const& why)
+{
+    WatchStateRow* const row = RowFor(watcher, watcherName);
+    if (!row)
+        return;
+    if (row->attached)
+        row->lastReplaceReason = why;
+    ClearWatchPlace(*row);
+    row->target.clear();
+    row->refusalReason.clear();
+    _changed.insert(watcher);
+}
+
+std::vector<WatchStateRow> WatchStateBoard::TakeChanged()
+{
+    std::vector<WatchStateRow> out;
+    for (std::uint64_t const watcher : _changed)
+    {
+        auto const it = _rows.find(watcher);
+        if (it != _rows.end())
+            out.push_back(it->second);
+    }
+    _changed.clear();
+    return out;
+}
+
+namespace
+{
+// A MySQL string literal of at most `maxBytes` bytes of `text`, cut on a UTF-8
+// boundary (so never more characters than the column holds), with every
+// character mysql_real_escape_string escapes escaped.
+std::string WatchStateLiteral(std::string text, std::size_t maxBytes)
+{
+    if (text.size() > maxBytes)
+    {
+        std::size_t cut = maxBytes;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
+            --cut;
+        text.resize(cut);
+    }
+    std::string out = "'";
+    for (char const c : text)
+    {
+        switch (c)
+        {
+            case '\0': out += "\\0"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\\': out += "\\\\"; break;
+            case '\'': out += "\\'"; break;
+            case '"': out += "\\\""; break;
+            case '\x1a': out += "\\Z"; break;
+            default: out += c; break;
+        }
+    }
+    out += "'";
+    return out;
+}
+}  // namespace
+
+std::string WatchStateUpsertSql(WatchStateRow const& row)
+{
+    // The widths are the columns of overseer_watch_state's base SQL file.
+    std::ostringstream sql;
+    sql << "REPLACE INTO overseer_watch_state (watcher, target, target_guild, zone, subzone, "
+           "map_id, instance_id, attached, attached_since, last_replace_reason, refusal_reason) "
+           "VALUES ("
+        << WatchStateLiteral(row.watcher, 12) << ", " << WatchStateLiteral(row.target, 64) << ", "
+        << WatchStateLiteral(row.targetGuild, 24) << ", " << WatchStateLiteral(row.zone, 64)
+        << ", " << WatchStateLiteral(row.subzone, 64) << ", " << row.map << ", " << row.instance
+        << ", " << (row.attached ? 1 : 0) << ", ";
+    if (row.attached && row.attachedSince > 0)
+        sql << static_cast<long long>(row.attachedSince);
+    else
+        sql << "NULL";
+    sql << ", " << WatchStateLiteral(row.lastReplaceReason, 255) << ", "
+        << WatchStateLiteral(row.refusalReason, 255) << ")";
+    return sql.str();
+}
+
+std::string WatchStateResetSql()
+{
+    return "UPDATE overseer_watch_state SET target = '', target_guild = '', zone = '', "
+           "subzone = '', map_id = 0, instance_id = 0, attached = 0, attached_since = NULL, "
+           "last_replace_reason = 'the worldserver restarted', refusal_reason = ''";
 }
 
 char const* LeaveGroupGate(LeaveGroupFacts const& facts)
