@@ -54136,11 +54136,9 @@ private:
         float berthX{0.f};
         float berthY{0.f};
         float berthZ{0.f};
-        // THE NAVMESH PROBE, when no surveyed or spawned point is level: ground
-        // the map's own navmesh puts at the pier, admitted through the same
-        // `BerthFromGroundProbe` test `PickBerth` already applies. `berthKnown`
-        // reads this too, so a probed stop is a known stop.
-        bool berthProbed{false};
+        // A navmesh ground point admitted by the same
+        // `BerthFromGroundProbe` test `PickBerth` already applies is appended
+        // here; the ordinary berth fields below are read from this list.
         // EVERY surveyed point level with the deck, nearest the mooring first;
         // `berth*` above is the first. The step OFF a deck needs the rest: the
         // nearest may be under the deck's own footprint (a zeppelin's origin
@@ -54472,7 +54470,6 @@ private:
                     {
                         stop.levelBerths.push_back(
                             OverseerDecisions::BerthCandidate{probeX, probeY, probeZ});
-                        stop.berthProbed = true;
                     }
                     else if (!mooringTileLoaded)
                     {

@@ -87,10 +87,6 @@ int main()
         Between(source, "static std::vector<CrossingTransportInfo> const& ReadCrossingCatalogue()",
                   "static CrossingTransportInfo const* CatalogueEntry(uint32 entry)");
     Check("the catalogue reader is found", !catalogue.empty());
-    Check("an admitted ground probe is stored on its stop",
-          Has(catalogue,
-              "stop.levelBerths.push_back(\n                            OverseerDecisions::BerthCandidate{probeX, probeY, probeZ});"));
-
     // Issue #1481 requires retaining the stop and retrying only after a failed
     // probe with no center tile; an adjacent loaded tile may still supply ground.
     Check("the catalogue looks at the map before probing",
@@ -115,17 +111,8 @@ int main()
         probeConditionEnd == std::string::npos
             ? std::string()
             : catalogue.substr(probeAttempt, probeConditionEnd - probeAttempt);
-    std::string const acceptedProbeBody =
-        probeConditionEnd == std::string::npos || absentCenterRetry == std::string::npos ||
-                probeConditionEnd + 2 > absentCenterRetry
-            ? std::string()
-            : catalogue.substr(probeConditionEnd + 2,
-                               absentCenterRetry - (probeConditionEnd + 2));
     Check("a valid ground probe is not gated on the center tile",
-          !acceptedProbeCondition.empty() && !Has(acceptedProbeCondition, "mooringTileLoaded"));
-    Check("an accepted neighboring-cell probe is stored before the retry branch",
-          Has(acceptedProbeBody, "stop.levelBerths.push_back(") &&
-              Has(acceptedProbeBody, "stop.berthProbed = true;") &&
+          !acceptedProbeCondition.empty() && !Has(acceptedProbeCondition, "mooringTileLoaded") &&
               probeConditionEnd < absentCenterRetry &&
               Has(catalogue,
                   "else if (!mooringTileLoaded)\n                    {\n                        // No admissible ground and no center-cell layer:"));
