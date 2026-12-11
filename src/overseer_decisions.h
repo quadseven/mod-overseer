@@ -12181,6 +12181,29 @@ std::vector<BerthCandidate> LevelBerths(std::vector<BerthCandidate> survey,
                                         float mooringY, std::vector<float> const& deckLevels,
                                         BerthLimits const& limits);
 
+// --------------------------- a ground probe when no survey found the pier --
+//
+// RUT'THERAN VILLAGE, MAP 1. The Moonspray's stop has no surveyed berth: every
+// walk into its mooring node ends in the water, no creature spawns within 60
+// yards of the mooring, and the only gameobject on the pier is a seasonal
+// banner. The navmesh, though, holds the pier: ground at (8545.2, 1017.0, 6.09)
+// stands 10.9 yards from the mooring and 0.02 from the 6.07 deck, inside both
+// `PickBerth` limits, and a bot-filter path reaches it from the shore.
+//
+// THE PROBE POINT ITSELF IS NOT AN AIM. It is only evidence that the world puts
+// ground at the pier, admitted through the same `PickBerth` test the survey
+// and the spawns already go through: finite, within `reachYards` of the
+// mooring on the plane, and within `deckStepYards` of a deck level. Answered
+// once per stop and kept as `berthProbed` on `CrossingStopInfo`, so the
+// existing `LevelBerths` gating decides it and no new rule is invented.
+//
+// The probe's point enters `LevelBerths` as a pier spawn when no surveyed or
+// spawned berth was found, so the same reach and deck-step gating that refused
+// the water line at Valaar's Berth still refuses a probed point in the water.
+bool BerthFromGroundProbe(float probeX, float probeY, float probeZ, float mooringX,
+                          float mooringY, std::vector<float> const& deckLevels,
+                          BerthLimits const& limits);
+
 // --------------------------------- whose boat it is (faction-correct docks) --
 //
 // MEASURED, NOT ASSUMED: the dev realm offered an Alliance leader the Horde

@@ -54136,6 +54136,9 @@ private:
         float berthX{0.f};
         float berthY{0.f};
         float berthZ{0.f};
+        // A navmesh ground point admitted by the same
+        // `BerthFromGroundProbe` test `PickBerth` already applies is appended
+        // here; the ordinary berth fields below are read from this list.
         // EVERY surveyed point level with the deck, nearest the mooring first;
         // `berth*` above is the first. The step OFF a deck needs the rest: the
         // nearest may be under the deck's own footprint (a zeppelin's origin
@@ -54228,19 +54231,97 @@ private:
         } while (moorings->NextRow());
     }
 
-    // READ ONCE, AND `read` IS SET BEFORE THE QUERIES RUN, for the survey's own
-    // reason: a realm without the tables must not retry every poll.
+    // THE NAVMESH PROBE FOR A BERTHLESS STOP. When no surveyed or spawned point
+    // is level with a deck, the map's own navmesh is probed for ground at the
+    // pier: a nearest-polygon search at each deck level within reach of the
+    // mooring, using a ground-only filter and Detour's (y, z, x) axes. Follows
+    // the MoltenCoreWalkwayLeg pattern: a thread-local query at QUERY_NODES
+    // bound to the map's navmesh, a ground-only dtQueryFilter, and findNearestPoly.
+    // The candidate point is admitted through the tested `BerthFromGroundProbe`
+    // predicate, so the pure admission is covered by unit tests and nothing new
+    // is decided here.
+    static bool ProbeStopBerth(Map* map, float mooringX, float mooringY,
+                               std::vector<float> const& deckLevels,
+                               OverseerDecisions::BerthLimits const& limits,
+                               float& outX, float& outY, float& outZ)
+    {
+        namespace W = OverseerDecisions::MoltenCoreWalkway;
+        if (!map)
+            return false;
+        dtNavMesh const* const mesh = map->GetMapCollisionData().GetMMapData().GetNavMesh();
+        if (!mesh)
+            return false;
+
+        // ITS OWN QUERY, NOT THE MAP'S. One per thread, bound again whenever
+        // the map's navmesh is another object.
+        struct QueryFree
+        {
+            void operator()(dtNavMeshQuery* q) const { dtFreeNavMeshQuery(q); }
+        };
+        thread_local std::unique_ptr<dtNavMeshQuery, QueryFree> ownQuery;
+        thread_local dtNavMesh const* boundTo = nullptr;
+        if (!ownQuery || boundTo != mesh)
+        {
+            boundTo = nullptr;
+            if (!ownQuery)
+                ownQuery.reset(dtAllocNavMeshQuery());
+            if (!ownQuery || dtStatusFailed(ownQuery->init(mesh, W::QUERY_NODES)))
+                return false;
+            boundTo = mesh;
+        }
+        dtNavMeshQuery const* const query = ownQuery.get();
+
+        // GROUND-ONLY FILTER: water, slime, magma and steep are not pier ground.
+        dtQueryFilter filter;
+        filter.setIncludeFlags(W::NAV_GROUND);
+        filter.setExcludeFlags(W::NAV_WATER | W::NAV_SLIME |
+                               W::NAV_MAGMA | W::NAV_GROUND_STEEP);
+
+        // Probe at each deck level: the nearest ground polygon to the mooring
+        // at that height, admitted through the tested `BerthFromGroundProbe`
+        // predicate (finite, within reach on the plane, level with a deck).
+        for (float deck : deckLevels)
+        {
+            if (!std::isfinite(deck))
+                continue;
+            // Detour's axes are (y, z, x) of the world's.
+            float const from[3] = {mooringY, deck, mooringX};
+            float const extents[3] = {limits.reachYards, limits.deckStepYards, limits.reachYards};
+            dtPolyRef polygon = 0;
+            float nearest[3] = {};
+            if (dtStatusFailed(query->findNearestPoly(from, extents, &filter, &polygon, nearest)) ||
+                !polygon)
+                continue;
+            if (!OverseerDecisions::BerthFromGroundProbe(nearest[2], nearest[0], nearest[1],
+                                                         mooringX, mooringY, deckLevels, limits))
+                continue;
+            outX = nearest[2];
+            outY = nearest[0];
+            outZ = nearest[1];
+            return true;
+        }
+        return false;
+    }
+
+    // READ ONCE, AND `read` IS SET ONLY WHEN THE CATALOGUE IS COMPLETE. If a
+    // stop's map or mesh is unavailable, or its nearest-ground probe fails
+    // while the mooring's center tile is absent, keep its already-stored stop
+    // unknown and rebuild on the next caller. A valid point from an adjacent
+    // loaded cell is still usable; a failed probe with a loaded center tile is
+    // a completed no-berth result and can be cached.
     static std::vector<CrossingTransportInfo> const& ReadCrossingCatalogue()
     {
         static bool read = false;
         std::vector<CrossingTransportInfo>& catalogue = CrossingCatalogue();
         if (read)
             return catalogue;
-        read = true;
+        catalogue.clear();  // a previous read may have left an incomplete catalogue
 
         QueryResult transports = WorldDatabase.Query("SELECT entry FROM transports");
         if (!transports)
             return catalogue;
+
+        bool incomplete = false;  // a stop could not be probed because a tile was unavailable
 
         // The crew of every transport, from spawn data rather than live
         // passengers: a transport on an unloaded grid has not spawned its crew,
@@ -54349,7 +54430,59 @@ private:
                 stop.levelBerths = OverseerDecisions::LevelBerths(
                     std::move(mine), pier, stop.mooringX, stop.mooringY, decks, limits);
                 if (stop.levelBerths.empty())
-                    continue;
+                {
+                    // THE NAVMESH PROBE: a berthless stop's pier may still be
+                    // grounded by the map's own navmesh, admitted through the
+                    // same `BerthFromGroundProbe` test `PickBerth` applies.
+                    Map* const probeMap = sMapMgr->FindBaseMap(stop.mapId);
+                    // THE CENTER TILE MAY NOT BE LOADED. Probe anyway: a
+                    // nearby tile inside findNearestPoly's extents may contain
+                    // valid pier ground even when the mooring cell is empty.
+                    // Only a failed probe plus an absent center tile is retryable.
+                    dtNavMesh const* const probeMesh = probeMap
+                        ? probeMap->GetMapCollisionData().GetMMapData().GetNavMesh()
+                        : nullptr;
+                    if (!probeMap || !probeMesh)
+                    {
+                        incomplete = true;
+                        continue;
+                    }
+                    // Detour horizontal axes are world Y and world X, in that
+                    // order. calcTileLoc maps the mooring to its cell. getTilesAt
+                    // returns any loaded layer; a one-slot output is sufficient
+                    // to distinguish an empty center cell from a loaded one.
+                    bool mooringTileLoaded = false;
+                    dtNavMeshParams const* const params = probeMesh->getParams();
+                    if (params)
+                    {
+                        float const mooringDetour[3] = {stop.mooringY, stop.mooringZ,
+                                                        stop.mooringX};
+                        int tileX = 0;
+                        int tileY = 0;
+                        probeMesh->calcTileLoc(mooringDetour, &tileX, &tileY);
+                        dtMeshTile const* tileAtMooring = nullptr;
+                        mooringTileLoaded =
+                            probeMesh->getTilesAt(tileX, tileY, &tileAtMooring, 1) > 0;
+                    }
+                    float probeX{0.f}, probeY{0.f}, probeZ{0.f};
+                    if (ProbeStopBerth(probeMap, stop.mooringX, stop.mooringY, decks, limits,
+                                       probeX, probeY, probeZ))
+                    {
+                        stop.levelBerths.push_back(
+                            OverseerDecisions::BerthCandidate{probeX, probeY, probeZ});
+                    }
+                    else if (!mooringTileLoaded)
+                    {
+                        // No admissible ground and no center-cell layer: this
+                        // stop stays unknown and the catalogue will be retried.
+                        incomplete = true;
+                        continue;
+                    }
+                    else
+                        // A loaded center cell with no admissible ground is a
+                        // final refusal. This continue advances only stop loop.
+                        continue;
+                }
                 stop.berthKnown = true;
                 stop.berthX = stop.levelBerths.front().x;
                 stop.berthY = stop.levelBerths.front().y;
@@ -54366,6 +54499,8 @@ private:
                      static_cast<uint32>(info.crew.size()));
             catalogue.push_back(std::move(info));
         } while (transports->NextRow());
+        if (!incomplete)
+            read = true;
         return catalogue;
     }
 

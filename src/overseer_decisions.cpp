@@ -10466,6 +10466,41 @@ std::vector<BerthCandidate> LevelBerths(std::vector<BerthCandidate> survey,
     return EveryLevelBerth(std::move(standing), mooringX, mooringY, deckLevels, limits);
 }
 
+bool BerthFromGroundProbe(float probeX, float probeY, float probeZ, float mooringX,
+                          float mooringY, std::vector<float> const& deckLevels,
+                          BerthLimits const& limits)
+{
+    // A limit that is not a positive finite number admits nothing.
+    if (!(limits.reachYards > 0.f) || !(limits.deckStepYards > 0.f) ||
+        !std::isfinite(limits.reachYards) || !std::isfinite(limits.deckStepYards))
+        return false;
+
+    // The probe itself must be a real point: NaN or infinity is not ground.
+    if (!std::isfinite(probeX) || !std::isfinite(probeY) || !std::isfinite(probeZ))
+        return false;
+
+    // Within reach of the mooring on the plane.
+    float const plane = std::hypot(probeX - mooringX, probeY - mooringY);
+    if (!(plane <= limits.reachYards))
+        return false;
+
+    // Level with a deck: the nearest deck level is within the step.
+    bool level = false;
+    float step = 0.f;
+    for (float deck : deckLevels)
+    {
+        if (!std::isfinite(deck))
+            continue;
+        float const gap = std::fabs(probeZ - deck);
+        if (!level || gap < step)
+        {
+            level = true;
+            step = gap;
+        }
+    }
+    return level && step <= limits.deckStepYards;
+}
+
 CrewWelcome ReadCrewWelcome(std::size_t crewRead, std::size_t crewUnwelcoming)
 {
     if (crewUnwelcoming)
