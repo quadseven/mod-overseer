@@ -817,6 +817,51 @@ void AWatchLivesOnlyWithinItsCommand()
            "and dies at the window's edge");
 }
 
+// THE STORE HOOK'S PATH, END TO END (criterion 1 of #964): the command hook
+// notes, then the store's recorder runs its first two calls - take the watch,
+// compose the record from the item that landed with the same
+// OperatorRepairRecordFromStore call RecordOperatorIntervention makes - and
+// OperatorRepairThoughtFor writes the durable intervention thought for the
+// named character, never an earned kind of the character's own.
+void TheStoreHooksPathWritesTheInterventionThought()
+{
+    OperatorNoteAdditemWatch("Konig", 3'000'000);
+    OperatorWatchGrant const grant = OperatorTakeAdditemWatch(3'000'000);
+    Expect(grant.invoker == "Konig", "the store inside the invocation holds who ordered it");
+    OperatorRepairRecord const record =
+        OperatorRepairRecordFromStore(grant, "Ugga", 21841, 2, 4711);
+    RepairThought const thought = OperatorRepairThoughtFor(record);
+    Expect(thought.write, "the watched, completed store writes a durable thought");
+    Expect(thought.character == "Ugga", "the thought is for the named character");
+    Expect(thought.kind == OperatorRepairKind::Intervention &&
+               thought.via == OperatorRepairKind::Via,
+           "the thought is the operator's intervention, not the character's own doing");
+    Expect(thought.kind != "item_loot" && thought.kind != "quest_reward" &&
+               thought.kind != "craft" && thought.kind != "item_equip" &&
+               thought.kind != "mandate",
+           "the item is never recorded as earned or as a mandate completion");
+    Expect(thought.entry == 21841 && thought.count == 2 && thought.recordId == "item:4711",
+           "the thought keeps the item, its count and the store's guid record");
+
+    // THE REVIEW'S REGRESSION (#1862), THROUGH THE SAME PATH: the completion
+    // hook clears, the earned store that follows takes nothing, and an empty
+    // grant composes no record - so no thought writes.
+    OperatorNoteAdditemWatch("Konig", 3'000'000);
+    OperatorClearAdditemWatch();
+    OperatorWatchGrant const spent = OperatorTakeAdditemWatch(3'000'001);
+    Expect(spent.invoker.empty(), "the earned store after the failed command takes nothing");
+    Expect(!OperatorRepairThoughtFor(OperatorRepairRecordFromStore(spent, "Ugga", 21841, 2, 4712))
+               .write,
+           "an unwatched store composes no record and writes no thought");
+
+    // The composer never authorizes by itself: with no watch taken, even a
+    // store with every other field supplied is no record.
+    Expect(!OperatorRepairThoughtFor(
+               OperatorRepairRecordFromStore(OperatorWatchGrant{}, "Ugga", 21841, 2, 4713))
+               .write,
+           "a composition from no grant is unauthorized");
+}
+
 void SeatRoles()
 {
     Expect(GearRoleForSeat(1, "tank") == GearRole::Tank, "a tank seat tanks");
@@ -1051,6 +1096,7 @@ int main()
     AnOperatorRepairIsAnAttributedIntervention();
     AnOperatorAdditemWatchMarksOnlyTheOperatorVerb();
     AWatchLivesOnlyWithinItsCommand();
+    TheStoreHooksPathWritesTheInterventionThought();
     SeatRoles();
     TheSteerSaysWhichGateTurnedARollAway();
     KeysAndJson();

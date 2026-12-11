@@ -26810,11 +26810,14 @@ struct OperatorWatchNote
 std::mutex g_operatorWatchMutex;
 std::unordered_map<std::thread::id, OperatorWatchNote> g_operatorWatches;
 
-void OperatorNoteAdditemWatch(std::string invoker, std::time_t now)
+// Notes no window can still reach are debris: the completion their command
+// should have fired never did (a veto after the note, an invoker that never
+// became visible, a command on a thread that ended), so the entry is
+// unconsumable and only another thread's step would otherwise remove it.
+// Every step sweeps, so a table that saw a watched command on a live thread
+// cannot grow past one entry per live thread id.
+void SweepExpiredWatches(std::time_t now)
 {
-    std::lock_guard<std::mutex> guard(g_operatorWatchMutex);
-    // Nothing lives past the window, so the map holds at most one live entry
-    // per thread that has run a watched command.
     for (auto it = g_operatorWatches.begin(); it != g_operatorWatches.end();)
     {
         if (!OperatorGrantStillFresh(it->second.notedAt, now))
@@ -26822,6 +26825,14 @@ void OperatorNoteAdditemWatch(std::string invoker, std::time_t now)
         else
             ++it;
     }
+}
+
+void OperatorNoteAdditemWatch(std::string invoker, std::time_t now)
+{
+    std::lock_guard<std::mutex> guard(g_operatorWatchMutex);
+    // Nothing lives past the window, so the map holds at most one live entry
+    // per thread that has run a watched command.
+    SweepExpiredWatches(now);
     g_operatorWatches[std::this_thread::get_id()] =
         OperatorWatchNote{std::move(invoker), now};
 }
@@ -26829,6 +26840,7 @@ void OperatorNoteAdditemWatch(std::string invoker, std::time_t now)
 OperatorWatchGrant OperatorTakeAdditemWatch(std::time_t now)
 {
     std::lock_guard<std::mutex> guard(g_operatorWatchMutex);
+    SweepExpiredWatches(now);
     auto it = g_operatorWatches.find(std::this_thread::get_id());
     if (it == g_operatorWatches.end())
         return {};
@@ -26843,6 +26855,27 @@ void OperatorClearAdditemWatch()
 {
     std::lock_guard<std::mutex> guard(g_operatorWatchMutex);
     g_operatorWatches.erase(std::this_thread::get_id());
+    // The sweep reads the wall clock, not a note: a clear runs inside the
+    // command that owns this thread's note, so any live note on any other
+    // thread is younger than the window and survives it.
+    SweepExpiredWatches(std::time(nullptr));
+}
+
+OperatorRepairRecord OperatorRepairRecordFromStore(OperatorWatchGrant const& grant,
+                                                   std::string const& recipientName,
+                                                   unsigned entry, unsigned count,
+                                                   std::uint64_t itemGuid)
+{
+    OperatorRepairRecord record;
+    if (grant.invoker.empty())
+        return record;  // no watch, no record: an earned store composes nothing
+    record.operatorAuthorized = true;  // only the watch marks a record
+    record.completed = true;           // the item is in the bags
+    record.recipient = recipientName;
+    record.entry = entry;
+    record.count = count;
+    record.recordId = "item:" + std::to_string(itemGuid);
+    return record;
 }
 
 GmAttribution GmIssuedInstancesOf(std::string const& target, std::vector<GmIssue> const& issues,

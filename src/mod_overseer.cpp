@@ -4569,18 +4569,13 @@ void RecordOperatorIntervention(Player* recipient, Item* item, uint32 count)
     if (!proto)
         return;
     uint32 const itemGuid = item->GetGUID().GetCounter();
-    // Authorized because only the watch marks a record; completed because the
-    // item is in the bags; and this hook only ever runs inside the invocation,
-    // because the watch it consumes is cleared at the command's end whatever
-    // the outcome (patches/azerothcore-wotlk/0004) - a store later on the
-    // thread reads back empty here.
-    OverseerDecisions::OperatorRepairRecord record;
-    record.operatorAuthorized = true;
-    record.completed = true;
-    record.recipient = recipient->GetName();
-    record.entry = item->GetEntry();
-    record.count = count;
-    record.recordId = "item:" + std::to_string(itemGuid);
+    // This hook only ever runs inside the invocation, because the watch it
+    // consumes is cleared at the command's end whatever the outcome
+    // (patches/azerothcore-wotlk/0004) - a store later on the thread reads
+    // back an empty grant, composes no record and writes nothing.
+    OverseerDecisions::OperatorRepairRecord const record =
+        OverseerDecisions::OperatorRepairRecordFromStore(
+            grant, recipient->GetName(), item->GetEntry(), count, itemGuid);
     OverseerDecisions::RepairThought const thought =
         OverseerDecisions::OperatorRepairThoughtFor(record);
     if (!thought.write)

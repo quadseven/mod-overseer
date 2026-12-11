@@ -8519,6 +8519,18 @@ OperatorWatchGrant OperatorTakeAdditemWatch(std::time_t now);
 // what makes the window a backstop rather than dead code.
 void OperatorClearAdditemWatch();
 
+// The record the store hook composes, from the watch it consumed and the
+// item that landed: this is exactly what RecordOperatorIntervention builds
+// before it asks for the thought. Authorized because only the watch marks a
+// record - an empty grant composes none, so an earned store can never reach
+// the thought as an authorized one - and completed because the item is in
+// the bags. Kept here so the store-hook path is one tested call chain, note
+// to take to record to thought, with no core and no world.
+OperatorRepairRecord OperatorRepairRecordFromStore(OperatorWatchGrant const& grant,
+                                                   std::string const& recipientName,
+                                                   unsigned entry, unsigned count,
+                                                   std::uint64_t itemGuid);
+
 // The row key: "roll:<roll item guid>" for a group-loot roll, and
 // "ml:<creature raw guid>:<loot slot>" for a master-loot drop.
 std::string LootCouncilRollKey(std::uint64_t rollItemGuid);
