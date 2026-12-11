@@ -2220,10 +2220,17 @@ HeldShoreWalk DecideHeldShoreWalk(HeldInWaterFacts const& facts, float fromX, fl
 // character, the quest incomplete and not yet explored, on the trigger's map,
 // not a teleport (a doorway is the dungeon walk's to cross), and within the
 // trigger's reach plus EXPLORATION_KNOCK_SLACK_YARDS.
+//
+// THE SAME RULE REACHES EVERY BOT, NOT ONLY THE ROSTER (#1856). A bot off the
+// roster has no client either, and a quester walking through a trigger on its
+// ordinary walk is credited the same way. `headless` says the character has no
+// client; a person at a keyboard is never knocked, because the client sends the
+// packet itself.
 constexpr float EXPLORATION_KNOCK_SLACK_YARDS = 2.0f;
 
 struct ExplorationKnockFacts
 {
+    bool headless = false;         // no game client: a bot, never a person
     bool alive = false;
     bool incomplete = false;
     bool explored = false;
@@ -6977,46 +6984,6 @@ constexpr char const* TooFar =
 // copy of a number the core owns.
 char const* GiveRangeRefusalFor(bool sameMap, float yards, float tradeYards);
 
-// ------------------------------- the command-kind dispatch, in chain order (#1872) --
-//
-// Every classifier that decides which branch of DeliverPendingCommands takes a
-// command row (src/mod_overseer.cpp), listed in the order the else-if chain tests
-// them. The first test that matches takes the row, so the order is load-bearing:
-// a kind='job' row that IsCreateAccountRow claims never reaches the plain
-// kind='job' branch. IsCreateAccountRow, IsCreateCharacterRow and IsRetireRow are
-// tested before the online-target gate, so they take a row whose target is
-// offline; IsRenameRow is tested there too, for an offline target only. Every
-// other classifier here runs only once the target is online.
-//
-// The rule each classifier applies, and the verb it routes to, is documented at
-// its own section; this block says where the chain tests it and on which kind.
-// A kind or a sub-verb is one declaration here and one branch in the chain.
-//
-bool IsCreateAccountRow(std::string const& command);  // kind='job'; before the online-target gate
-bool IsCreateCharacterRow(std::string const& command);  // kind='job'; before the online-target gate
-bool IsRenameRow(std::string const& command);  // kind='job'; an offline target, then an online one
-bool IsRetireRow(std::string const& command);  // kind='job'; before the online-target gate
-bool IsEnchantForRow(std::string const& command);  // kind='trade'
-bool IsPortalUseRow(std::string const& command);  // kind='quest'
-bool IsQuestUseRow(std::string const& command);  // kind='quest'
-bool IsCrossRow(std::string const& command);  // kind='job'
-bool IsPartyWalkRow(std::string const& command);  // kind='job'
-bool IsHuntRow(std::string const& command);  // kind='job'
-bool IsSpawnWalkRow(std::string const& command);  // kind='job'
-bool IsDestroyRow(std::string const& command);  // kind='sell'
-bool IsMailWalkRow(std::string const& command);  // kind='mail'
-bool IsVendorWalkRow(std::string const& command);  // kind='buy'
-bool IsTrainerWalkRow(std::string const& command);  // kind='cast'
-bool IsUnlearnSkillRow(std::string const& command);  // kind='cast'
-bool IsWeaponTrainRow(std::string const& command);  // kind='cast'
-bool IsLearnRow(std::string const& command);  // kind='cast'
-bool IsBattlegroundQueueRow(std::string const& command);  // kind='guild'
-bool IsBattlegroundLeaveRow(std::string const& command);  // kind='guild'
-bool IsPartyUpRow(std::string const& command);  // kind='guild'
-bool IsPartyDisbandRow(std::string const& command);  // kind='guild'
-bool IsLeaveGroupRow(std::string const& command);  // kind='guild'
-bool IsGuildFinderRow(std::string const& command);  // kind='guild'
-
 // --------------------------------------------- the command queue drain (#230) --
 //
 // "THE QUEUE IS NOT STALLED. IT IS ATTEMPTING THE SAME TWENTY ROWS FOREVER."
@@ -7159,6 +7126,66 @@ bool KindSharesChatTrigger(std::string const& kind);
 // ahead; a row that is not held is recorded.
 bool HoldForSharedTrigger(std::vector<std::string>& sentThisPoll, std::string const& kind,
                           std::string const& targetName, std::string const& command);
+
+// -------------------- the command-kind dispatch vocabulary (#1872) --
+//
+// ONE PLACE FOR "WHAT KIND OF ROW IS THIS?". DeliverPendingCommands in
+// mod_overseer.cpp asks that question down a single chain of `kind` tests, and
+// every Is*Row classifier it consults is declared below, in the order the
+// chain tests them. THE ORDER IS THE CONTRACT: a `job` row that is a
+// create-account is tested before the plain `job` row, and a `cast` row that is
+// a learn before the plain cast, so this list is the chain's own shape read
+// from the other end. A new kind or sub-verb is one line here and one branch
+// there.
+//
+// It is kept here, rather than beside each parser as it was, because those
+// declarations were spread over thirty thousand lines: a reader of the chain
+// could not see the vocabulary, and a reader of one classifier could not see
+// what else the chain tests. The parsers and their request structs stay where
+// they are, beside the grammar they read.
+//
+// IsRenameRow is tested twice, once for a target that is offline and once for
+// one in the world, and is listed once at its first test.
+bool IsCreateAccountRow(std::string const& command);
+bool IsCreateCharacterRow(std::string const& command);
+bool IsRenameRow(std::string const& command);
+bool IsRetireRow(std::string const& command);
+// True when the row's first word is `enchant-for` (routed before DoTrade's own
+// grammar, so a malformed row still reaches its own parser and is said so).
+bool IsEnchantForRow(std::string const& command);
+// First word is `use-portal`. A malformed row still reaches the parser.
+bool IsPortalUseRow(std::string const& command);
+// First word is one of the two verbs. A malformed row still reaches the
+// parser and is refused in its words.
+bool IsQuestUseRow(std::string const& command);
+bool IsCrossRow(std::string const& command);
+bool IsPartyWalkRow(std::string const& command);
+bool IsHuntRow(std::string const& command);
+bool IsSpawnWalkRow(std::string const& command);
+bool IsDestroyRow(std::string const& command);
+// Is this `kind='mail'` row the walk rather than one of DoMail's five verbs?
+// Decided on the first word only, so a malformed walk still reaches the walk's
+// own parser and is refused with the walk's own sentence.
+bool IsMailWalkRow(std::string const& command);
+bool IsVendorWalkRow(std::string const& command);
+bool IsTrainerWalkRow(std::string const& command);
+bool IsUnlearnSkillRow(std::string const& command);
+bool IsWeaponTrainRow(std::string const& command);
+// Is this `cast` row an item-use row rather than a spell-id row? True only when
+// the first word is exactly `use`. Deliberately NOT "does it contain a colon" or
+// "is the first character not a digit": a malformed spell id must keep reaching
+// ParseCastRequest, whose sentences already say what a cast row looks like.
+bool IsLearnRow(std::string const& command);
+bool IsBattlegroundQueueRow(std::string const& command);
+bool IsBattlegroundLeaveRow(std::string const& command);
+bool IsPartyUpRow(std::string const& command);
+bool IsPartyDisbandRow(std::string const& command);
+// `leave-group` on kind='guild', alone on the row.
+bool IsLeaveGroupRow(std::string const& command);
+// Is this `guild` row the finder run rather than a DoGuild verb? On the first
+// word, the way a walk rides `mail` and `cast`, so no ENUM migration is needed.
+bool IsGuildFinderRow(std::string const& command);
+// ------------------------- end of the dispatch vocabulary --
 
 // ------------------------------------------------------------- gear (#145) --
 //
@@ -8986,6 +9013,28 @@ BankRequest ParseBankRequest(std::string const& command);
 constexpr uint32_t BANK_BAG_POSITIONS = 7;
 int FirstOpenBankBagPosition(uint32_t bought, std::array<bool, BANK_BAG_POSITIONS> const& occupied);
 
+// A BIGGER SACK INTO AN OCCUPIED POSITION (#1857). When every bought position
+// holds a bag, FirstOpenBankBagPosition says -1 and a bigger bag has nowhere to
+// go, although replacing a smaller bag in place needs no carried room: the
+// displaced bag lands where the incoming one came from (Player::SwapItem).
+// `held` describes each bank bag position: whether a bag is there, whether it
+// holds no items, whether it is a general bag (container subclass 0, not a
+// soul, herb, enchanting or other specialised bag) and its slot count. The
+// answer is the bought position holding the smallest empty general bag with
+// fewer slots than `incomingSlots`, the lowest position on a tie, and -1 when
+// a bought position is still open (that one goes first, as before) or no bag
+// qualifies. A bag with items in it is never chosen, so a swap never moves
+// items between bags.
+struct BankBagHeld
+{
+    bool present{false};
+    bool empty{false};
+    bool general{false};
+    uint32_t slots{0};
+};
+int SmallerBankBagToSwap(uint32_t bought, std::array<BankBagHeld, BANK_BAG_POSITIONS> const& held,
+                         uint32_t incomingSlots);
+
 // WHICH BANKER, when a city square has several in reach.
 //
 // The candidates are every creature flagged as a banker within interaction
@@ -9123,9 +9172,6 @@ float QuestUseCreatureReach(float spellMaxRangeYards);
 // tamed their beast by the end. The window (CastVerifyWindowMs) and the hold
 // that keeps the hunter still are taken from this, so both cover the channel.
 uint32_t QuestUseSpellMs(uint32_t castMs, uint32_t channelMs);
-
-// First word is one of the two verbs. A malformed row still reaches the
-// parser and is refused in its words.
 
 struct QuestUseRequest
 {
@@ -10412,6 +10458,20 @@ struct IndividualRoamFacts
     // grant keeps DriveCatchUp from starting its crossing back. False when the
     // leader is not read, so an unread leader changes nothing.
     bool apartFromLeader{false};
+    // HOW FAR FROM ITS LEADER, ON THE SAME MAP (#1907). A member granted the
+    // roam 2,000 yards from its leader, or at the bind its hearthstone took it
+    // to, is one the fetch and the regroup both pass over, so the family
+    // neither waited for it nor went back for it. Negative when the leader is
+    // not read or stands on another map, which changes nothing here.
+    float leaderYards{-1.f};
+    // The member holds the grant already. A grant is made only inside
+    // `grantYards` and taken back only past `keepYards`, so a roamer near the
+    // edge is not granted and taken back on alternate polls.
+    bool holdsGrant{false};
+    // FOLLOW_CATCH_UP_YARDS, the family's gathered line, and
+    // CATCH_UP_FOOT_LIMIT_YARDS, the line a catch-up may walk.
+    float grantYards{0.f};
+    float keepYards{0.f};
     // The band of the zone the member stands in, for the member's side.
     bool zoneHasBand{false};
     uint32_t zoneBandTop{0};
@@ -10431,6 +10491,7 @@ enum class RoamRefusal
     FamilyLinked,
     HasErrand,
     OtherMap,
+    FarFromLeader,
     DeathLimit,
     OutOfBand,
 };
@@ -11020,6 +11081,17 @@ struct FetchFacts
     // to gather it. The foot-limit arrival rule would complete immediately.
     bool targetNeedsGathering{false};
 };
+
+// A REPEAT FETCH GATHERS (#1907). A fetch for a held member ends at the foot
+// limit and leaves the rest to the member's own walk. When that walk has
+// already failed once (the last fetch for this member ended at the foot limit
+// and it has not been read inside the gathered line since), ending at the foot
+// limit again only starts the same failed walk: measured on the dev realm, a
+// leader carried back to 827 and then 1,207 yards of a member stranded behind
+// a choke, twice, and the member stalled both times. So that fetch ends at the
+// gathered line, as one for an unheld member whose walk back stopped closing
+// does.
+bool FetchNeedsGathering(bool targetHeld, bool lastFetchEndedAtFootLimit);
 
 // THE ORDER IS THE BOUND. Anything that makes the fetch meaningless ends it
 // first; then arriving, which is asked before the ceiling so a leader who gets
@@ -12135,6 +12207,29 @@ std::vector<BerthCandidate> LevelBerths(std::vector<BerthCandidate> survey,
                                         float mooringY, std::vector<float> const& deckLevels,
                                         BerthLimits const& limits);
 
+// --------------------------- a ground probe when no survey found the pier --
+//
+// RUT'THERAN VILLAGE, MAP 1. The Moonspray's stop has no surveyed berth: every
+// walk into its mooring node ends in the water, no creature spawns within 60
+// yards of the mooring, and the only gameobject on the pier is a seasonal
+// banner. The navmesh, though, holds the pier: ground at (8545.2, 1017.0, 6.09)
+// stands 10.9 yards from the mooring and 0.02 from the 6.07 deck, inside both
+// `PickBerth` limits, and a bot-filter path reaches it from the shore.
+//
+// THE PROBE POINT ITSELF IS NOT AN AIM. It is only evidence that the world puts
+// ground at the pier, admitted through the same `PickBerth` test the survey
+// and the spawns already go through: finite, within `reachYards` of the
+// mooring on the plane, and within `deckStepYards` of a deck level. Answered
+// once per stop and kept as `berthProbed` on `CrossingStopInfo`, so the
+// existing `LevelBerths` gating decides it and no new rule is invented.
+//
+// The probe's point enters `LevelBerths` as a pier spawn when no surveyed or
+// spawned berth was found, so the same reach and deck-step gating that refused
+// the water line at Valaar's Berth still refuses a probed point in the water.
+bool BerthFromGroundProbe(float probeX, float probeY, float probeZ, float mooringX,
+                          float mooringY, std::vector<float> const& deckLevels,
+                          BerthLimits const& limits);
+
 // --------------------------------- whose boat it is (faction-correct docks) --
 //
 // MEASURED, NOT ASSUMED: the dev realm offered an Alliance leader the Horde
@@ -12265,6 +12360,17 @@ SameMapRideSelection SelectSameMapRideStops(std::vector<SameMapRideStop> const& 
                                             std::uint32_t mapId, float fromX, float fromY,
                                             float goalX, float goalY);
 std::string SameMapRideReason(SameMapRideSelection const& selection, std::uint32_t mapId);
+
+// A same-map area-trigger teleport does not change the map, so it is
+// recognised by position: the character now stands at the trigger's target.
+// True when within the arrival tolerance of that target position.
+bool SameMapTriggerLanded(float nowX, float nowY, float targetX, float targetY);
+
+// True when a same-map ride's first leg should be the area trigger that
+// carries the member down from the Teldrassil/Darnassus canopy to the
+// sea-level stop: Darnassus (zone 1657) is all canopy, and Teldrassil (zone
+// 141) counts when the member stands well above the stop's own level.
+bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ);
 
 // ------------------------ a member stranded on another continent (#274) --
 //
@@ -14509,6 +14615,51 @@ struct HomeBind
     float y{0.f};
     float z{0.f};
 };
+
+// ------------------------------------------- the read-back tolerances --
+//
+// ONE DEFINITION EACH, AND THE ADAPTER AND ITS TESTS BOTH READ IT HERE. Each
+// read-back below takes its tolerance as an argument, so the number lived in
+// mod_overseer.cpp and was copied into every test that pinned the rule, with a
+// comment confessing the copy. Changing the adapter's number then changed
+// nothing in those tests: they kept passing against the old one, which is the
+// drift this exists to stop. Travel is the precedent - TRAVEL_RATCHET reads
+// its numbers from one named constant so two answers cannot disagree - and
+// these live in the decisions layer because a read-back is a decision, and
+// this header compiles with no core type.
+
+// How far two readings of a home may be apart and still be the same place. A
+// character that stepped across an inn's common room between two binds has
+// not moved house: wider than the interaction distance, far narrower than the
+// gap between any two inns. Three dimensional, because an inn has floors.
+constexpr float BIND_SAME_SPOT_YARDS = 10.f;
+
+// How close to the home a character has to read back before it has arrived.
+// Wide, and not because the spell is imprecise: Spell::EffectTeleportUnits
+// lands the character on m_homebindX/Y/Z exactly. It is wide because nothing
+// stands still afterwards. The judgement is taken a margin after the cast
+// ends and the thing being judged is a bot with a drive of its own, so a
+// character that landed at its inn and took a few steps must not read as
+// having gone elsewhere.
+constexpr float HEARTH_ARRIVED_YARDS = 40.f;
+
+// How far a character may drift between the cast and the verdict and still
+// count as never having left. Hearth, cast and summon ask the same question -
+// did it go anywhere at all - and keep the same pace. Narrower than the
+// arrival tolerance above, because this answers "did it go anywhere at all".
+constexpr float HEARTH_MOVED_YARDS = 10.f;
+constexpr float CAST_MOVED_YARDS = 10.f;
+constexpr float SUMMON_MOVED_YARDS = 10.f;
+
+// Summon's arrival is wider than the hearth's forty because the summon point
+// is the SUMMONER'S position rather than a fixed bind point, and the summoner
+// is itself a bot that may have taken a few steps between the click and the
+// verdict - so the tolerance has to absorb two walkers, not one.
+constexpr float SUMMON_ARRIVED_YARDS = 60.f;
+
+// How far a home may be from the campaign's own inn and still be that inn:
+// comfortably wider than a town, far narrower than the gap to the next one.
+constexpr float CAMPAIGN_HOME_TOWN_YARDS = 250.f;
 
 enum class BindOutcome
 {
@@ -20111,8 +20262,6 @@ TownRetry CastRefusalRetry(std::string const& detail);
 constexpr char const* USE_PORTAL_VERB = "use-portal";
 constexpr std::uint32_t SPELLCASTER_OBJECT_TYPE = 22;
 
-// First word is `use-portal`. A malformed row still reaches the parser.
-
 struct PortalUseRequest
 {
     bool ok{false};
@@ -20278,11 +20427,6 @@ struct LearnRequest
     // where LearnRefusalRetry keys on it.
     char const* error{""};
 };
-
-// Is this `cast` row an item-use row rather than a spell-id row? True only when
-// the first word is exactly `use`. Deliberately NOT "does it contain a colon" or
-// "is the first character not a digit": a malformed spell id must keep reaching
-// ParseCastRequest, whose sentences already say what a cast row looks like.
 
 LearnRequest ParseLearnRequest(std::string const& command);
 
@@ -21645,6 +21789,12 @@ enum RaidSlotState : uint8_t
 // Ragnaros (9) are named so the final kill has its own row.
 std::string RaidBossName(std::string const& keyword, int slot);
 
+// The tier's final creature must die on its own raid map.
+char const* RaidFinalBossKeyword(uint32_t mapId, uint32_t bossEntry);
+
+// Record one observation per tier and guild, with the guild name at insertion.
+std::string RaidFirstClearEvidenceSql(uint32_t mapId, uint32_t bossEntry, uint32_t guildId);
+
 // The names of every slot that is DONE in `after` and was not in `before`, in
 // script order. An empty `before` is no baseline and credits nothing; a slot
 // past its end counts as not done, and a slot that lost DONE (an instance reset) is not a credit.
@@ -22197,6 +22347,66 @@ char const* RaidPullBossName(unsigned bossesDone);
 //     holds HOLD past that wait, but only until
 //     RAID_HOLD_COMBAT_CEILING_SECONDS from the start of HOLD (#1759).
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts);
+
+// THE RAID HEAD'S ASSEMBLE DOOR WALK CAN STALL SILENTLY (#1788). The head's
+// travel aim is claimed once (the pinned once-per-errand "sent to" line) and
+// then nothing moves: no instrument explains the stall, the 60-second no
+// progress release needs the upstream stuck counter at 1, and the twenty
+// minute travel backstop's first eligible release lands past the observed
+// window. This decision gives ASSEMBLE its own stall watch: after a stillness
+// window of a sent-but-not-moving walk it names the measured cause, and once
+// per stillness episode it re-issues the walk through the same single-poll
+// exception the dungeon staging watchdog uses.
+//
+// All facts are already reduced: nothing here reads the world.
+constexpr long RAID_DOOR_WALK_STALL_SECONDS = 5 * 60;
+constexpr float RAID_DOOR_WALK_STALL_MOVE_YARDS = 3.f;
+
+enum class RaidDoorWalkStall : std::uint8_t
+{
+    // The walk is being issued and the head is moving toward it.
+    Walking,
+    // The head is still on a sent walk: issue it once more this episode.
+    Reissue,
+    // A second stall in the same episode: name the refusal.
+    NameRefusal,
+};
+
+struct RaidDoorWalkStallFacts
+{
+    // The travel column holds an aim for this head that names the same
+    // destination the head's rpg wander aim points to: the walk was sent.
+    bool sent{false};
+    // Seconds the head has stood still on this episode, measured against the
+    // move threshold. Zero while the episode is fresh or the head moved.
+    long stillSeconds{0};
+    // The single-poll re-issue exception for this episode was already spent.
+    bool reissued{false};
+};
+
+// The verdict for one poll of the raid head's still door walk: keep watching,
+// re-issue the same walk once this episode, or name a second stall as a
+// refusal. Pure: world state arrives only as already-reduced facts.
+RaidDoorWalkStall RaidDoorWalkStallVerdict(RaidDoorWalkStallFacts const& facts,
+                                           long stallSeconds);
+
+enum class RaidDoorWalkStallCause : std::uint8_t
+{
+    // The head cannot act on the walk at all: no `new rpg`, held, or not
+    // streaming. The silence is explained by incapacity, not by a lost walk.
+    CannotAct,
+    // The walk was never sent: no aim names the destination. Nothing stalls.
+    NeverTried,
+    // The walk was sent, the head can act, and upstream has counted it stuck:
+    // the walk is stuck.
+    TriedAndStuck,
+};
+
+// Reduce the head's ability to act and its upstream stuck counter to the stall
+// cause. `canAct` is true when the head carries `new rpg` and is not held.
+// `stuckAttempts` is upstream's `rpgInfo.stuckAttempts` for the head.
+RaidDoorWalkStallCause RaidDoorWalkStallCauseOf(bool canAct,
+                                                unsigned stuckAttempts);
 
 // Who is knocked, in order: every member standing in the door first, the head
 // last, and the head only when `headMayCross`. The head crossing first takes
@@ -23599,10 +23809,6 @@ constexpr uint32_t MAIL_WALK_COMBAT_PAUSE_SECONDS = 180;
 // off the box before the site's `send` row lands. A successful `send` lifts it
 // sooner; the module's expiry sweep lifts it otherwise.
 constexpr uint32_t MAIL_WALK_LINGER_SECONDS = 120;
-
-// Is this `kind='mail'` row the walk rather than one of DoMail's five verbs?
-// Decided on the first word only, so a malformed walk still reaches the walk's
-// own parser and is refused with the walk's own sentence.
 
 struct MailWalkRequest
 {
@@ -26002,6 +26208,53 @@ struct ExitEffects
 };
 
 ExitEffects ExitStep(ExitReading const& reading);
+
+// -- the Exiting phase's successful exit and finalization (2026-12) ---------
+//
+// The episode is over when every member is observed outside the instance map.
+// The module decides that, and the outcome and reason the adapter records on
+// the run row. The adapter builds the reading (it must touch Player to see who
+// is where) and applies the effect: it ends the run and erases the episode.
+
+// What the adapter observes about one member this poll: its name, and whether
+// it is in the world and on a map other than the episode's.
+struct ExitFinalizedMember
+{
+    std::string name;
+    // True when the member is in the world and not on the instance map: it has
+    // left, and the episode no longer needs to hold for it.
+    bool outside{false};
+};
+
+// The per-poll reading for the successful-exit decision.
+struct ExitFinalizationReading
+{
+    std::vector<ExitFinalizedMember> members;
+    // The run the episode preserves, for the outcome the adapter records.
+    bool provedComplete{false};  // the run proved itself complete (CLEARING)
+    bool stalled{false};         // the run stalled (the clearing watchdog gave up)
+    bool evacuated{false};       // the family's bags ended the run
+    bool leaderClientLost{false}; // the leader client was lost
+    // The run's stalled reason, meaningful only when stalled is true.
+    std::string stalledReason;
+};
+
+// The effect the adapter applies when the episode is over.
+struct ExitFinalizationEffect
+{
+    // Whether the episode is over: every member is outside and the run may be
+    // finalized. False when any member is still inside, or the roster is empty.
+    bool complete{false};
+    // The word to write on the run row, meaningful when complete is true.
+    std::string outcome;
+    // Why the run is ending, meaningful when complete is true.
+    std::string reason;
+};
+
+// The Exiting phase's successful exit and finalization, pure: it reads nothing
+// from the world and writes nothing to it. Given who is outside, it says
+// whether the episode is over, and the outcome and reason the adapter records.
+ExitFinalizationEffect ExitFinalized(ExitFinalizationReading const& reading);
 
 // -- an evacuation the ground cannot finish hearths out (2026-10-08) ---------
 //
@@ -28457,9 +28710,6 @@ struct GuildFinderKin
 };
 
 GuildFinderKinship GuildFinderKinOf(GuildFinderKin const& kin);
-
-// Is this `guild` row the finder run rather than a DoGuild verb? On the first
-// word, the way a walk rides `mail` and `cast`, so no ENUM migration is needed.
 
 // The row, checked: a portal keyword (lower-case letters and hyphens), then
 // four character names (letters only), none of them the tank's and none twice.
@@ -31262,8 +31512,6 @@ constexpr char const* MalformedWalk      = "a party-walk row is: party-walk crea
 // It never removes anybody else and never disbands.
 constexpr char LEAVE_GROUP_VERB[] = "leave-group";
 
-// `leave-group` on kind='guild', alone on the row.
-
 // THE OBSERVER'S OWN LINES (kind='gm', and only for the camera).
 //
 // kind='gm' ran a dot-command through a character's session and was retired
@@ -31365,6 +31613,8 @@ constexpr char Arena[] = "the target is in an arena; the camera does not watch a
 constexpr char OtherMap[] =
     "the target is on another map or instance; the camera must be placed there first";
 constexpr char OnVehicle[] = "the camera is on a vehicle, which takes no shared vision";
+// Not the decision's: the adapter's read-back found the view did not take.
+constexpr char DidNotTake[] = "the viewpoint did not take; the camera may hold a spell's view";
 }  // namespace WatchRefusal
 
 // Attach, or refuse naming the reason. The observer gate speaks first.
@@ -31385,6 +31635,78 @@ public:
 private:
     std::map<std::uint64_t, std::uint64_t> _watches;
 };
+
+// THE CAMERA'S VIEWPOINT IS PUBLISHED (#1889).
+//
+// The site's Watcher card says "Now watching" only from a row of
+// overseer_watch_state whose `attached` is true, keyed by the camera's name
+// (wow-overseer#3950 reads it, and reads no row as "not confirmed"). The view
+// is confirmed in memory by the PLAYER_FARSIGHT read-back, and given back by
+// `unwatch` and by the hooks that run before either side leaves the map. This
+// board is that state as rows: the adapter tells it each change under the
+// watch lock (memory only, because a release can run on a map thread), and the
+// world thread writes what changed.
+//
+// A refusal that released nothing leaves a held view attached: the camera is
+// still on the character it was on, and the row says so beside the refusal.
+struct WatchStateTarget
+{
+    std::string name;
+    std::string guild;
+    std::string zone;
+    std::string subzone;
+    std::uint32_t map = 0;
+    std::uint32_t instance = 0;
+};
+
+struct WatchStateRow
+{
+    std::string watcher;
+    std::string target;
+    std::string targetGuild;
+    std::string zone;
+    std::string subzone;
+    std::uint32_t map = 0;
+    std::uint32_t instance = 0;
+    bool attached = false;
+    std::time_t attachedSince = 0;  // 0 while not attached: NULL in the row
+    std::string lastReplaceReason;  // why the last attached view ended or moved
+    std::string refusalReason;      // why the last watch line did not attach
+};
+
+class WatchStateBoard
+{
+public:
+    // The read-back proved the view on `target`. The same target again keeps
+    // its attached_since; another one records what it replaced.
+    void Attached(std::uint64_t watcher, std::string const& watcherName,
+                  WatchStateTarget const& target, std::time_t now);
+    // A watch line on `requested` did not attach. `released` says the view the
+    // camera held was given up first (an attach that did not take); without
+    // it, a held view stays attached and only the refusal is recorded.
+    void Refused(std::uint64_t watcher, std::string const& watcherName,
+                 std::string const& requested, std::string const& reason, bool released);
+    // The view was given back. `watcherName` may be empty when the camera is
+    // not at hand; a camera this board has never seen is then left alone.
+    void Detached(std::uint64_t watcher, std::string const& watcherName, std::string const& why);
+    // The rows changed since the last call, each once.
+    std::vector<WatchStateRow> TakeChanged();
+
+private:
+    WatchStateRow* RowFor(std::uint64_t watcher, std::string const& watcherName);
+
+    std::map<std::uint64_t, WatchStateRow> _rows;
+    std::set<std::uint64_t> _changed;
+};
+
+// One row, written whole, keyed by the camera's name. Every text is escaped
+// here and cut to its column, so a zone such as Un'Goro Crater cannot break
+// the statement.
+std::string WatchStateUpsertSql(WatchStateRow const& row);
+
+// No view survives a worldserver restart, so a row the last process left is
+// not a watch, nor is its refusal news: every row is cleared once at startup.
+std::string WatchStateResetSql();
 
 struct LeaveGroupFacts
 {
@@ -33277,8 +33599,6 @@ struct EnchantForSpec
     uint32_t spell{0};
 };
 
-// True when the row's first word is `enchant-for` (routed before DoTrade's own
-// grammar, so a malformed row still reaches its own parser and is said so).
 EnchantForSpec ParseEnchantForSpec(std::string const& command);
 
 // What the adapter read. Every field defaults to the refusing answer.
