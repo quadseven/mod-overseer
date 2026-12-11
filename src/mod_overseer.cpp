@@ -95905,6 +95905,28 @@ std::string Coloured(std::string const& text, uint32 quality)
     return std::string("|c") + hex + text + "|r";
 }
 
+// The Overview facts. The member is const, so the producer can only read it.
+// Free slots are the core's own count over the backpack and equipped bags the
+// Bags header walks, and broken pieces are counted from the Gear producer, so
+// the three sections agree.
+D::FamilyOverview OverviewFacts(Player const* member, LocaleConstant locale)
+{
+    D::FamilyOverview overview;
+    overview.level = member->GetLevel();
+    overview.classId = member->getClass();
+    overview.raceId = member->getRace();
+    overview.zone = OverseerWatch::AreaName(member->GetZoneId());
+    overview.money = member->GetMoney();
+    overview.health = member->GetHealth();
+    overview.maxHealth = member->GetMaxHealth();
+    overview.maxLevel = member->IsMaxLevel();
+    overview.experience = member->GetUInt32Value(PLAYER_XP);
+    overview.experienceNeeded = member->GetUInt32Value(PLAYER_NEXT_LEVEL_XP);
+    overview.freeBagSlots = member->GetFreeInventorySpace();
+    overview.brokenGear = D::FamilyMenuBrokenGearCount(GearSlots(member, locale));
+    return overview;
+}
+
 struct Line
 {
     uint8 icon;
@@ -96034,6 +96056,15 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             {
                 return D::FamilyMenuChoice{choice.member, static_cast<D::FamilyMenuSection>(row.key), 0, 0};
             });
+            return;
+        }
+        case D::FamilyMenuSection::Overview:
+        {
+            LocaleConstant const locale = viewer->GetSession()->GetSessionDbLocaleIndex();
+            D::FamilyMenuPage const page =
+                D::FamilyMenuBuildPage(D::FamilyMenuOverviewTitle(target->GetName()),
+                                       D::FamilyMenuOverviewRows(OverviewFacts(target, locale)), choice.page, true);
+            ShowPage(viewer, page, choice, sections, false, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
         case D::FamilyMenuSection::Bags:

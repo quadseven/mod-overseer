@@ -56,6 +56,7 @@ enum class FamilyMenuSection : std::uint8_t
     Sections = 2,  // one member's section list
     Bags = 3,      // one member's backpack and equipped bags
     Gear = 4,      // one member's equipped slots
+    Overview = 5,  // one member's summary page
     Close = 255,   // dismiss the window
 };
 
@@ -76,6 +77,7 @@ inline bool FamilyMenuSectionKnown(std::uint32_t value)
         case static_cast<std::uint32_t>(FamilyMenuSection::Sections):
         case static_cast<std::uint32_t>(FamilyMenuSection::Bags):
         case static_cast<std::uint32_t>(FamilyMenuSection::Gear):
+        case static_cast<std::uint32_t>(FamilyMenuSection::Overview):
         case static_cast<std::uint32_t>(FamilyMenuSection::Close):
             return true;
         default:
@@ -257,6 +259,7 @@ inline FamilyMenuRow FamilyMenuMemberRow(FamilyMenuMember const& member)
 inline std::vector<FamilyMenuRow> FamilyMenuSectionRows()
 {
     return {
+        FamilyMenuRow{"Overview", 0, static_cast<std::uint32_t>(FamilyMenuSection::Overview)},
         FamilyMenuRow{"Bags", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bags)},
         FamilyMenuRow{"Gear", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)},
     };
@@ -356,14 +359,108 @@ inline std::vector<FamilyMenuRow> FamilyMenuGearRows(std::vector<FamilyGearSlot>
     return rows;
 }
 
-// The Gear title: whose gear, and how many pieces are broken.
-inline std::string FamilyMenuGearTitle(std::string const& member, std::vector<FamilyGearSlot> const& slots)
+// The broken pieces among a member's equipment slots. The Overview counts
+// them with this too, so the two sections agree.
+inline unsigned FamilyMenuBrokenGearCount(std::vector<FamilyGearSlot> const& slots)
 {
     unsigned broken = 0;
     for (FamilyGearSlot const& slot : slots)
         if (slot.slot < FAMILY_MENU_EQUIPMENT_SLOTS && FamilyGearBroken(slot))
             ++broken;
-    return member + "'s gear: " + std::to_string(broken) + " broken";
+    return broken;
+}
+
+// The Gear title: whose gear, and how many pieces are broken.
+inline std::string FamilyMenuGearTitle(std::string const& member, std::vector<FamilyGearSlot> const& slots)
+{
+    return member + "'s gear: " + std::to_string(FamilyMenuBrokenGearCount(slots)) + " broken";
+}
+
+// THE OVERVIEW SECTION (#1892). One page that sums a member up: level, class,
+// race, zone, money, health, experience toward the next level, free bag slots
+// and broken equipped items. Free slots are counted the way the Bags header
+// counts them and broken items the way the Gear section marks them, so the
+// three never disagree.
+struct FamilyOverview
+{
+    unsigned level{0};
+    int classId{0};
+    int raceId{0};
+    std::string zone;
+    std::uint64_t money{0};  // in copper
+    std::uint32_t health{0};
+    std::uint32_t maxHealth{0};
+    std::uint32_t experience{0};
+    std::uint32_t experienceNeeded{0};
+    bool maxLevel{false};
+    unsigned freeBagSlots{0};
+    unsigned brokenGear{0};
+};
+
+constexpr char FAMILY_MENU_UNKNOWN[] = "unknown";
+constexpr char FAMILY_MENU_MAX_LEVEL[] = "max level";
+
+// The playable races of the core, by race id. An id with no playable race
+// gives an empty string.
+inline std::string FamilyMenuRaceWord(int raceId)
+{
+    switch (raceId)
+    {
+        case 1: return "Human";
+        case 2: return "Orc";
+        case 3: return "Dwarf";
+        case 4: return "Night Elf";
+        case 5: return "Undead";
+        case 6: return "Tauren";
+        case 7: return "Gnome";
+        case 8: return "Troll";
+        case 10: return "Blood Elf";
+        case 11: return "Draenei";
+        default: return "";
+    }
+}
+
+// Money in copper as gold, silver and copper, every unit shown: 123456 is
+// "12g 34s 56c" and 5 is "0g 0s 5c".
+inline std::string FamilyMenuMoneyText(std::uint64_t copper)
+{
+    return std::to_string(copper / 10000) + "g " + std::to_string((copper / 100) % 100) + "s " +
+           std::to_string(copper % 100) + "c";
+}
+
+// Experience as current over needed, or "max level" at the level cap, where
+// the core stops counting experience.
+inline std::string FamilyMenuExperienceText(std::uint32_t current, std::uint32_t needed, bool maxLevel)
+{
+    if (maxLevel)
+        return FAMILY_MENU_MAX_LEVEL;
+    return std::to_string(current) + " / " + std::to_string(needed);
+}
+
+// The Overview rows, always in this order and always nine of them, so the
+// section is one page. A word the member's data has no name for reads
+// "unknown" rather than leaving a blank.
+inline std::vector<FamilyMenuRow> FamilyMenuOverviewRows(FamilyOverview const& member)
+{
+    auto known = [](std::string const& word) { return word.empty() ? std::string(FAMILY_MENU_UNKNOWN) : word; };
+    return {
+        FamilyMenuRow{"Level " + std::to_string(member.level), 0, 0},
+        FamilyMenuRow{"Class: " + known(ClassWord(member.classId)), 0, 0},
+        FamilyMenuRow{"Race: " + known(FamilyMenuRaceWord(member.raceId)), 0, 0},
+        FamilyMenuRow{"Zone: " + known(member.zone), 0, 0},
+        FamilyMenuRow{"Money: " + FamilyMenuMoneyText(member.money), 0, 0},
+        FamilyMenuRow{"Health: " + std::to_string(member.health) + " / " + std::to_string(member.maxHealth), 0, 0},
+        FamilyMenuRow{"Experience: " +
+                          FamilyMenuExperienceText(member.experience, member.experienceNeeded, member.maxLevel),
+                      0, 0},
+        FamilyMenuRow{"Free bag slots: " + std::to_string(member.freeBagSlots), 0, 0},
+        FamilyMenuRow{"Broken gear: " + std::to_string(member.brokenGear), 0, 0},
+    };
+}
+
+inline std::string FamilyMenuOverviewTitle(std::string const& member)
+{
+    return member + "'s overview";
 }
 
 // THE GATE, checked when the menu opens and again on every choice. The viewer

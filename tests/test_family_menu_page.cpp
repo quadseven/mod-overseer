@@ -234,9 +234,11 @@ void Members()
     Check("choosing a member row opens that member", row.key == 77);
 
     std::vector<FamilyMenuRow> const sections = FamilyMenuSectionRows();
-    Check("the section list starts with Bags", !sections.empty() && sections.front().text == "Bags");
-    Check("choosing Bags opens the Bags section",
-          !sections.empty() && sections.front().key == static_cast<std::uint32_t>(FamilyMenuSection::Bags));
+    bool bags = false;
+    for (FamilyMenuRow const& section : sections)
+        if (section.text == "Bags" && section.key == static_cast<std::uint32_t>(FamilyMenuSection::Bags))
+            bags = true;
+    Check("the section list has Bags, and choosing it opens the Bags section", bags);
 }
 
 void Gate()
