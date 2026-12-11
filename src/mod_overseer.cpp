@@ -95894,6 +95894,35 @@ std::vector<D::FamilyGearSlot> GearSlots(Player const* member, LocaleConstant lo
     return slots;
 }
 
+// The Bank slots: the bank's main slots, then each bank bag. The live
+// character holds its bank in memory from login, so this reads at any place.
+// The member is const, so the producer can only read it, and the backpack and
+// the carried bags are not walked: they are the Bags section's.
+std::vector<D::FamilyBankSlot> BankSlots(Player const* member, LocaleConstant locale)
+{
+    std::vector<D::FamilyBankSlot> slots;
+    auto read = [&](Item const* item, bool inBankBag)
+    {
+        D::FamilyBankSlot bank;
+        bank.inBankBag = inBankBag;
+        bank.filled = item != nullptr;
+        if (ItemTemplate const* proto = item ? item->GetTemplate() : nullptr)
+            bank.item = D::FamilyBagItem{ItemName(proto, locale), item->GetCount(), proto->Quality};
+        slots.push_back(bank);
+    };
+    for (uint8 slot = BANK_SLOT_ITEM_START; slot < BANK_SLOT_ITEM_END; ++slot)
+        read(member->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), false);
+    for (uint8 bagSlot = BANK_SLOT_BAG_START; bagSlot < BANK_SLOT_BAG_END; ++bagSlot)
+    {
+        Bag const* bag = member->GetBagByPos(bagSlot);
+        if (!bag)
+            continue;
+        for (uint32 i = 0; i < bag->GetBagSize(); ++i)
+            read(bag->GetItemByPos(static_cast<uint8>(i)), true);
+    }
+    return slots;
+}
+
 // Common items stay plain, since white text does not read on the window's
 // parchment; every other quality is drawn in its own colour.
 std::string Coloured(std::string const& text, uint32 quality)
@@ -96075,6 +96104,16 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             std::vector<D::FamilyMenuRow> const rows = BagRows(target, locale, used, slots);
             D::FamilyMenuPage const page =
                 D::FamilyMenuBuildPage(D::FamilyMenuBagsTitle(target->GetName(), used, slots), rows, choice.page, true);
+            ShowPage(viewer, page, choice, sections, true, [&choice](D::FamilyMenuRow const&) { return choice; });
+            return;
+        }
+        case D::FamilyMenuSection::Bank:
+        {
+            LocaleConstant const locale = viewer->GetSession()->GetSessionDbLocaleIndex();
+            std::vector<D::FamilyBankSlot> const slots = BankSlots(target, locale);
+            D::FamilyBankTally const tally = D::FamilyMenuBankCount(slots, target->GetBankBagSlotCount());
+            D::FamilyMenuPage const page = D::FamilyMenuBuildPage(D::FamilyMenuBankTitle(target->GetName(), tally),
+                                                                  D::FamilyMenuBankRows(slots), choice.page, true);
             ShowPage(viewer, page, choice, sections, true, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
