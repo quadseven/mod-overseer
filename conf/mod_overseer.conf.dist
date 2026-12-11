@@ -848,3 +848,18 @@
 #        Default:     10800 (3 hours)
 #
 #Overseer.DeathLoopHold.Seconds = 10800
+
+#
+#    Overseer.FamilyMenu.Enable
+#        Description: Whether a seated player may type `.family` to open a
+#                     read-only gossip window over the roster members of the
+#                     player's own guild who are in the world: a member list,
+#                     each member's sections, and one page of rows per section,
+#                     read from the live character when the page opens. Looking
+#                     never moves an item or changes a character. A bot never
+#                     opens it. 0 answers the command with one line and opens
+#                     no window.
+#
+#        Default:     1
+#
+#Overseer.FamilyMenu.Enable = 1

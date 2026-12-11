@@ -371,6 +371,8 @@
 #include "overseer_follower_sale.h"
 // Each zone's band top per side, compiled in from data/zone_band.json (#1518).
 #include "overseer_zone_band.h"
+// The family menu's page model and choice encoding (#1891).
+#include "overseer_family_menu.h"
 
 #include <algorithm>
 #include <atomic>
@@ -95753,6 +95755,351 @@ public:
     }
 };
 
+// ==== FAMILY MENU: READ-ONLY REGION BEGIN ====
+// THE FAMILY MENU (#1891, spec #1890). A seated player types `.family` and a
+// gossip window opens on the player's own character, listing the roster
+// members of the player's guild who are in the world. Choosing a member shows
+// its sections, and choosing a section shows one page of rows read from the
+// live character at that moment.
+//
+// Looking never changes anything. Everything between this line and the END
+// line only reads: no bot command handler, no command queue, and no core call
+// that stores, moves, swaps, splits, destroys, equips or unequips an item,
+// changes money, learns or unlearns a spell, or changes a quest.
+// tests/test_family_menu_source.cpp holds a blocklist over this region.
+//
+// No per-viewer state: the page model in overseer_family_menu.h packs every
+// choice into the gossip sender and action, and each choice re-reads the
+// world and re-checks the gate. The chat command and the gossip select both
+// run on the world thread (both opcodes are thread-unsafe in the core), so
+// reading another map's character here is safe.
+namespace OverseerFamilyMenu
+{
+namespace D = OverseerDecisions;
+
+bool Enabled()
+{
+    return sConfigMgr->GetOption<bool>("Overseer.FamilyMenu.Enable", true, false);
+}
+
+// Whether the character is a roster member in the world, read from the seat
+// map the meter already keeps, under its lock. No roster query on a click.
+bool OnRoster(ObjectGuid::LowType low)
+{
+    std::lock_guard<std::mutex> guard(g_meterMutex);
+    return g_meterSeats.find(low) != g_meterSeats.end();
+}
+
+Player* InWorld(ObjectGuid::LowType low)
+{
+    if (!low)
+        return nullptr;
+    Player* player = ObjectAccessor::FindPlayerByLowGUID(low);
+    return player && player->IsInWorld() ? player : nullptr;
+}
+
+D::FamilyMenuGateReading GateReading(Player* viewer, Player* target, ObjectGuid::LowType low)
+{
+    D::FamilyMenuGateReading reading;
+    reading.enabled = Enabled();
+    reading.viewerHasBotAI = GET_PLAYERBOT_AI(viewer) != nullptr;
+    reading.viewerGuild = viewer->GetGuildId();
+    reading.targetInWorld = target != nullptr;
+    reading.targetOnRoster = target && OnRoster(low);
+    reading.targetGuild = target ? target->GetGuildId() : 0;
+    return reading;
+}
+
+// The member list: every roster seat in the world and in the viewer's guild,
+// by name.
+std::vector<D::FamilyMenuMember> Members(Player* viewer)
+{
+    std::vector<ObjectGuid::LowType> seats;
+    {
+        std::lock_guard<std::mutex> guard(g_meterMutex);
+        for (auto const& seat : g_meterSeats)
+            seats.push_back(seat.first);
+    }
+    std::vector<D::FamilyMenuMember> members;
+    for (ObjectGuid::LowType const low : seats)
+    {
+        Player* member = InWorld(low);
+        if (!member || member->GetGuildId() != viewer->GetGuildId())
+            continue;
+        members.push_back(D::FamilyMenuMember{low, member->GetName(), member->GetLevel(), member->getClass()});
+    }
+    std::sort(members.begin(), members.end(),
+              [](D::FamilyMenuMember const& a, D::FamilyMenuMember const& b) { return a.name < b.name; });
+    return members;
+}
+
+std::string ItemName(ItemTemplate const* proto, LocaleConstant locale)
+{
+    std::string name = proto->Name1;
+    if (ItemLocale const* names = sObjectMgr->GetItemLocale(proto->ItemId))
+        ObjectMgr::GetLocaleString(names->Name, locale, name);
+    return name;
+}
+
+// The Bags rows: the backpack, then each equipped bag, the same walk the
+// bag probe reads.
+std::vector<D::FamilyMenuRow> BagRows(Player* member, LocaleConstant locale, unsigned& used, unsigned& slots)
+{
+    std::vector<D::FamilyMenuRow> rows;
+    auto read = [&](Item const* item)
+    {
+        ++slots;
+        if (!item)
+            return;
+        ++used;
+        if (ItemTemplate const* proto = item->GetTemplate())
+            rows.push_back(D::FamilyMenuBagRow(D::FamilyBagItem{ItemName(proto, locale), item->GetCount(), proto->Quality}));
+    };
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        read(member->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
+    {
+        Bag const* bag = member->GetBagByPos(bagSlot);
+        if (!bag)
+            continue;
+        for (uint32 i = 0; i < bag->GetBagSize(); ++i)
+            read(bag->GetItemByPos(static_cast<uint8>(i)));
+    }
+    return rows;
+}
+
+// Common items stay plain, since white text does not read on the window's
+// parchment; every other quality is drawn in its own colour.
+std::string Coloured(std::string const& text, uint32 quality)
+{
+    if (quality == ITEM_QUALITY_NORMAL || quality >= MAX_ITEM_QUALITY)
+        return text;
+    char hex[9];
+    std::snprintf(hex, sizeof(hex), "%08x", ItemQualityColors[quality]);
+    return std::string("|c") + hex + text + "|r";
+}
+
+struct Line
+{
+    uint8 icon;
+    std::string text;
+    D::FamilyMenuChoice choice;
+};
+
+D::FamilyMenuChoice const MEMBER_LIST{0, D::FamilyMenuSection::Members, 0, 0};
+D::FamilyMenuChoice const CLOSE{0, D::FamilyMenuSection::Close, 0, 0};
+
+void Send(Player* viewer, std::vector<Line> const& lines)
+{
+    PlayerMenu* menu = viewer->PlayerTalkClass;
+    menu->ClearMenus();
+    // ClearMenus keeps the old menu id, and the core takes a choice on a
+    // player's own window only when the client echoes the id it was sent.
+    menu->GetGossipMenu().SetMenuId(D::FAMILY_MENU_GOSSIP_ID);
+    for (Line const& line : lines)
+    {
+        uint32 sender = 0;
+        uint32 action = 0;
+        if (!D::FamilyMenuPack(line.choice, sender, action))
+            continue;
+        menu->GetGossipMenu().AddMenuItem(-1, line.icon, line.text, sender, action, "", 0);
+    }
+    menu->SendGossipMenu(DEFAULT_GOSSIP_MESSAGE, viewer->GetGUID());
+}
+
+// One page: the header, its rows, then Previous, Next, Back and Close where
+// they lead somewhere. A plain row and the header re-show the same page.
+template <typename RowChoice>
+void ShowPage(Player* viewer, D::FamilyMenuPage const& page, D::FamilyMenuChoice here,
+              D::FamilyMenuChoice const& back, bool colour, RowChoice rowChoice)
+{
+    here.page = page.page;
+    std::vector<Line> lines;
+    lines.push_back(Line{GOSSIP_ICON_CHAT, page.header, here});
+    for (D::FamilyMenuRow const& row : page.rows)
+    {
+        std::string const text = colour ? Coloured(row.text, row.tag) : row.text;
+        if (row.key)
+            lines.push_back(Line{GOSSIP_ICON_TALK, text, rowChoice(row)});
+        else
+            lines.push_back(Line{GOSSIP_ICON_CHAT, text, here});
+    }
+    if (page.previous)
+    {
+        D::FamilyMenuChoice previous = here;
+        previous.page = page.page - 1;
+        lines.push_back(Line{GOSSIP_ICON_INTERACT_1, "Previous page", previous});
+    }
+    if (page.next)
+    {
+        D::FamilyMenuChoice next = here;
+        next.page = page.page + 1;
+        lines.push_back(Line{GOSSIP_ICON_INTERACT_1, "Next page", next});
+    }
+    if (page.back)
+        lines.push_back(Line{GOSSIP_ICON_INTERACT_1, "Back", back});
+    if (page.close)
+        lines.push_back(Line{GOSSIP_ICON_INTERACT_1, "Close", CLOSE});
+    Send(viewer, lines);
+}
+
+// A failed gate: one line, Back to the member list when it can lead there,
+// and Close. Choosing the line asks again.
+void ShowRefusal(Player* viewer, D::FamilyMenuRefusal refusal, D::FamilyMenuChoice const& here)
+{
+    bool const viewerRefused = refusal == D::FamilyMenuRefusal::Disabled ||
+                               refusal == D::FamilyMenuRefusal::ViewerIsBot ||
+                               refusal == D::FamilyMenuRefusal::ViewerHasNoGuild;
+    std::vector<Line> lines;
+    lines.push_back(Line{GOSSIP_ICON_CHAT, D::FamilyMenuRefusalLine(refusal), here});
+    if (!viewerRefused)
+        lines.push_back(Line{GOSSIP_ICON_INTERACT_1, "Back", MEMBER_LIST});
+    lines.push_back(Line{GOSSIP_ICON_INTERACT_1, "Close", CLOSE});
+    Send(viewer, lines);
+}
+
+// Opens one choice. The gate is checked here, before any page is built.
+void Open(Player* viewer, D::FamilyMenuChoice const& choice)
+{
+    if (!viewer || !viewer->IsInWorld())
+        return;
+    if (choice.section == D::FamilyMenuSection::Close)
+    {
+        viewer->PlayerTalkClass->SendCloseGossip();
+        return;
+    }
+
+    if (choice.section == D::FamilyMenuSection::Members)
+    {
+        D::FamilyMenuRefusal const refusal = D::FamilyMenuViewerGate(GateReading(viewer, nullptr, 0));
+        if (refusal != D::FamilyMenuRefusal::None)
+        {
+            ShowRefusal(viewer, refusal, choice);
+            return;
+        }
+        std::vector<D::FamilyMenuRow> rows;
+        for (D::FamilyMenuMember const& member : Members(viewer))
+            rows.push_back(D::FamilyMenuMemberRow(member));
+        D::FamilyMenuPage const page = D::FamilyMenuBuildPage("Your family", rows, choice.page, false);
+        ShowPage(viewer, page, choice, MEMBER_LIST, false, [](D::FamilyMenuRow const& row)
+        {
+            return D::FamilyMenuChoice{row.key, D::FamilyMenuSection::Sections, 0, 0};
+        });
+        return;
+    }
+
+    Player* target = InWorld(choice.member);
+    D::FamilyMenuRefusal const refusal = D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member));
+    if (refusal != D::FamilyMenuRefusal::None)
+    {
+        ShowRefusal(viewer, refusal, choice);
+        return;
+    }
+
+    D::FamilyMenuChoice const sections{choice.member, D::FamilyMenuSection::Sections, 0, 0};
+    switch (choice.section)
+    {
+        case D::FamilyMenuSection::Sections:
+        {
+            std::string const title =
+                D::FamilyMenuMemberText(target->GetName(), target->GetLevel(), target->getClass());
+            D::FamilyMenuPage const page = D::FamilyMenuBuildPage(title, D::FamilyMenuSectionRows(), choice.page, true);
+            ShowPage(viewer, page, choice, MEMBER_LIST, false, [&choice](D::FamilyMenuRow const& row)
+            {
+                return D::FamilyMenuChoice{choice.member, static_cast<D::FamilyMenuSection>(row.key), 0, 0};
+            });
+            return;
+        }
+        case D::FamilyMenuSection::Bags:
+        {
+            unsigned used = 0;
+            unsigned slots = 0;
+            LocaleConstant const locale = viewer->GetSession()->GetSessionDbLocaleIndex();
+            std::vector<D::FamilyMenuRow> const rows = BagRows(target, locale, used, slots);
+            D::FamilyMenuPage const page =
+                D::FamilyMenuBuildPage(D::FamilyMenuBagsTitle(target->GetName(), used, slots), rows, choice.page, true);
+            ShowPage(viewer, page, choice, sections, true, [&choice](D::FamilyMenuRow const&) { return choice; });
+            return;
+        }
+        default:
+            viewer->PlayerTalkClass->SendCloseGossip();
+            return;
+    }
+}
+}  // namespace OverseerFamilyMenu
+
+// `.family` and `.family <name>`, at player security level. A bot, or a realm
+// with the switch off, gets one chat line and no window.
+class OverseerFamilyCommandScript : public CommandScript
+{
+public:
+    OverseerFamilyCommandScript() : CommandScript("OverseerFamilyCommandScript") {}
+
+    Acore::ChatCommands::ChatCommandTable GetCommands() const override
+    {
+        static Acore::ChatCommands::ChatCommandTable commands = {
+            {"family", HandleFamily, SEC_PLAYER, Acore::ChatCommands::Console::No},
+        };
+        return commands;
+    }
+
+    static bool HandleFamily(ChatHandler* handler, Optional<std::string> name)
+    {
+        namespace D = OverseerDecisions;
+        WorldSession* session = handler->GetSession();
+        Player* viewer = session ? session->GetPlayer() : nullptr;
+        if (!viewer || !viewer->IsInWorld())
+            return false;
+        D::FamilyMenuRefusal const refusal =
+            D::FamilyMenuViewerGate(OverseerFamilyMenu::GateReading(viewer, nullptr, 0));
+        if (refusal == D::FamilyMenuRefusal::Disabled || refusal == D::FamilyMenuRefusal::ViewerIsBot)
+        {
+            handler->SendSysMessage(D::FamilyMenuRefusalLine(refusal));
+            return true;
+        }
+        if (!name || name->empty())
+        {
+            OverseerFamilyMenu::Open(viewer, OverseerFamilyMenu::MEMBER_LIST);
+            return true;
+        }
+        std::string wanted = *name;
+        Player* target = normalizePlayerName(wanted) ? ObjectAccessor::FindPlayerByName(wanted) : nullptr;
+        if (!target)
+        {
+            OverseerFamilyMenu::ShowRefusal(viewer, D::FamilyMenuRefusal::NotInWorld, OverseerFamilyMenu::MEMBER_LIST);
+            return true;
+        }
+        OverseerFamilyMenu::Open(viewer,
+                                 D::FamilyMenuChoice{target->GetGUID().GetCounter(), D::FamilyMenuSection::Sections, 0, 0});
+        return true;
+    }
+};
+
+// The menu's choices come back through the player gossip select hook, the
+// only hook this script registers. Any other menu id is not this menu's.
+class OverseerFamilyMenuScript : public PlayerScript
+{
+public:
+    OverseerFamilyMenuScript() : PlayerScript("OverseerFamilyMenuScript", {
+        PLAYERHOOK_ON_GOSSIP_SELECT,
+    }) {}
+
+    void OnPlayerGossipSelect(Player* player, uint32 menuId, uint32 sender, uint32 action) override
+    {
+        namespace D = OverseerDecisions;
+        if (!player || menuId != D::FAMILY_MENU_GOSSIP_ID)
+            return;
+        D::FamilyMenuChoice choice;
+        if (!D::FamilyMenuUnpack(sender, action, choice))
+        {
+            player->PlayerTalkClass->SendCloseGossip();
+            return;
+        }
+        OverseerFamilyMenu::Open(player, choice);
+    }
+};
+// ==== FAMILY MENU: READ-ONLY REGION END ====
+
 // THE CAMERA'S VIEW IS RELEASED BEFORE EITHER SIDE LEAVES THE MAP (wow-overseer#3807).
 // See OverseerWatch: a view set by `watch` has no aura to take it down, so a
 // target or a camera that logs out or teleports to another map releases it
@@ -95804,4 +96151,6 @@ void Addmod_overseerScripts()
     new OverseerAuraScript();
     new OverseerAuctionScript();
     new OverseerDatabaseScript();
+    new OverseerFamilyCommandScript();
+    new OverseerFamilyMenuScript();
 }

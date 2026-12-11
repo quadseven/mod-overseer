@@ -1,0 +1,240 @@
+/* Source contract for the family menu (#1891, spec #1890).
+ *
+ * The page model and the choice encoding are tested in
+ * test_family_menu_page.cpp; this pins what the adapter does with them. The
+ * command is a player-level chat command, the player script registers only
+ * the gossip select hook, the gate is checked before any page is built, the
+ * conf template carries the switch, and the menu's code region only reads.
+ *
+ * The read-only blocklist is the last check. It runs over the region between
+ * the BEGIN and END markers in src/mod_overseer.cpp and over the page model's
+ * header, and it first proves on a copy of the region that each forbidden
+ * call, once added, is caught.
+ */
+
+#include <cstdlib>
+#include <fstream>
+#include <initializer_list>
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+namespace
+{
+int failures = 0;
+
+void Check(bool ok, char const* what)
+{
+    if (ok)
+        return;
+    std::cerr << "FAIL " << what << "\n";
+    ++failures;
+}
+
+std::string Read(char const* path)
+{
+    std::ifstream in(path);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::size_t Count(std::string const& text, std::string const& needle)
+{
+    std::size_t n = 0;
+    for (std::size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1))
+        ++n;
+    return n;
+}
+
+bool Has(std::string const& text, std::string const& needle)
+{
+    return text.find(needle) != std::string::npos;
+}
+
+bool InOrder(std::string const& text, std::initializer_list<char const*> needles)
+{
+    std::size_t at = 0;
+    for (char const* needle : needles)
+    {
+        at = text.find(needle, at);
+        if (at == std::string::npos)
+            return false;
+        ++at;
+    }
+    return true;
+}
+
+std::string Between(std::string const& text, std::string const& from, std::string const& to)
+{
+    std::size_t const start = text.find(from);
+    if (start == std::string::npos)
+        return "";
+    std::size_t const end = text.find(to, start + from.size());
+    if (end == std::string::npos)
+        return "";
+    return text.substr(start, end - start);
+}
+
+char const BEGIN[] = "// ==== FAMILY MENU: READ-ONLY REGION BEGIN ====";
+char const END[] = "// ==== FAMILY MENU: READ-ONLY REGION END ====";
+
+// Every call the menu must never make. Each is matched with its opening
+// parenthesis, or as a whole name for the database and queue, so the region's
+// own comments ("stores, moves, swaps") do not trip it.
+std::vector<std::string> const FORBIDDEN = {
+    // The bot command handler and the bot's own engine.
+    "HandleCommand(", "ChangeStrategy(", "DoSpecificAction(", "PlayerbotAI*", "botAI->",
+    // The command queue and any database write.
+    "overseer_command", "CharacterDatabase", "WorldDatabase", "PlayerbotsDatabase", "INSERT INTO",
+    // Items: store, move, swap, split, destroy, equip, unequip.
+    "StoreItem(", "StoreNewItem(", "AddItem(", "MoveItemFromInventory(", "MoveItemToInventory(",
+    "BankItem(", "SwapItem(", "SplitItem(", "DestroyItem(", "DestroyItemCount(", "DestroyConjuredItems(",
+    "RemoveItem(", "EquipItem(", "EquipNewItem(", "AutoEquipItem(", "AutoUnequipOffhandIfNeed(",
+    "RemoveItemFromUpdateQueueOf(", "SetCount(", "SetSlot(", "SetContainer(", "SetState(",
+    "SendNewItem(", "AutoStoreLoot(", "SendItemRetrievalMail(",
+    // Money.
+    "ModifyMoney(", "SetMoney(",
+    // Spells, talents and skills.
+    "learnSpell(", "removeSpell(", "addSpell(", "LearnSpell(", "RemoveSpell(", "LearnTalent(",
+    "resetTalents(", "SetFreeTalentPoints(", "SetSkill(", "UpdateSkill(",
+    // Quests.
+    "AddQuest(", "AddQuestAndCheckCompletion(", "CompleteQuest(", "IncompleteQuest(", "RewardQuest(",
+    "FailQuest(", "AbandonQuest(", "RemoveActiveQuest(", "RemoveRewardedQuest(", "SetQuestStatus(",
+    "SetQuestSlot(", "KilledMonsterCredit(", "AreaExploredOrEventHappens(", "GroupEventHappens(",
+};
+
+std::vector<std::string> Forbidden(std::string const& text)
+{
+    std::vector<std::string> hits;
+    for (std::string const& call : FORBIDDEN)
+        if (Has(text, call))
+            hits.push_back(call);
+    return hits;
+}
+
+}  // namespace
+
+int main()
+{
+    std::string const module = Read("src/mod_overseer.cpp");
+    std::string const header = Read("src/overseer_family_menu.h");
+    std::string const conf = Read("conf/mod_overseer.conf.dist");
+    if (module.empty() || header.empty() || conf.empty())
+    {
+        std::cerr << "FAIL cannot read the module, the page model header or the conf template\n";
+        return EXIT_FAILURE;
+    }
+
+    // THE REGION. One BEGIN and one END, and everything the menu is lives
+    // between them.
+    Check(Count(module, BEGIN) == 1 && Count(module, END) == 1, "the read-only region is marked once");
+    std::string const region = Between(module, BEGIN, END);
+    Check(!region.empty(), "the read-only region has a BEGIN before its END");
+    for (char const* part : {"namespace OverseerFamilyMenu\n{", "class OverseerFamilyCommandScript",
+                             "class OverseerFamilyMenuScript"})
+    {
+        Check(Count(module, part) == 1, "each part of the menu is defined once");
+        Check(Has(region, part), "each part of the menu is inside the read-only region");
+    }
+    Check(Has(module, "#include \"overseer_family_menu.h\""), "the page model is compiled in");
+    Check(InOrder(module, {"void Addmod_overseerScripts()", "new OverseerFamilyCommandScript();",
+                           "new OverseerFamilyMenuScript();"}),
+          "both menu scripts are constructed");
+
+    // THE COMMAND, at player security level and only from a character.
+    std::string const command = Between(region, "class OverseerFamilyCommandScript", "class OverseerFamilyMenuScript");
+    Check(Has(command, "{\"family\", HandleFamily, SEC_PLAYER, Acore::ChatCommands::Console::No}"),
+          "`.family` is registered at player security level, never from the console");
+    Check(Has(command, "static bool HandleFamily(ChatHandler* handler, Optional<std::string> name)"),
+          "`.family` takes an optional member name");
+    Check(InOrder(command, {"FamilyMenuViewerGate(OverseerFamilyMenu::GateReading(viewer", "SendSysMessage(",
+                            "OverseerFamilyMenu::Open(viewer, OverseerFamilyMenu::MEMBER_LIST)",
+                            "ObjectAccessor::FindPlayerByName(wanted)",
+                            "D::FamilyMenuSection::Sections"}),
+          "the command refuses a bot or a switched-off realm in chat, then opens the list or one member");
+
+    // THE PLAYER SCRIPT registers the gossip select hook and nothing else.
+    std::string const script = Between(module, "class OverseerFamilyMenuScript", END);
+    std::string const hooks = Between(script, "PlayerScript(\"OverseerFamilyMenuScript\", {", "})");
+    Check(Count(hooks, "PLAYERHOOK_") == 1 && Has(hooks, "PLAYERHOOK_ON_GOSSIP_SELECT,"),
+          "the player script registers only the gossip select hook");
+    Check(!Has(hooks, "PLAYERHOOK_ON_GOSSIP_SELECT_CODE"), "the coded gossip hook is not registered");
+    Check(InOrder(script, {"void OnPlayerGossipSelect(Player* player, uint32 menuId, uint32 sender, uint32 action) override",
+                           "menuId != D::FAMILY_MENU_GOSSIP_ID", "return;", "D::FamilyMenuUnpack(sender, action, choice)",
+                           "SendCloseGossip()", "OverseerFamilyMenu::Open(player, choice)"}),
+          "the hook answers only the menu's id and opens only a choice that unpacks");
+
+    // THE GATE: config, bot AI, guild, and the roster read from the meter's
+    // seat map under its lock.
+    std::string const gate = Between(region, "D::FamilyMenuGateReading GateReading(", "std::vector<D::FamilyMenuMember> Members(");
+    Check(Has(region, "sConfigMgr->GetOption<bool>(\"Overseer.FamilyMenu.Enable\", true, false)"),
+          "the switch is read with default on");
+    Check(Has(gate, "reading.enabled = Enabled();"), "the gate reads the switch");
+    Check(Has(gate, "reading.viewerHasBotAI = GET_PLAYERBOT_AI(viewer) != nullptr;"), "the gate reads the viewer's bot AI");
+    Check(Has(gate, "reading.viewerGuild = viewer->GetGuildId();") &&
+              Has(gate, "reading.targetGuild = target ? target->GetGuildId() : 0;"),
+          "the gate reads both guilds");
+    Check(Has(gate, "reading.targetOnRoster = target && OnRoster(low);"), "the gate reads roster membership");
+    std::string const roster = Between(region, "bool OnRoster(ObjectGuid::LowType low)", "Player* InWorld(");
+    Check(InOrder(roster, {"std::lock_guard<std::mutex> guard(g_meterMutex);", "g_meterSeats.find(low)"}),
+          "roster membership is read from the meter's seat map under its lock");
+    std::string const members = Between(region, "std::vector<D::FamilyMenuMember> Members(", "std::string ItemName(");
+    Check(InOrder(members, {"std::lock_guard<std::mutex> guard(g_meterMutex);", "g_meterSeats",
+                            "member->GetGuildId() != viewer->GetGuildId()"}),
+          "the member list is the meter's seats in the viewer's guild");
+
+    // Every page is built in Open, and only after its gate.
+    std::string const open = Between(region, "void Open(Player* viewer, D::FamilyMenuChoice const& choice)",
+                                     "}  // namespace OverseerFamilyMenu");
+    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 3,
+          "every page is built in Open");
+    Check(InOrder(open, {"D::FamilyMenuViewerGate(GateReading(viewer, nullptr, 0))",
+                         "if (refusal != D::FamilyMenuRefusal::None)", "ShowRefusal(viewer, refusal, choice);",
+                         "return;", "D::FamilyMenuBuildPage(\"Your family\""}),
+          "the member list is gated before it is built");
+    Check(InOrder(open, {"Player* target = InWorld(choice.member);",
+                         "D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member))",
+                         "if (refusal != D::FamilyMenuRefusal::None)", "ShowRefusal(viewer, refusal, choice);",
+                         "return;", "case D::FamilyMenuSection::Sections:", "D::FamilyMenuBuildPage(",
+                         "case D::FamilyMenuSection::Bags:", "BagRows(target", "D::FamilyMenuBuildPage("}),
+          "a member's pages are gated before any of them is built");
+    Check(InOrder(region, {"menu->GetGossipMenu().SetMenuId(D::FAMILY_MENU_GOSSIP_ID);",
+                           "menu->SendGossipMenu(DEFAULT_GOSSIP_MESSAGE, viewer->GetGUID());"}),
+          "the window is sent on the viewer's own character with the menu's id");
+
+    // THE CONF TEMPLATE carries the switch, default 1.
+    Check(Has(conf, "#    Overseer.FamilyMenu.Enable\n"), "the conf template documents the switch");
+    Check(Has(conf, "#Overseer.FamilyMenu.Enable = 1\n"), "the conf template ships the switch at 1");
+
+    // THE READ-ONLY BLOCKLIST. First prove the scanner catches each call when
+    // it is added to the region, then scan the real region and the header.
+    for (std::string const& call : FORBIDDEN)
+    {
+        std::string const planted = region + "\n        member->" + call + "/* planted */);\n";
+        if (Forbidden(planted).empty())
+        {
+            std::cerr << "FAIL the blocklist does not catch a planted " << call << "\n";
+            ++failures;
+        }
+    }
+    Check(!Forbidden(region + "\n    target->DestroyItemCount(6948, 1, true);\n").empty(),
+          "a destroyed hearthstone in the region is caught");
+    for (std::string const& hit : Forbidden(region))
+    {
+        std::cerr << "FAIL the family menu region calls " << hit << "\n";
+        ++failures;
+    }
+    for (std::string const& hit : Forbidden(header))
+    {
+        std::cerr << "FAIL the family menu page model calls " << hit << "\n";
+        ++failures;
+    }
+
+    if (failures)
+    {
+        std::cerr << failures << " failure(s)\n";
+        return EXIT_FAILURE;
+    }
+    std::cout << "PASS family menu source contract\n";
+    return EXIT_SUCCESS;
+}
