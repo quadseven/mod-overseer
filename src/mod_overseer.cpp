@@ -96065,6 +96065,53 @@ std::vector<D::FamilySkill> Skills(Player const* member)
     return skills;
 }
 
+// The Talents facts: every talent of the member's class in its three trees,
+// with the ranks the member holds, walked the way the talent probe
+// (ProbeTalents) walks them, so the menu's points agree with the probe's.
+// Names come from the talent's first rank spell at the realm's locale,
+// English when it has none. The member is const, so the producer can only
+// read it.
+std::vector<D::FamilyTalent> Talents(Player const* member)
+{
+    std::vector<D::FamilyTalent> talents;
+    uint8 const locale = sWorld->GetDefaultDbcLocale();
+    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
+    {
+        TalentEntry const* talent = sTalentStore.LookupEntry(i);
+        if (!talent)
+            continue;
+        TalentTabEntry const* tab = sTalentTabStore.LookupEntry(talent->TalentTab);
+        if (!tab || tab->tabpage > 2)
+            continue;
+        if ((member->getClassMask() & tab->ClassMask) == 0)
+            continue;
+        D::FamilyTalent entry;
+        entry.id = talent->TalentID;
+        entry.tree = tab->tabpage;
+        entry.row = talent->Row;
+        entry.column = talent->Col;
+        for (uint32 rank = 0; rank < MAX_TALENT_RANK; ++rank)
+        {
+            if (!talent->RankID[rank])
+                continue;
+            ++entry.maxRank;
+            if (member->HasSpell(talent->RankID[rank]))
+                entry.heldRanks |= 1u << rank;
+        }
+        if (!entry.heldRanks)
+            continue;
+        if (SpellInfo const* info = sSpellMgr->GetSpellInfo(talent->RankID[0]))
+        {
+            if (info->SpellName[locale] && *info->SpellName[locale])
+                entry.name = info->SpellName[locale];
+            else if (info->SpellName[LOCALE_enUS])
+                entry.name = info->SpellName[LOCALE_enUS];
+        }
+        talents.push_back(entry);
+    }
+    return talents;
+}
+
 // The Bank slots: the bank's main slots, then each bank bag. The live
 // character holds its bank in memory from login, so this reads at any place.
 // The member is const, so the producer can only read it, and the backpack and
@@ -96303,6 +96350,15 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             D::FamilyMenuPage const page = D::FamilyMenuBuildPage(D::FamilyMenuGearTitle(target->GetName(), slots),
                                                                   D::FamilyMenuGearRows(slots), choice.page, true);
             ShowPage(viewer, page, choice, sections, true, [&choice](D::FamilyMenuRow const&) { return choice; });
+            return;
+        }
+        case D::FamilyMenuSection::Talents:
+        {
+            std::vector<D::FamilyTalent> const talents = Talents(target);
+            D::FamilyMenuPage const page = D::FamilyMenuBuildPage(
+                D::FamilyMenuTalentsTitle(target->GetName(), D::FamilyMenuTalentTotals(talents)),
+                D::FamilyMenuTalentRows(target->getClass(), talents, target->GetFreeTalentPoints()), choice.page, true);
+            ShowPage(viewer, page, choice, sections, false, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
         default:

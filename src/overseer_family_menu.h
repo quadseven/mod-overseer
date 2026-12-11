@@ -60,6 +60,7 @@ enum class FamilyMenuSection : std::uint8_t
     Overview = 5,  // one member's summary page
     Bank = 6,      // one member's bank and bank bags
     Skills = 7,    // one member's skills
+    Talents = 8,   // one member's talent trees and learned talents
     Close = 255,   // dismiss the window
 };
 
@@ -83,6 +84,7 @@ inline bool FamilyMenuSectionKnown(std::uint32_t value)
         case static_cast<std::uint32_t>(FamilyMenuSection::Overview):
         case static_cast<std::uint32_t>(FamilyMenuSection::Bank):
         case static_cast<std::uint32_t>(FamilyMenuSection::Skills):
+        case static_cast<std::uint32_t>(FamilyMenuSection::Talents):
         case static_cast<std::uint32_t>(FamilyMenuSection::Close):
             return true;
         default:
@@ -269,6 +271,7 @@ inline std::vector<FamilyMenuRow> FamilyMenuSectionRows()
         FamilyMenuRow{"Bags", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bags)},
         FamilyMenuRow{"Bank", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bank)},
         FamilyMenuRow{"Gear", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)},
+        FamilyMenuRow{"Talents", 0, static_cast<std::uint32_t>(FamilyMenuSection::Talents)},
     };
 }
 
@@ -535,6 +538,147 @@ inline std::vector<FamilyMenuRow> FamilyMenuSkillRows(std::vector<FamilySkill> s
 inline std::string FamilyMenuSkillsTitle(std::string const& member, std::size_t listed)
 {
     return member + "'s skills: " + std::to_string(listed) + " known";
+}
+
+// THE TALENTS SECTION (#1899). The points spent in each of the member's three
+// trees by tree name, which tree is the main one and the unspent points, then
+// every talent learned with its rank, paged. Points are counted the way the
+// talent probe (ProbeTalents in the adapter) counts them: every rank the
+// member holds adds its rank number. The main tree is the one with the most
+// points, the lowest tree first on a tie, as the probe picks it, so the menu
+// and the probe agree. A member with no point spent has no main tree.
+
+constexpr std::uint32_t FAMILY_MENU_TALENT_TREES = 3;
+constexpr int FAMILY_MENU_NO_TREE = -1;
+constexpr char FAMILY_MENU_NO_MAIN_TREE[] = "none";
+constexpr char FAMILY_MENU_NO_TALENTS[] = "No talents learned.";
+
+// One talent of the member's class as the adapter reads it: its id, its tree
+// (0, 1 or 2) and place in the tree, its name, the ranks the member holds (bit
+// r set for rank r + 1) and how many ranks it has.
+struct FamilyTalent
+{
+    std::uint32_t id{0};
+    std::uint32_t tree{0};
+    std::uint32_t row{0};
+    std::uint32_t column{0};
+    std::string name;
+    std::uint32_t heldRanks{0};
+    std::uint32_t maxRank{0};
+};
+
+// The highest rank the member holds of a talent, 0 when it holds none.
+inline std::uint32_t FamilyMenuTalentRank(FamilyTalent const& talent)
+{
+    std::uint32_t rank = 0;
+    for (std::uint32_t bit = 0; bit < 32; ++bit)
+        if (talent.heldRanks & (1u << bit))
+            rank = bit + 1;
+    return rank;
+}
+
+// The points a talent adds to its tree, as the probe counts them: the rank
+// number of every rank held.
+inline std::uint32_t FamilyMenuTalentPoints(FamilyTalent const& talent)
+{
+    std::uint32_t points = 0;
+    for (std::uint32_t bit = 0; bit < 32; ++bit)
+        if (talent.heldRanks & (1u << bit))
+            points += bit + 1;
+    return points;
+}
+
+struct FamilyTalentTotals
+{
+    std::uint32_t points[FAMILY_MENU_TALENT_TREES]{0, 0, 0};
+    std::uint32_t spent{0};
+    int mainTree{FAMILY_MENU_NO_TREE};
+};
+
+// Points per tree and the main tree. A talent outside the three trees is not
+// counted, as the probe skips it.
+inline FamilyTalentTotals FamilyMenuTalentTotals(std::vector<FamilyTalent> const& talents)
+{
+    FamilyTalentTotals totals;
+    for (FamilyTalent const& talent : talents)
+        if (talent.tree < FAMILY_MENU_TALENT_TREES)
+            totals.points[talent.tree] += FamilyMenuTalentPoints(talent);
+    std::uint32_t best = 0;
+    for (std::uint32_t tree = 0; tree < FAMILY_MENU_TALENT_TREES; ++tree)
+    {
+        totals.spent += totals.points[tree];
+        if (totals.points[tree] > totals.points[best])
+            best = tree;
+    }
+    if (totals.spent > 0)
+        totals.mainTree = static_cast<int>(best);
+    return totals;
+}
+
+// A tree's name for the member's class, or "Tree N" for a class this does not
+// know.
+inline std::string FamilyMenuTalentTreeWord(int classId, std::uint32_t tree)
+{
+    std::string const word = SpecTreeName(classId, static_cast<int>(tree));
+    return word.empty() ? "Tree " + std::to_string(tree + 1) : word;
+}
+
+// One learned talent's row: the name, then its rank over its ranks. The ranks
+// are kept when a long name is cut.
+inline FamilyMenuRow FamilyMenuTalentRow(FamilyTalent const& talent)
+{
+    std::string const suffix =
+        " " + std::to_string(FamilyMenuTalentRank(talent)) + " / " + std::to_string(talent.maxRank);
+    std::size_t const room = FAMILY_MENU_ROW_WIDTH > suffix.size() ? FAMILY_MENU_ROW_WIDTH - suffix.size() : 0;
+    return FamilyMenuRow{FamilyMenuTruncate(talent.name, room) + suffix, 0, 0};
+}
+
+// The Talents rows: one row per tree with its points, then the main tree,
+// then the unspent points, then every learned talent by tree, row, column and
+// id, so the order never depends on the order the talents were read in. A
+// talent with no name or no rank held is counted in its tree but not listed.
+inline std::vector<FamilyMenuRow> FamilyMenuTalentRows(int classId, std::vector<FamilyTalent> talents,
+                                                       std::uint32_t unspent)
+{
+    FamilyTalentTotals const totals = FamilyMenuTalentTotals(talents);
+    std::vector<FamilyMenuRow> rows;
+    for (std::uint32_t tree = 0; tree < FAMILY_MENU_TALENT_TREES; ++tree)
+    {
+        rows.push_back(
+            FamilyMenuRow{FamilyMenuTalentTreeWord(classId, tree) + ": " + std::to_string(totals.points[tree]), 0, 0});
+    }
+    std::string const main = totals.mainTree == FAMILY_MENU_NO_TREE
+                                 ? std::string(FAMILY_MENU_NO_MAIN_TREE)
+                                 : FamilyMenuTalentTreeWord(classId, static_cast<std::uint32_t>(totals.mainTree));
+    rows.push_back(FamilyMenuRow{"Main tree: " + main, 0, 0});
+    rows.push_back(FamilyMenuRow{"Unspent points: " + std::to_string(unspent), 0, 0});
+
+    talents.erase(std::remove_if(talents.begin(), talents.end(), [](FamilyTalent const& talent)
+                                 {
+                                     return talent.name.empty() || talent.tree >= FAMILY_MENU_TALENT_TREES ||
+                                            FamilyMenuTalentRank(talent) == 0;
+                                 }),
+                  talents.end());
+    std::sort(talents.begin(), talents.end(), [](FamilyTalent const& a, FamilyTalent const& b)
+    {
+        if (a.tree != b.tree)
+            return a.tree < b.tree;
+        if (a.row != b.row)
+            return a.row < b.row;
+        if (a.column != b.column)
+            return a.column < b.column;
+        return a.id < b.id;
+    });
+    if (talents.empty())
+        rows.push_back(FamilyMenuRow{FAMILY_MENU_NO_TALENTS, 0, 0});
+    for (FamilyTalent const& talent : talents)
+        rows.push_back(FamilyMenuTalentRow(talent));
+    return rows;
+}
+
+inline std::string FamilyMenuTalentsTitle(std::string const& member, FamilyTalentTotals const& totals)
+{
+    return member + "'s talents: " + std::to_string(totals.spent) + " spent";
 }
 
 // THE BANK SECTION (#1893). Every item in the bank's main slots, then every
