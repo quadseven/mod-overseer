@@ -22322,6 +22322,66 @@ char const* RaidPullBossName(unsigned bossesDone);
 //     RAID_HOLD_COMBAT_CEILING_SECONDS from the start of HOLD (#1759).
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts);
 
+// THE RAID HEAD'S ASSEMBLE DOOR WALK CAN STALL SILENTLY (#1788). The head's
+// travel aim is claimed once (the pinned once-per-errand "sent to" line) and
+// then nothing moves: no instrument explains the stall, the 60-second no
+// progress release needs the upstream stuck counter at 1, and the twenty
+// minute travel backstop's first eligible release lands past the observed
+// window. This decision gives ASSEMBLE its own stall watch: after a stillness
+// window of a sent-but-not-moving walk it names the measured cause, and once
+// per stillness episode it re-issues the walk through the same single-poll
+// exception the dungeon staging watchdog uses.
+//
+// All facts are already reduced: nothing here reads the world.
+constexpr long RAID_DOOR_WALK_STALL_SECONDS = 5 * 60;
+constexpr float RAID_DOOR_WALK_STALL_MOVE_YARDS = 3.f;
+
+enum class RaidDoorWalkStall : std::uint8_t
+{
+    // The walk is being issued and the head is moving toward it.
+    Walking,
+    // The head is still on a sent walk: issue it once more this episode.
+    Reissue,
+    // A second stall in the same episode: name the refusal.
+    NameRefusal,
+};
+
+struct RaidDoorWalkStallFacts
+{
+    // The travel column holds an aim for this head that names the same
+    // destination the head's rpg wander aim points to: the walk was sent.
+    bool sent{false};
+    // Seconds the head has stood still on this episode, measured against the
+    // move threshold. Zero while the episode is fresh or the head moved.
+    long stillSeconds{0};
+    // The single-poll re-issue exception for this episode was already spent.
+    bool reissued{false};
+};
+
+// The verdict for one poll of the raid head's still door walk: keep watching,
+// re-issue the same walk once this episode, or name a second stall as a
+// refusal. Pure: world state arrives only as already-reduced facts.
+RaidDoorWalkStall RaidDoorWalkStallVerdict(RaidDoorWalkStallFacts const& facts,
+                                           long stallSeconds);
+
+enum class RaidDoorWalkStallCause : std::uint8_t
+{
+    // The head cannot act on the walk at all: no `new rpg`, held, or not
+    // streaming. The silence is explained by incapacity, not by a lost walk.
+    CannotAct,
+    // The walk was never sent: no aim names the destination. Nothing stalls.
+    NeverTried,
+    // The walk was sent, the head can act, and upstream has counted it stuck:
+    // the walk is stuck.
+    TriedAndStuck,
+};
+
+// Reduce the head's ability to act and its upstream stuck counter to the stall
+// cause. `canAct` is true when the head carries `new rpg` and is not held.
+// `stuckAttempts` is upstream's `rpgInfo.stuckAttempts` for the head.
+RaidDoorWalkStallCause RaidDoorWalkStallCauseOf(bool canAct,
+                                                unsigned stuckAttempts);
+
 // Who is knocked, in order: every member standing in the door first, the head
 // last, and the head only when `headMayCross`. The head crossing first takes
 // the anchor the others follow away from them; that is the dungeon
