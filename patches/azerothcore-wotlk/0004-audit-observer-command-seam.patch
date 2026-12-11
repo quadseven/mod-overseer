@@ -1,0 +1,107 @@
+WHY THIS PATCH EXISTS
+    mod-overseer#1880 asks for a narrow, invocation-scoped observation seam so the
+    operator-repair adapter can observe a command's start and completion through the
+    core patch mechanism. Both console (CliHandler) and session (ChatHandler)
+    invocations converge at Acore::Impl::ChatCommands::ChatCommandNode::TryExecuteCommand
+    (src/server/game/Chat/ChatCommands/ChatCommand.cpp), where the matched command's
+    invoker is called. Add two hooks there - one that fires immediately before the
+    invoker (the command start) and one that fires after the result is known (the
+    command completion, with success/failure) - so an observer registered through the
+    existing AllCommandScript mechanism can collect facts during a validated command
+    and dispose of them at its end. Default handler, validation and permission
+    behaviour is unchanged.
+
+WHAT WOULD LET THIS PATCH BE DELETED
+    An upstream core hook at command start and completion carrying the same
+    information. Replace this patch when an upstream PR is merged; no upstream PR
+    exists yet.
+
+APPLIES TO
+    mod-playerbots/azerothcore-wotlk @ 8a4e76eac8c4ccebf547113afe7b51d6c3e91641
+    AllCommandScript.h/.cpp, ScriptMgr.h, and ChatCommand.cpp TryExecuteCommand.
+
+diff --git a/src/server/game/Chat/ChatCommands/ChatCommand.cpp b/src/server/game/Chat/ChatCommands/ChatCommand.cpp
+index 6e72f54..8e962ab 100644
+--- a/src/server/game/Chat/ChatCommands/ChatCommand.cpp
++++ b/src/server/game/Chat/ChatCommands/ChatCommand.cpp
+@@ -330,10 +330,21 @@ namespace Acore::Impl::ChatCommands
+     if (cmd)
+     {
+         handler.SetSentErrorMessage(false);
+-        if (cmd->IsInvokerVisible(handler) && cmd->_invoker(&handler, oldTail))
++        if (cmd->IsInvokerVisible(handler))
+         { /* invocation succeeded, log this */
+-            if (!handler.IsConsole())
+-                LogCommandUsage(*handler.GetSession(), cmdStr);
++            sScriptMgr->OnCommandStart(handler, cmdStr);
++            bool const succeeded = cmd->_invoker(&handler, oldTail);
++            sScriptMgr->OnCommandCompleted(handler, cmdStr, succeeded);
++            if (succeeded)
++            {
++                if (!handler.IsConsole())
++                    LogCommandUsage(*handler.GetSession(), cmdStr);
++            }
++            else if (!handler.HasSentErrorMessage()) /* invocation failed, we should show usage */
++            {
++                cmd->SendCommandHelp(handler);
++                handler.SetSentErrorMessage(true);
++            }
+         }
+         else if (!handler.HasSentErrorMessage()) /* invocation failed, we should show usage */
+         {
+diff --git a/src/server/game/Scripting/ScriptDefines/AllCommandScript.cpp b/src/server/game/Scripting/ScriptDefines/AllCommandScript.cpp
+index e535f62..5d548dc 100644
+--- a/src/server/game/Scripting/ScriptDefines/AllCommandScript.cpp
++++ b/src/server/game/Scripting/ScriptDefines/AllCommandScript.cpp
+@@ -30,6 +30,16 @@ bool ScriptMgr::OnTryExecuteCommand(ChatHandler& handler, std::string_view cmdSt
+     CALL_ENABLED_BOOLEAN_HOOKS(AllCommandScript, ALLCOMMANDHOOK_ON_TRY_EXECUTE_COMMAND, !script->OnTryExecuteCommand(handler, cmdStr));
+ }
+ 
++void ScriptMgr::OnCommandStart(ChatHandler& handler, std::string_view cmdStr)
++{
++    CALL_ENABLED_HOOKS(AllCommandScript, ALLCOMMANDHOOK_ON_COMMAND_START, script->OnCommandStart(handler, cmdStr));
++}
++
++void ScriptMgr::OnCommandCompleted(ChatHandler& handler, std::string_view cmdStr, bool succeeded)
++{
++    CALL_ENABLED_HOOKS(AllCommandScript, ALLCOMMANDHOOK_ON_COMMAND_COMPLETED, script->OnCommandCompleted(handler, cmdStr, succeeded));
++}
++
+ bool ScriptMgr::OnBeforeIsInvokerVisible(std::string name, Acore::Impl::ChatCommands::CommandPermissions permissions, ChatHandler const& who)
+ {
+     CALL_ENABLED_BOOLEAN_HOOKS(AllCommandScript, ALLCOMMANDHOOK_ON_BEFORE_IS_INVOKER_VISIBLE, !script->OnBeforeIsInvokerVisible(name, permissions, who));
+diff --git a/src/server/game/Scripting/ScriptDefines/AllCommandScript.h b/src/server/game/Scripting/ScriptDefines/AllCommandScript.h
+index 9420f30..8c28b16 100644
+--- a/src/server/game/Scripting/ScriptDefines/AllCommandScript.h
++++ b/src/server/game/Scripting/ScriptDefines/AllCommandScript.h
+@@ -26,6 +26,8 @@ enum AllCommandHook
+ {
+     ALLCOMMANDHOOK_ON_HANDLE_DEV_COMMAND,
+     ALLCOMMANDHOOK_ON_TRY_EXECUTE_COMMAND,
++    ALLCOMMANDHOOK_ON_COMMAND_START,
++    ALLCOMMANDHOOK_ON_COMMAND_COMPLETED,
+     ALLCOMMANDHOOK_ON_BEFORE_IS_INVOKER_VISIBLE,
+     ALLCOMMANDHOOK_END
+ };
+@@ -49,6 +51,8 @@ public:
+     [[nodiscard]] virtual bool OnTryExecuteCommand(ChatHandler& /*handler*/, std::string_view /*cmdStr*/) { return true; }
+ 
+     [[nodiscard]] virtual bool OnBeforeIsInvokerVisible(std::string /*name*/, Acore::Impl::ChatCommands::CommandPermissions /*permissions*/, ChatHandler const& /*who*/) { return true; }
++    [[nodiscard]] virtual bool OnCommandStart(ChatHandler& /*handler*/, std::string_view /*cmdStr*/) { return true; }
++    [[nodiscard]] virtual bool OnCommandCompleted(ChatHandler& /*handler*/, std::string_view /*cmdStr*/, bool /*succeeded*/) { return true; }
+ };
+ 
+ // Compatibility for old scripts
+diff --git a/src/server/game/Scripting/ScriptMgr.h b/src/server/game/Scripting/ScriptMgr.h
+index 7f0f30d..11d5134 100644
+--- a/src/server/game/Scripting/ScriptMgr.h
++++ b/src/server/game/Scripting/ScriptMgr.h
+@@ -718,6 +718,8 @@ public: /* CommandSC */
+     void OnHandleDevCommand(Player* player, bool& enable);
+     bool OnTryExecuteCommand(ChatHandler& handler, std::string_view cmdStr);
+     bool OnBeforeIsInvokerVisible(std::string name, Acore::Impl::ChatCommands::CommandPermissions permissions, ChatHandler const& who);
++    void OnCommandStart(ChatHandler& handler, std::string_view cmdStr);
++    void OnCommandCompleted(ChatHandler& handler, std::string_view cmdStr, bool succeeded);
+ 
+ public: /* DatabaseScript */
+ 

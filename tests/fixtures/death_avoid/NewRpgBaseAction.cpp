@@ -1042,7 +1042,7 @@ bool NewRpgBaseAction::GetQuestPOIPosAndObjectiveIdx(uint32 questId, std::vector
                 dy += point.y * weights[i];
             }
 
-            // infra#2801: 5000 rather than 1500. A quest turn-in is very often
+            // an associated work item: 5000 rather than 1500. A quest turn-in is very often
             // in the next zone over - Grug's was 2194 yards away in Westfall
             // while he stood in Elwynn - and at 1500 every such POI was
             // discarded before the bot ever tried to walk. Raised rather than

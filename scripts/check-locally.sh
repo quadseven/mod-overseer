@@ -54,6 +54,21 @@ run_decisions() {
   test "$file" = "$header" || { echo "version drift: VERSION=$file header=$header" >&2; return 1; }
   printf '%s\n' "$file" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not semver: $file" >&2; return 1; }
 
+  # The decisions translation unit is over sixteen thousand lines. Compiled once
+  # here and linked into every replay and test below: compiled per test it took
+  # 9 min 58 s of CI's 10-minute limit. -Wall -Wextra because this translation
+  # unit's warnings are not drowned out by a core's. No include path into a core:
+  # if an AzerothCore type gets into the decisions, this stops compiling, which
+  # is half of what it tests.
+  echo "== decisions: compile the shared object"
+  g++ --version | head -1
+  local workdir
+  workdir="$(mktemp -d)"
+  scratch_dirs+=("$workdir")
+  g++ -std=c++17 -Wall -Wextra -Isrc -c src/overseer_decisions.cpp -o "$workdir/overseer_decisions.o"
+  export CXX=g++
+  export OVERSEER_DECISIONS_OBJECT="$workdir/overseer_decisions.o"
+
   python3 -B tests/replay_exit_hearth_finalization.py
   python3 -B tests/replay_travel_claim_cache.py
   python3 -B tests/replay_main_tank_cache.py
@@ -74,17 +89,20 @@ run_decisions() {
   python3 -B tests/replay_ground_shortcut.py
   python3 -B tests/test_corridor_survey.py
   python3 -B tests/test_zone_band.py
-  python3 -B tests/replay_attack_target.py
-  python3 -B tests/replay_disenchant.py
-  python3 -B tests/replay_dismount_fall.py
-  python3 -B tests/replay_errand_death_owner.py
-  python3 -B tests/replay_mail_batch.py
+  # Six of the tests #1702 wired already had a tests/test_*.cpp wrapper, which
+  # runs them in the compile loop below, so a line here too paid for each of
+  # them twice. tests/test_python_tests_are_wired.py counts the call that
+  # names the script and branches on its own result as the caller.
   python3 -B tests/replay_share_retention.py
   python3 -B tests/test_route_cost_build_input.py
   python3 -B tests/test_route_cost_replay.py
   python3 -B tests/test_share_refusal_contract.py
-  # Fails for any tests/test_*.py or tests/replay_*.py named nowhere here.
+  python3 -B tests/replay_raid_door_walk_stall.py
+  # Fails for any tests/test_*.py or tests/replay_*.py named nowhere here and
+  # with no tests/test_*.cpp wrapper that runs it.
   python3 -B tests/test_python_tests_are_wired.py
+  # Fails for any tests/*.cpp no check runs, naming the file.
+  python3 -B tests/test_cpp_tests_are_wired.py
 
   # CI and the lane contract both run this function, so the workflow's single
   # step cannot drift from it (#1295). This test enforces that shape.
@@ -101,22 +119,13 @@ run_decisions() {
     echo "== decisions: MySQL migration replay skipped (OVERSEER_MYSQL_REPLAY unset)"
   fi
 
-  # Compiled once, not once per test: the file is over sixteen thousand lines,
-  # and compiling it per test once took 9 min 58 s of CI's 10-minute limit.
-  # -Wall -Wextra because this translation unit's warnings are not drowned out
-  # by a core's. No include path into a core: if an AzerothCore type gets into
-  # the decisions, this stops compiling, which is half of what it tests. An
-  # empty tests/ fails rather than passing vacuously.
   echo "== decisions: compile and run"
-  g++ --version | head -1
   shopt -s nullglob
   local found=0 test_src name
-  local workdir
-  workdir="$(mktemp -d)"
-  scratch_dirs+=("$workdir")
-  # Compiled once and linked into every test, as check.decisions.yml does.
-  g++ -std=c++17 -Wall -Wextra -Isrc -c src/overseer_decisions.cpp -o "$workdir/overseer_decisions.o"
-  for test_src in tests/test_*.cpp; do
+  # tests/WindowContaminationTest.cpp predates the test_*.cpp naming and keeps
+  # its old name, so the loop names it by hand; anything matching the glob
+  # needs no line here.
+  for test_src in tests/test_*.cpp tests/WindowContaminationTest.cpp; do
     found=1
     name="$(basename "$test_src" .cpp)"
     echo "-- $test_src"
@@ -124,6 +133,10 @@ run_decisions() {
     "$workdir/$name"
   done
   test "$found" = 1 || { echo "no tests/test_*.cpp found" >&2; return 1; }
+  if [ "${OVERSEER_MYSQL_REPLAY:-}" = 1 ]; then
+    python3 -B tests/replay_raid_first_clear_evidence.py "$workdir/test_raid_first_clear_evidence"
+    python3 -B tests/replay_watch_state.py "$workdir/test_watch_state"
+  fi
 }
 
 run_adapter() {
