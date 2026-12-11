@@ -186,7 +186,7 @@ int main()
     // Every page is built in Open, and only after its gate.
     std::string const open = Between(region, "void Open(Player* viewer, D::FamilyMenuChoice const& choice)",
                                      "}  // namespace OverseerFamilyMenu");
-    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 5,
+    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 6,
           "every page is built in Open");
     Check(InOrder(open, {"D::FamilyMenuViewerGate(GateReading(viewer, nullptr, 0))",
                          "if (refusal != D::FamilyMenuRefusal::None)", "ShowRefusal(viewer, refusal, choice);",
@@ -239,6 +239,31 @@ int main()
             std::cerr << "FAIL the Overview producer does not read " << read << "\n";
             ++failures;
         }
+
+    // THE BANK SECTION (#1893): listed after Bags, opened after the gate, and
+    // read from a const member. It walks the bank's main slots and bank bags
+    // and never the backpack or the carried bags, which are the Bags header's.
+    Check(InOrder(sectionList, {"FamilyMenuRow{\"Bags\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bags)},",
+                                "FamilyMenuRow{\"Bank\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bank)},"}),
+          "Bank is in each member's section list, after Bags");
+    Check(InOrder(open, {"D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member))", "ShowRefusal(",
+                         "case D::FamilyMenuSection::Bank:", "BankSlots(target, locale)",
+                         "D::FamilyMenuBankCount(slots, target->GetBankBagSlotCount())", "D::FamilyMenuBuildPage(",
+                         "D::FamilyMenuBankTitle(target->GetName(), tally)", "D::FamilyMenuBankRows(slots)"}),
+          "the Bank page is gated, then built from the Bank producer");
+    std::string const bank = Between(region, "std::vector<D::FamilyBankSlot> BankSlots(", "// Common items stay plain");
+    Check(Has(bank, "BankSlots(Player const* member, LocaleConstant locale)"),
+          "the Bank producer takes the member as const");
+    Check(Has(bank, "for (uint8 slot = BANK_SLOT_ITEM_START; slot < BANK_SLOT_ITEM_END; ++slot)") &&
+              Has(bank, "read(member->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), false);"),
+          "the Bank producer reads every main bank slot");
+    Check(Has(bank, "for (uint8 bagSlot = BANK_SLOT_BAG_START; bagSlot < BANK_SLOT_BAG_END; ++bagSlot)") &&
+              Has(bank, "Bag const* bag = member->GetBagByPos(bagSlot);") &&
+              Has(bank, "read(bag->GetItemByPos(static_cast<uint8>(i)), true);"),
+          "the Bank producer reads every slot of each bank bag");
+    Check(!Has(bank, "INVENTORY_SLOT_ITEM_") && !Has(bank, "INVENTORY_SLOT_BAG_START") &&
+              !Has(bank, "INVENTORY_SLOT_BAG_END") && !Has(bank, "GetFreeInventorySpace"),
+          "the Bank producer does not walk the backpack or the carried bags");
 
     Check(InOrder(region, {"menu->GetGossipMenu().SetMenuId(D::FAMILY_MENU_GOSSIP_ID);",
                            "menu->SendGossipMenu(DEFAULT_GOSSIP_MESSAGE, viewer->GetGUID());"}),

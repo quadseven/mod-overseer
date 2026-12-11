@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,7 @@ enum class FamilyMenuSection : std::uint8_t
     Bags = 3,      // one member's backpack and equipped bags
     Gear = 4,      // one member's equipped slots
     Overview = 5,  // one member's summary page
+    Bank = 6,      // one member's bank and bank bags
     Close = 255,   // dismiss the window
 };
 
@@ -78,6 +80,7 @@ inline bool FamilyMenuSectionKnown(std::uint32_t value)
         case static_cast<std::uint32_t>(FamilyMenuSection::Bags):
         case static_cast<std::uint32_t>(FamilyMenuSection::Gear):
         case static_cast<std::uint32_t>(FamilyMenuSection::Overview):
+        case static_cast<std::uint32_t>(FamilyMenuSection::Bank):
         case static_cast<std::uint32_t>(FamilyMenuSection::Close):
             return true;
         default:
@@ -261,6 +264,7 @@ inline std::vector<FamilyMenuRow> FamilyMenuSectionRows()
     return {
         FamilyMenuRow{"Overview", 0, static_cast<std::uint32_t>(FamilyMenuSection::Overview)},
         FamilyMenuRow{"Bags", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bags)},
+        FamilyMenuRow{"Bank", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bank)},
         FamilyMenuRow{"Gear", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)},
     };
 }
@@ -461,6 +465,76 @@ inline std::vector<FamilyMenuRow> FamilyMenuOverviewRows(FamilyOverview const& m
 inline std::string FamilyMenuOverviewTitle(std::string const& member)
 {
     return member + "'s overview";
+}
+
+// THE BANK SECTION (#1893). Every item in the bank's main slots, then every
+// item in each bank bag, paged like Bags. The live character holds its bank
+// in memory from login, so a member does not need to stand at a banker. The
+// header counts only the bank's own slots, never the backpack or the bags a
+// member carries, which are the Bags section's.
+
+// The bank's main slots and the bank bag slots a character can buy.
+constexpr std::uint32_t FAMILY_MENU_BANK_MAIN_SLOTS = 28;
+constexpr std::uint32_t FAMILY_MENU_BANK_BAG_SLOTS = 7;
+
+// One bank slot as the adapter reads it: in the bank's main slots or in a
+// bank bag, and the item in it when it holds one. A slot whose item has no
+// name counts as used but is not listed, as in Bags.
+struct FamilyBankSlot
+{
+    bool inBankBag{false};
+    bool filled{false};
+    FamilyBagItem item;
+};
+
+// The bank header's counts: the main slots and the bank bag slots, each used
+// and in all, and the bank bag slots bought.
+struct FamilyBankTally
+{
+    unsigned mainUsed{0};
+    unsigned mainSlots{0};
+    unsigned bagUsed{0};
+    unsigned bagSlots{0};
+    unsigned bagSlotsBought{0};
+};
+
+inline FamilyBankTally FamilyMenuBankCount(std::vector<FamilyBankSlot> const& slots, unsigned bagSlotsBought)
+{
+    FamilyBankTally tally;
+    for (FamilyBankSlot const& slot : slots)
+    {
+        unsigned& used = slot.inBankBag ? tally.bagUsed : tally.mainUsed;
+        unsigned& all = slot.inBankBag ? tally.bagSlots : tally.mainSlots;
+        ++all;
+        if (slot.filled)
+            ++used;
+    }
+    tally.bagSlotsBought = std::min<unsigned>(bagSlotsBought, FAMILY_MENU_BANK_BAG_SLOTS);
+    return tally;
+}
+
+// The Bank rows: the main slots' items first, then the bank bags' items, each
+// in the order read, with the same row text as Bags.
+inline std::vector<FamilyMenuRow> FamilyMenuBankRows(std::vector<FamilyBankSlot> const& slots)
+{
+    std::vector<FamilyMenuRow> rows;
+    for (bool const inBankBag : {false, true})
+        for (FamilyBankSlot const& slot : slots)
+            if (slot.inBankBag == inBankBag && slot.filled && !slot.item.name.empty())
+                rows.push_back(FamilyMenuBagRow(slot.item));
+    return rows;
+}
+
+// The Bank title: whose bank, how many of its slots are used and free, main
+// slots and bank bag slots together, and how many of the seven bank bag slots
+// are bought. It is kept short so a long name still fits the header.
+inline std::string FamilyMenuBankTitle(std::string const& member, FamilyBankTally const& tally)
+{
+    unsigned const used = tally.mainUsed + tally.bagUsed;
+    unsigned const slots = tally.mainSlots + tally.bagSlots;
+    unsigned const freeSlots = slots > used ? slots - used : 0;
+    return member + "'s bank: " + std::to_string(used) + " used, " + std::to_string(freeSlots) + " free, " +
+           std::to_string(tally.bagSlotsBought) + "/" + std::to_string(FAMILY_MENU_BANK_BAG_SLOTS) + " bags";
 }
 
 // THE GATE, checked when the menu opens and again on every choice. The viewer
