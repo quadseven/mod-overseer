@@ -10458,6 +10458,20 @@ struct IndividualRoamFacts
     // grant keeps DriveCatchUp from starting its crossing back. False when the
     // leader is not read, so an unread leader changes nothing.
     bool apartFromLeader{false};
+    // HOW FAR FROM ITS LEADER, ON THE SAME MAP (#1907). A member granted the
+    // roam 2,000 yards from its leader, or at the bind its hearthstone took it
+    // to, is one the fetch and the regroup both pass over, so the family
+    // neither waited for it nor went back for it. Negative when the leader is
+    // not read or stands on another map, which changes nothing here.
+    float leaderYards{-1.f};
+    // The member holds the grant already. A grant is made only inside
+    // `grantYards` and taken back only past `keepYards`, so a roamer near the
+    // edge is not granted and taken back on alternate polls.
+    bool holdsGrant{false};
+    // FOLLOW_CATCH_UP_YARDS, the family's gathered line, and
+    // CATCH_UP_FOOT_LIMIT_YARDS, the line a catch-up may walk.
+    float grantYards{0.f};
+    float keepYards{0.f};
     // The band of the zone the member stands in, for the member's side.
     bool zoneHasBand{false};
     uint32_t zoneBandTop{0};
@@ -10477,6 +10491,7 @@ enum class RoamRefusal
     FamilyLinked,
     HasErrand,
     OtherMap,
+    FarFromLeader,
     DeathLimit,
     OutOfBand,
 };
@@ -11066,6 +11081,17 @@ struct FetchFacts
     // to gather it. The foot-limit arrival rule would complete immediately.
     bool targetNeedsGathering{false};
 };
+
+// A REPEAT FETCH GATHERS (#1907). A fetch for a held member ends at the foot
+// limit and leaves the rest to the member's own walk. When that walk has
+// already failed once (the last fetch for this member ended at the foot limit
+// and it has not been read inside the gathered line since), ending at the foot
+// limit again only starts the same failed walk: measured on the dev realm, a
+// leader carried back to 827 and then 1,207 yards of a member stranded behind
+// a choke, twice, and the member stalled both times. So that fetch ends at the
+// gathered line, as one for an unheld member whose walk back stopped closing
+// does.
+bool FetchNeedsGathering(bool targetHeld, bool lastFetchEndedAtFootLimit);
 
 // THE ORDER IS THE BOUND. Anything that makes the fetch meaningless ends it
 // first; then arriving, which is asked before the ceiling so a leader who gets

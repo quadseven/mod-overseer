@@ -9154,6 +9154,9 @@ RoamRefusal IndividualRoamRefusal(IndividualRoamFacts const& facts)
         return RoamRefusal::HasErrand;
     if (facts.apartFromLeader)
         return RoamRefusal::OtherMap;
+    if (facts.leaderYards >= 0.f &&
+        facts.leaderYards > (facts.holdsGrant ? facts.keepYards : facts.grantYards))
+        return RoamRefusal::FarFromLeader;
     if (facts.now < facts.offUntil)
         return RoamRefusal::DeathLimit;
     if (!ZoneBandAdmits(facts.zoneHasBand, facts.zoneBandTop, facts.level))
@@ -9177,6 +9180,8 @@ char const* RoamRefusalName(RoamRefusal refusal)
             return "has an errand";
         case RoamRefusal::OtherMap:
             return "on another map than its leader";
+        case RoamRefusal::FarFromLeader:
+            return "too far from its leader";
         case RoamRefusal::DeathLimit:
             return "death limit";
         case RoamRefusal::OutOfBand:
@@ -9534,6 +9539,11 @@ FetchStep ReadFetch(FetchFacts const& facts, FetchLimits const& limits)
         facts.fetchingForSeconds >= limits.ceilingSeconds)
         return FetchStep::GiveUp;
     return FetchStep::Continue;
+}
+
+bool FetchNeedsGathering(bool targetHeld, bool lastFetchEndedAtFootLimit)
+{
+    return !targetHeld || lastFetchEndedAtFootLimit;
 }
 
 char const* FetchStepWord(FetchStep step)
