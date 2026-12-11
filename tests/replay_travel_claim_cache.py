@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
+decisions = Path(os.environ.get("OVERSEER_DECISIONS_OBJECT", root / "src/overseer_decisions.cpp"))
 source = (root / "src/mod_overseer.cpp").read_text()
 CACHED = re.compile(r"\n( {8}auto const it = _state\.find\(name\);\n {8}bool const cachedDrive = [^;]+;)")
 try:
@@ -113,7 +114,7 @@ with tempfile.TemporaryDirectory() as directory:
     compiler = shutil.which(os.environ.get("CXX", "c++"))
     subprocess.run(
         [compiler, "-std=c++17", "-Wall", "-Wextra", "-I" + str(root / "src"),
-         str(root / "src/overseer_decisions.cpp"), str(cpp), "-o", str(binary)],
+         str(decisions), str(cpp), "-o", str(binary)],
         check=True,
         timeout=60,
     )

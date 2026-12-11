@@ -118,11 +118,11 @@ void TestWiring()
            "an unreached corpse waits while the rule says so, and only then is marked failed");
     // The ordinary handoff and the fallback down the ranking (a recipient
     // whose bags are full is refused, and the next name is tried) still run.
-    Expect(InOrder(give, {"order.push_back(drop.recipient)", "drop.ranked",
-                          "GetMasterLooterGuid()", "IsAtLootRewardDistance(creature)",
+    Expect(InOrder(give, {"GetMasterLooterGuid()", "IsAtLootRewardDistance(creature)",
+                          "OverseerLootCouncil::HandOverDrop(", "drop.recipient", "drop.ranked",
                           "MasterLootGive(group, creature, drop.slot, target, why)",
-                          "refusals +=", "status = 'given'"}),
-           "the ordinary handoff and its fallback down the ranking are unchanged");
+                          "status = 'given'"}),
+           "the ordinary handoff and its ranked fallback run through the shared helper");
 
     std::string const drive = Between(source, "    void DriveLootCouncil()",
                                       "for (CouncilRollWon const& roll : won)");

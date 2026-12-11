@@ -109,6 +109,19 @@ int main()
           "a re-link releases the member's own errand through the travel book (#1519)");
     Check(refresh.find("SummonAskedFor(") != std::string::npos,
           "a summon asked for is a re-link fact (#1519)");
+    Check(refresh.find("relink.runRequested = familiesRequestingARun.count(family) != 0;") !=
+              std::string::npos,
+          "a dungeon run on the leader's intent table is a re-link fact (#1805)");
+    std::string const requesting =
+        Body(text, "    static std::set<std::string> FamiliesRequestingARun()");
+    Check(requesting.find("MovementOwner().LeaderIntentsOnTheTable(roster.leader, now)") !=
+                  std::string::npos &&
+              requesting.find("OverseerDecisions::DungeonRunRequested(") != std::string::npos,
+          "each family's own leader's live intent table is read, so a stale ask expires "
+          "and one family's request never links another (#1805)");
+    std::string const links = Body(text, "    FamilyLinkRead ReadFamilyLinks() const");
+    Check(links.find("facts[family].runRequested = true;") != std::string::npos,
+          "the shared family-link read carries the run request too (#1805)");
 
     std::string const travel = Body(text, "    void DriveTravel()");
     Check(Before(travel, "RefreshIndividualErrands(aims);", "if (aims.empty())"),

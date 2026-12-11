@@ -238,6 +238,30 @@ int main()
         facts.anyMemberInRun = false;
         facts.summonAsked = true;
         Check(FamilyReLinks(facts), "a meeting stone summon asked for re-links");
+        // #1805: a run on the leader's intent table, not a job yet, is staging.
+        facts.summonAsked = false;
+        facts.runRequested = true;
+        Check(FamilyReLinks(facts),
+              "a dungeon run asked for on the leader's intent table re-links (#1805)");
+        facts.runRequested = false;
+        Check(!FamilyReLinks(facts),
+              "with the request gone and no job, run or summon, the family is individual again");
+    }
+    {
+        auto ask = [](LeaderIntentKind kind) {
+            LeaderIntentRequest r;
+            r.kind = kind;
+            r.owner = "test";
+            return r;
+        };
+        Check(!DungeonRunRequested({}), "an empty intent table requests no run");
+        Check(!DungeonRunRequested({ask(LeaderIntentKind::Regroup),
+                                    ask(LeaderIntentKind::TownErrand),
+                                    ask(LeaderIntentKind::QuestDrive)}),
+              "a regroup, a town errand or the quest drive is not a run request");
+        Check(DungeonRunRequested({ask(LeaderIntentKind::QuestDrive),
+                                   ask(LeaderIntentKind::DungeonRun)}),
+              "a dungeon run anywhere on the table is a run request (#1805)");
     }
     Check(ReleasesItsOwnErrand(true, true, false),
           "a re-linked member's own errand is released");
