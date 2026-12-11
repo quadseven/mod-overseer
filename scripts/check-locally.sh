@@ -82,6 +82,7 @@ run_decisions() {
   python3 -B tests/test_route_cost_build_input.py
   python3 -B tests/test_route_cost_replay.py
   python3 -B tests/test_share_refusal_contract.py
+  python3 -B tests/replay_raid_door_walk_stall.py
   # Fails for any tests/test_*.py or tests/replay_*.py named nowhere here.
   python3 -B tests/test_python_tests_are_wired.py
 
