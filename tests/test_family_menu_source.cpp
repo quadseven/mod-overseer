@@ -186,7 +186,7 @@ int main()
     // Every page is built in Open, and only after its gate.
     std::string const open = Between(region, "void Open(Player* viewer, D::FamilyMenuChoice const& choice)",
                                      "}  // namespace OverseerFamilyMenu");
-    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 7,
+    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 8,
           "every page is built in Open");
     Check(InOrder(open, {"D::FamilyMenuViewerGate(GateReading(viewer, nullptr, 0))",
                          "if (refusal != D::FamilyMenuRefusal::None)", "ShowRefusal(viewer, refusal, choice);",
@@ -251,7 +251,7 @@ int main()
                          "case D::FamilyMenuSection::Skills:", "D::FamilyMenuSkillRows(Skills(target))",
                          "D::FamilyMenuBuildPage(D::FamilyMenuSkillsTitle(target->GetName(), rows.size())"}),
           "the Skills page is gated, then built from the Skills producer");
-    std::string const skills = Between(region, "std::vector<D::FamilySkill> Skills(", "// The Bank slots");
+    std::string const skills = Between(region, "std::vector<D::FamilySkill> Skills(", "// The Talents facts");
     Check(Has(skills, "Skills(Player const* member)"), "the Skills producer takes the member as const");
     for (char const* read : {"member->GetSkillStatusMap()", "known.second.uState == SKILL_DELETED",
                              "sSkillLineStore.LookupEntry(known.first)", "line->categoryId",
@@ -260,6 +260,49 @@ int main()
         if (!Has(skills, read))
         {
             std::cerr << "FAIL the Skills producer does not read " << read << "\n";
+            ++failures;
+        }
+
+    // THE TALENTS SECTION (#1899): listed last, after Gear, opened after the
+    // gate, and read from a const member through the talent stores and the
+    // member's spell map, walked the way the talent probe walks them so the
+    // menu and the probe count the same points.
+    Check(InOrder(sectionList, {"FamilyMenuRow{\"Gear\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)},",
+                                "FamilyMenuRow{\"Talents\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Talents)},",
+                                "};"}),
+          "Talents is in each member's section list, last, after Gear");
+    Check(InOrder(open, {"D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member))", "ShowRefusal(",
+                         "case D::FamilyMenuSection::Talents:", "Talents(target)",
+                         "D::FamilyMenuTalentsTitle(target->GetName(), D::FamilyMenuTalentTotals(talents))",
+                         "D::FamilyMenuTalentRows(target->getClass(), talents, target->GetFreeTalentPoints())"}),
+          "the Talents page is gated, then built from the Talents producer");
+    std::string const talents = Between(region, "std::vector<D::FamilyTalent> Talents(", "// The Bank slots");
+    Check(Has(talents, "Talents(Player const* member)"), "the Talents producer takes the member as const");
+    std::string const probe = Between(module, "static std::string ProbeTalents(", "static std::string ProbeStrategies(");
+    Check(!probe.empty(), "the talent probe is found");
+    for (char const* walk : {"for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)",
+                             "TalentEntry const* talent = sTalentStore.LookupEntry(i);",
+                             "TalentTabEntry const* tab = sTalentTabStore.LookupEntry(talent->TalentTab);",
+                             "if (!tab || tab->tabpage > 2)", "getClassMask() & tab->ClassMask) == 0)",
+                             "for (uint32 rank = 0; rank < MAX_TALENT_RANK; ++rank)",
+                             "->HasSpell(talent->RankID[rank])"})
+    {
+        if (!Has(talents, walk))
+        {
+            std::cerr << "FAIL the Talents producer does not walk " << walk << "\n";
+            ++failures;
+        }
+        if (!Has(probe, walk))
+        {
+            std::cerr << "FAIL the talent probe no longer walks " << walk << ", so the menu may not agree with it\n";
+            ++failures;
+        }
+    }
+    for (char const* read : {"member->getClassMask()", "member->HasSpell(", "sSpellMgr->GetSpellInfo(talent->RankID[0])",
+                             "sWorld->GetDefaultDbcLocale()", "info->SpellName[LOCALE_enUS]"})
+        if (!Has(talents, read))
+        {
+            std::cerr << "FAIL the Talents producer does not read " << read << "\n";
             ++failures;
         }
 
