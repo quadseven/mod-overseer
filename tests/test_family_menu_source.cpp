@@ -186,7 +186,7 @@ int main()
     // Every page is built in Open, and only after its gate.
     std::string const open = Between(region, "void Open(Player* viewer, D::FamilyMenuChoice const& choice)",
                                      "}  // namespace OverseerFamilyMenu");
-    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 6,
+    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 7,
           "every page is built in Open");
     Check(InOrder(open, {"D::FamilyMenuViewerGate(GateReading(viewer, nullptr, 0))",
                          "if (refusal != D::FamilyMenuRefusal::None)", "ShowRefusal(viewer, refusal, choice);",
@@ -264,6 +264,30 @@ int main()
     Check(!Has(bank, "INVENTORY_SLOT_ITEM_") && !Has(bank, "INVENTORY_SLOT_BAG_START") &&
               !Has(bank, "INVENTORY_SLOT_BAG_END") && !Has(bank, "GetFreeInventorySpace"),
           "the Bank producer does not walk the backpack or the carried bags");
+
+    // THE QUESTS SECTION (#1898): listed after Gear, opened after the gate, and
+    // read from a const member. It walks the quest log and never changes the
+    // character.
+    Check(InOrder(sectionList, {"FamilyMenuRow{\"Gear\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)},",
+                                "FamilyMenuRow{\"Quests\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Quests)},"}),
+          "Quests is in each member's section list, after Gear");
+    Check(InOrder(open, {"D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member))", "ShowRefusal(",
+                         "case D::FamilyMenuSection::Quests:", "QuestRows(target)",
+                         "D::FamilyMenuBuildPage(", "D::FamilyMenuQuestsTitle("}),
+          "the Quests page is gated, then built from the Quests producer");
+    std::string const quests = Between(region, "std::vector<D::FamilyMenuRow> QuestRows(", "// Common items stay plain");
+    Check(Has(quests, "QuestRows(Player const* member)"),
+          "the Quests producer takes the member as const");
+    Check(Has(quests, "D::FamilyMenuQuest{quest->GetTitle(), quest->GetQuestLevel(),") &&
+              Has(quests, "member->GetQuestStatus(id)"),
+          "the Quests producer reads each quest's title, level, and status");
+    Check(!Has(quests, "DestroyItem") && !Has(quests, "SetQuestStatus") &&
+              !Has(quests, "AddQuest") && !Has(quests, "RemoveQuest"),
+          "the Quests producer does not change the character");
+    Check(InOrder(quests, {"std::vector<D::FamilyMenuQuest> quests;",
+                           "quests.push_back(D::FamilyMenuQuest{",
+                           "quests = D::FamilyMenuQuestOrder(std::move(quests));"}),
+          "the Quests producer collects quests and orders them");
 
     Check(InOrder(region, {"menu->GetGossipMenu().SetMenuId(D::FAMILY_MENU_GOSSIP_ID);",
                            "menu->SendGossipMenu(DEFAULT_GOSSIP_MESSAGE, viewer->GetGUID());"}),

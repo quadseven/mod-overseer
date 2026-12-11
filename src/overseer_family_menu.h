@@ -22,9 +22,9 @@
 #include "overseer_decisions.h"
 
 #include <algorithm>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -59,6 +59,7 @@ enum class FamilyMenuSection : std::uint8_t
     Gear = 4,      // one member's equipped slots
     Overview = 5,  // one member's summary page
     Bank = 6,      // one member's bank and bank bags
+    Quests = 7,    // one member's quest log
     Close = 255,   // dismiss the window
 };
 
@@ -81,6 +82,7 @@ inline bool FamilyMenuSectionKnown(std::uint32_t value)
         case static_cast<std::uint32_t>(FamilyMenuSection::Gear):
         case static_cast<std::uint32_t>(FamilyMenuSection::Overview):
         case static_cast<std::uint32_t>(FamilyMenuSection::Bank):
+        case static_cast<std::uint32_t>(FamilyMenuSection::Quests):
         case static_cast<std::uint32_t>(FamilyMenuSection::Close):
             return true;
         default:
@@ -266,7 +268,44 @@ inline std::vector<FamilyMenuRow> FamilyMenuSectionRows()
         FamilyMenuRow{"Bags", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bags)},
         FamilyMenuRow{"Bank", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bank)},
         FamilyMenuRow{"Gear", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)},
+        FamilyMenuRow{"Quests", 0, static_cast<std::uint32_t>(FamilyMenuSection::Quests)},
     };
+}
+
+// One quest in a member's log, as the adapter reads it. `status` is the
+// core's quest status; the row is coloured by it.
+struct FamilyMenuQuest
+{
+    std::string name;
+    unsigned level{0};
+    std::uint32_t status{0};
+};
+
+// A quest row: "level N Name", coloured by status, re-showing the page.
+inline FamilyMenuRow FamilyMenuQuestRow(FamilyMenuQuest const& quest)
+{
+    std::string text = "level " + std::to_string(quest.level) + " " + quest.name;
+    return FamilyMenuRow{FamilyMenuTruncate(text), quest.status, 0};
+}
+
+// The quests title: whose log and how many quests.
+inline std::string FamilyMenuQuestsTitle(std::string const& member, unsigned count)
+{
+    return member + "'s quests: " + std::to_string(count);
+}
+
+// Quests first when complete, then by level, both ascending.
+inline std::vector<FamilyMenuQuest> FamilyMenuQuestOrder(std::vector<FamilyMenuQuest> quests)
+{
+    std::sort(quests.begin(), quests.end(), [](FamilyMenuQuest const& a, FamilyMenuQuest const& b)
+    {
+        bool const aDone = a.status == 1;
+        bool const bDone = b.status == 1;
+        if (aDone != bDone)
+            return aDone;
+        return a.level < b.level;
+    });
+    return quests;
 }
 
 // One item in a member's bags, as the adapter reads it.

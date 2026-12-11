@@ -235,10 +235,15 @@ void Members()
 
     std::vector<FamilyMenuRow> const sections = FamilyMenuSectionRows();
     bool bags = false;
+    bool quests = false;
     for (FamilyMenuRow const& section : sections)
+    {
         if (section.text == "Bags" && section.key == static_cast<std::uint32_t>(FamilyMenuSection::Bags))
             bags = true;
-    Check("the section list has Bags, and choosing it opens the Bags section", bags);
+        if (section.text == "Quests" && section.key == static_cast<std::uint32_t>(FamilyMenuSection::Quests))
+            quests = true;
+    }
+    Check("the section list has Bags and Quests, and choosing them opens their sections", bags && quests);
 }
 
 void Gate()
