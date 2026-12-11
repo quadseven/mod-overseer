@@ -6814,6 +6814,14 @@ bool GearIsSecondCopyOfTrinket(bool isTrinket, unsigned candidateEntry,
     return isTrinket && candidateEntry != 0 && candidateEntry == otherSlotEntry;
 }
 
+bool GearIsSecondCopyInSlot(bool isTrinket, unsigned candidateEntry,
+                            unsigned firstTrinketEntry, unsigned secondTrinketEntry,
+                            bool intoFirstSlot)
+{
+    return GearIsSecondCopyOfTrinket(isTrinket, candidateEntry,
+                                     intoFirstSlot ? secondTrinketEntry : firstTrinketEntry);
+}
+
 GearSwapIntent GearIntend(GearSlotMemory const& memory, unsigned candidateEntry,
                           unsigned wornEntry, bool wanted)
 {
