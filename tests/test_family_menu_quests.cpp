@@ -42,19 +42,19 @@ void Rows()
 void Ordering()
 {
     std::vector<FamilyMenuQuest> quests{
-        {"Low Incomplete", 10, 1},
-        {"High Complete", 60, 2},
-        {"Mid Complete", 30, 2},
-        {"Low Complete", 10, 2},
-        {"High Incomplete", 60, 1},
+        {"Low Incomplete", 10, 3},
+        {"High Complete", 60, 1},
+        {"Mid Complete", 30, 1},
+        {"Low Complete", 10, 1},
+        {"High Incomplete", 60, 3},
     };
     std::vector<FamilyMenuQuest> const ordered = FamilyMenuQuestOrder(quests);
     Check("complete quests come first",
-          ordered[0].status == 2 && ordered[1].status == 2 && ordered[2].status == 2);
+          ordered[0].status == 1 && ordered[1].status == 1 && ordered[2].status == 1);
     Check("completes are level ordered",
           ordered[0].level == 10 && ordered[1].level == 30 && ordered[2].level == 60);
     Check("incompletes are level ordered", ordered[3].level == 10 && ordered[4].level == 60);
-    Check("an incomplete never beats a complete", ordered[2].status == 2 && ordered[3].status == 1);
+    Check("an incomplete never beats a complete", ordered[2].status == 1 && ordered[3].status == 3);
 }
 
 void Empty()

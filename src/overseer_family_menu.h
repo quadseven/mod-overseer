@@ -292,8 +292,8 @@ inline std::vector<FamilyMenuQuest> FamilyMenuQuestOrder(std::vector<FamilyMenuQ
 {
     std::sort(quests.begin(), quests.end(), [](FamilyMenuQuest const& a, FamilyMenuQuest const& b)
     {
-        bool const aDone = a.status == 2;
-        bool const bDone = b.status == 2;
+    bool const aDone = a.status == 1;
+    bool const bDone = b.status == 1;
         if (aDone != bDone)
             return aDone;
         return a.level < b.level;

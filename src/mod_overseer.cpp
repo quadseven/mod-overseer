@@ -95894,7 +95894,7 @@ std::vector<D::FamilyGearSlot> GearSlots(Player const* member, LocaleConstant lo
 
 // The Quests rows: the member's quest log, complete quests first then by
 // level, coloured by status.
-std::vector<D::FamilyMenuRow> QuestRows(Player* member)
+std::vector<D::FamilyMenuRow> QuestRows(Player const* member)
 {
     std::vector<D::FamilyMenuQuest> quests;
     for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
