@@ -57,6 +57,25 @@ class DecisionsCiParityTest(unittest.TestCase):
         self.assertEqual([], extra, "run these from run_decisions in scripts/check-locally.sh instead")
         self.assertEqual(1, commands.count(ENTRY), commands)
 
+    def test_decisions_replays_reuse_one_compiled_object(self):
+        script = (ROOT / "scripts/check-locally.sh").read_text()
+        object_compile = script.index("-c src/overseer_decisions.cpp")
+        export = script.index('export OVERSEER_DECISIONS_OBJECT=')
+        self.assertLess(object_compile, export)
+        for replay in (
+            "replay_disenchant.py",
+            "replay_door_floor.py",
+            "replay_errand_death_owner.py",
+            "replay_guild_carry.py",
+            "replay_long_navmesh.py",
+            "replay_share_retention.py",
+            "replay_travel_claim_cache.py",
+        ):
+            with self.subTest(replay=replay):
+                self.assertIn("OVERSEER_DECISIONS_OBJECT", (ROOT / "tests" / replay).read_text())
+                if f"tests/{replay}" in script:
+                    self.assertLess(export, script.index(f"tests/{replay}"))
+
     def test_contract_check_is_the_ci_command(self):
         checks = [
             line.split(":", 1)[1].strip()
