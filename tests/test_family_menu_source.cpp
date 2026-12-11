@@ -224,6 +224,9 @@ int main()
           "the window is sent on the viewer's own character with the menu's id");
     Check(Has(region, "FamilyMenuSection::Quests") && Has(region, "QuestRows("),
           "the section list offers Quests and the adapter reads the quest log");
+    std::string const quests = Between(region, "std::vector<D::FamilyMenuRow> QuestRows(", "// Common items stay plain");
+    Check(Has(quests, "QuestRows(Player const* member)"),
+          "the Quests producer takes the member as const");
 
     // THE CONF TEMPLATE carries the switch, default 1.
     Check(Has(conf, "#    Overseer.FamilyMenu.Enable\n"), "the conf template documents the switch");
