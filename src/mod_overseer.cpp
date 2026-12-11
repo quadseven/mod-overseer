@@ -30243,6 +30243,10 @@ private:
     std::map<std::string, std::string> _fetchFenceSaid;  // leader -> column said
     std::map<std::string, OverseerDecisions::WalkBackState> _walkBack;  // member -> its walk back
     std::map<std::string, time_t> _fetchStandDown;      // member -> when its last fetch ended
+    // Members whose last fetch ended at the foot limit and that have not been
+    // read inside the gathered line since: the walk the fetch left them failed
+    // once, so the next fetch for them gathers (#1907).
+    std::set<std::string> _fetchEndedAtFootLimit;
 
     bool LeaderIsFetching(std::string const& leaderName) const
     {
@@ -30419,6 +30423,17 @@ private:
                     // what follows is the member's own catch-up walk and the
                     // regroup wait. Nothing new starts on this poll: the next
                     // one finds the family regrouping and waits for it.
+                    // A fetch that ended at the foot limit is marked, so a
+                    // second one for the same member gathers (#1907). The
+                    // two flags below are the two arrivals that are NOT the
+                    // foot limit (the gathered line, and beside the leader
+                    // for a lethal leg, #697): those gathered the member, so
+                    // the mark is cleared. Every other arrival is the foot
+                    // limit, and marks it.
+                    if (facts.targetNeedsGathering || facts.targetHeldOffLethalLeg)
+                        _fetchEndedAtFootLimit.erase(fetch.target);
+                    else
+                        _fetchEndedAtFootLimit.insert(fetch.target);
                     EndFetch(leaderName,
                              "it is " + std::to_string(static_cast<uint32>(facts.targetYards)) +
                                  (facts.targetNeedsGathering
@@ -30555,6 +30570,10 @@ private:
             member.stalledWalkingBack = stallIt != _followStall.end() && stallIt->second.stalled;
             if (member.sameMap)
                 member.yards = p->GetDistance2d(leader);
+            // GATHERED, SO ITS LAST WALK BACK WORKED (#1907): a later fetch for
+            // it ends at the foot limit again.
+            if (member.sameMap && member.yards <= FOLLOW_CATCH_UP_YARDS)
+                _fetchEndedAtFootLimit.erase(member.name);
             // MOVING IS NOT CLOSING (wow-overseer#3537): a walk back that has not
             // got nearer for a whole window no longer holds the fetch off.
             bool const walkingBack = member.seen && member.sameMap && member.alive &&
@@ -30589,10 +30608,12 @@ private:
         // refused the same second, "stops going back" at 02:12:37 - a start
         // and a stop for a walk that never began. Said once per column.
         bool const held = HeldWaitingForLeader(pick);
+        // A REPEAT FETCH GATHERS (#1907): see OverseerDecisions::FetchNeedsGathering.
+        bool const repeat = _fetchEndedAtFootLimit.count(pick) != 0;
         Fetch& fetch = _fetches[leaderName];
         fetch = Fetch{};
         fetch.target = pick;
-        fetch.needsGathering = !held;
+        fetch.needsGathering = OverseerDecisions::FetchNeedsGathering(held, repeat);
         fetch.since = std::time(nullptr);
         fetch.lastMarked = fetch.since;
         if (_travelAims.FenceRefuses(leaderName, "fetch:" + pick,
@@ -30631,11 +30652,14 @@ private:
                  "up after {} minutes{}",
                  leaderName, pick, static_cast<uint32>(target->GetDistance2d(leader)),
                  lethalLeg ? OverseerDecisions::LoneLegReasonWord(_lethalLegHeld[pick].why)
-                 : held    ? "that is too far to walk and no flight carries it"
-                           : "its own walk back has stopped closing the gap",
-                 static_cast<uint32>(!held ? FOLLOW_CATCH_UP_YARDS
-                                      : lethalLeg ? FOLLOW_CATCH_UP_DONE_YARDS
-                                                  : CATCH_UP_FOOT_LIMIT_YARDS),
+                 : held && repeat
+                     ? "that is too far to walk, no flight carries it, and its walk back from "
+                       "the last fetch did not reach the family (#1907)"
+                 : held ? "that is too far to walk and no flight carries it"
+                        : "its own walk back has stopped closing the gap",
+                 static_cast<uint32>(lethalLeg              ? FOLLOW_CATCH_UP_DONE_YARDS
+                                     : fetch.needsGathering ? FOLLOW_CATCH_UP_YARDS
+                                                            : CATCH_UP_FOOT_LIMIT_YARDS),
                  static_cast<uint32>(FETCH_CEILING_SECONDS / 60),
                  runAnswer == OverseerDecisions::FetchRunAnswer::RegatherFirst
                      ? ", and the dungeon run at BARRIER goes back to GATHERING to let "
@@ -31965,7 +31989,18 @@ private:
                     group ? ObjectAccessor::FindPlayer(group->GetLeaderGUID()) : nullptr;
                 facts.apartFromLeader =
                     leader && leader != bot && leader->GetMapId() != bot->GetMapId();
+                // AND WITHIN REACH OF IT (#1907). A member 2,000 yards from its
+                // leader, or at the bind its stone took it to, was granted the
+                // roam, and a roamer is neither waited for nor gone back for.
+                // Granted only inside the gathered line and kept to the foot
+                // limit, so past it the member is a follower the fetch and the
+                // regroup can see.
+                if (leader && leader != bot && !facts.apartFromLeader)
+                    facts.leaderYards = bot->GetDistance2d(leader);
             }
+            facts.holdsGrant = _individualRoams.count(name) != 0;
+            facts.grantYards = FOLLOW_CATCH_UP_YARDS;
+            facts.keepYards = CATCH_UP_FOOT_LIMIT_YARDS;
             // THE BAND OF THE GROUND IT STANDS ON, FOR ITS SIDE. Never inside a
             // dungeon, a raid or a battleground, whatever the table holds for
             // that map: individual mode is for the open world.

@@ -641,7 +641,9 @@
 #                     follower with no errand roam alone (#1518): it is handed
 #                     `new rpg` only while the zone it stands in has a creature
 #                     level band whose top is at most its own level plus one
-#                     (data/zone_band.json, compiled in). Leaving that zone,
+#                     (data/zone_band.json, compiled in), and is granted it
+#                     only within 500 yards of its leader (#1907). Leaving that
+#                     zone, walking more than 1,500 yards from its leader,
 #                     its family taking a dungeon or raid job, a run or a
 #                     summon, or this switch going off takes it back, and more
 #                     than three deaths in five minutes takes it back for
