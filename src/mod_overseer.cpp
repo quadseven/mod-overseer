@@ -54141,9 +54141,6 @@ private:
         // `BerthFromGroundProbe` test `PickBerth` already applies. `berthKnown`
         // reads this too, so a probed stop is a known stop.
         bool berthProbed{false};
-        float probedX{0.f};
-        float probedY{0.f};
-        float probedZ{0.f};
         // EVERY surveyed point level with the deck, nearest the mooring first;
         // `berth*` above is the first. The step OFF a deck needs the rest: the
         // nearest may be under the deck's own footprint (a zeppelin's origin
@@ -54242,7 +54239,10 @@ private:
     // mooring, using a ground-only filter and Detour's (y, z, x) axes. Follows
     // the MoltenCoreWalkwayLeg pattern: a thread-local query at QUERY_NODES
     // bound to the map's navmesh, a ground-only dtQueryFilter, and findNearestPoly.
-    static bool ProbeStopBerth(Map* map, float mooringX, float mooringY, float mooringZ,
+    // The candidate point is admitted through the tested `BerthFromGroundProbe`
+    // predicate, so the pure admission is covered by unit tests and nothing new
+    // is decided here.
+    static bool ProbeStopBerth(Map* map, float mooringX, float mooringY,
                                std::vector<float> const& deckLevels,
                                OverseerDecisions::BerthLimits const& limits,
                                float& outX, float& outY, float& outZ)
@@ -54279,7 +54279,8 @@ private:
                                OverseerDecisions::NAV_MAGMA | OverseerDecisions::NAV_GROUND_STEEP);
 
         // Probe at each deck level: the nearest ground polygon to the mooring
-        // at that height, within reach on the plane and level with the deck.
+        // at that height, admitted through the tested `BerthFromGroundProbe`
+        // predicate (finite, within reach on the plane, level with a deck).
         for (float deck : deckLevels)
         {
             if (!std::isfinite(deck))
@@ -54292,11 +54293,8 @@ private:
             if (dtStatusFailed(query->findNearestPoly(from, extents, &filter, &polygon, nearest)) ||
                 !polygon)
                 continue;
-            float const plane = std::hypot(nearest[2] - mooringX, nearest[0] - mooringY);
-            if (!(plane <= limits.reachYards))
-                continue;
-            float const gap = std::fabs(nearest[1] - deck);
-            if (!(gap <= limits.deckStepYards))
+            if (!OverseerDecisions::BerthFromGroundProbe(nearest[2], nearest[0], nearest[1],
+                                                         mooringX, mooringY, deckLevels, limits))
                 continue;
             outX = nearest[2];
             outY = nearest[0];
@@ -54433,15 +54431,12 @@ private:
                     // same `BerthFromGroundProbe` test `PickBerth` applies.
                     Map* const probeMap = sMapMgr->FindBaseMap(stop.mapId);
                     float probeX{0.f}, probeY{0.f}, probeZ{0.f};
-                    if (ProbeStopBerth(probeMap, stop.mooringX, stop.mooringY, stop.mooringZ,
-                                       decks, limits, probeX, probeY, probeZ))
+                    if (ProbeStopBerth(probeMap, stop.mooringX, stop.mooringY, decks, limits,
+                                       probeX, probeY, probeZ))
                     {
                         stop.levelBerths.push_back(
                             OverseerDecisions::BerthCandidate{probeX, probeY, probeZ});
                         stop.berthProbed = true;
-                        stop.probedX = probeX;
-                        stop.probedY = probeY;
-                        stop.probedZ = probeZ;
                     }
                     else
                         continue;
