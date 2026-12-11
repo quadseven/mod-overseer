@@ -53863,6 +53863,14 @@ private:
         float berthX{0.f};
         float berthY{0.f};
         float berthZ{0.f};
+        // THE NAVMESH PROBE, when no surveyed or spawned point is level: ground
+        // the map's own navmesh puts at the pier, admitted through the same
+        // `BerthFromGroundProbe` test `PickBerth` already applies. `berthKnown`
+        // reads this too, so a probed stop is a known stop.
+        bool berthProbed{false};
+        float probedX{0.f};
+        float probedY{0.f};
+        float probedZ{0.f};
         // EVERY surveyed point level with the deck, nearest the mooring first;
         // `berth*` above is the first. The step OFF a deck needs the rest: the
         // nearest may be under the deck's own footprint (a zeppelin's origin
@@ -53953,6 +53961,76 @@ private:
                 } while (tail->NextRow());
             } while (legs->NextRow());
         } while (moorings->NextRow());
+    }
+
+    // THE NAVMESH PROBE FOR A BERTHLESS STOP. When no surveyed or spawned point
+    // is level with a deck, the map's own navmesh is probed for ground at the
+    // pier: a nearest-polygon search at each deck level within reach of the
+    // mooring, using a ground-only filter and Detour's (y, z, x) axes. Follows
+    // the MoltenCoreWalkwayLeg pattern: a thread-local query at QUERY_NODES
+    // bound to the map's navmesh, a ground-only dtQueryFilter, and findNearestPoly.
+    static bool ProbeStopBerth(Map* map, float mooringX, float mooringY, float mooringZ,
+                               std::vector<float> const& deckLevels,
+                               OverseerDecisions::BerthLimits const& limits,
+                               float& outX, float& outY, float& outZ)
+    {
+        if (!map)
+            return false;
+        dtNavMesh const* const mesh = map->GetMapCollisionData().GetMMapData().GetNavMesh();
+        if (!mesh)
+            return false;
+
+        // ITS OWN QUERY, NOT THE MAP'S. One per thread, bound again whenever
+        // the map's navmesh is another object.
+        struct QueryFree
+        {
+            void operator()(dtNavMeshQuery* q) const { dtFreeNavMeshQuery(q); }
+        };
+        thread_local std::unique_ptr<dtNavMeshQuery, QueryFree> ownQuery;
+        thread_local dtNavMesh const* boundTo = nullptr;
+        if (!ownQuery || boundTo != mesh)
+        {
+            boundTo = nullptr;
+            if (!ownQuery)
+                ownQuery.reset(dtAllocNavMeshQuery());
+            if (!ownQuery || dtStatusFailed(ownQuery->init(mesh, OverseerDecisions::QUERY_NODES)))
+                return false;
+            boundTo = mesh;
+        }
+        dtNavMeshQuery const* const query = ownQuery.get();
+
+        // GROUND-ONLY FILTER: water, slime, magma and steep are not pier ground.
+        dtQueryFilter filter;
+        filter.setIncludeFlags(OverseerDecisions::NAV_GROUND);
+        filter.setExcludeFlags(OverseerDecisions::NAV_WATER | OverseerDecisions::NAV_SLIME |
+                               OverseerDecisions::NAV_MAGMA | OverseerDecisions::NAV_GROUND_STEEP);
+
+        // Probe at each deck level: the nearest ground polygon to the mooring
+        // at that height, within reach on the plane and level with the deck.
+        for (float deck : deckLevels)
+        {
+            if (!std::isfinite(deck))
+                continue;
+            // Detour's axes are (y, z, x) of the world's.
+            float const from[3] = {mooringY, deck, mooringX};
+            float const extents[3] = {limits.reachYards, limits.deckStepYards, limits.reachYards};
+            dtPolyRef polygon = 0;
+            float nearest[3] = {};
+            if (dtStatusFailed(query->findNearestPoly(from, extents, &filter, &polygon, nearest)) ||
+                !polygon)
+                continue;
+            float const plane = std::hypot(nearest[2] - mooringX, nearest[0] - mooringY);
+            if (!(plane <= limits.reachYards))
+                continue;
+            float const gap = std::fabs(nearest[1] - deck);
+            if (!(gap <= limits.deckStepYards))
+                continue;
+            outX = nearest[2];
+            outY = nearest[0];
+            outZ = nearest[1];
+            return true;
+        }
+        return false;
     }
 
     // READ ONCE, AND `read` IS SET BEFORE THE QUERIES RUN, for the survey's own
@@ -54076,7 +54154,25 @@ private:
                 stop.levelBerths = OverseerDecisions::LevelBerths(
                     std::move(mine), pier, stop.mooringX, stop.mooringY, decks, limits);
                 if (stop.levelBerths.empty())
-                    continue;
+                {
+                    // THE NAVMESH PROBE: a berthless stop's pier may still be
+                    // grounded by the map's own navmesh, admitted through the
+                    // same `BerthFromGroundProbe` test `PickBerth` applies.
+                    Map* const probeMap = sMapMgr->FindBaseMap(stop.mapId);
+                    float probeX{0.f}, probeY{0.f}, probeZ{0.f};
+                    if (ProbeStopBerth(probeMap, stop.mooringX, stop.mooringY, stop.mooringZ,
+                                       decks, limits, probeX, probeY, probeZ))
+                    {
+                        stop.levelBerths.push_back(
+                            OverseerDecisions::BerthCandidate{probeX, probeY, probeZ});
+                        stop.berthProbed = true;
+                        stop.probedX = probeX;
+                        stop.probedY = probeY;
+                        stop.probedZ = probeZ;
+                    }
+                    else
+                        continue;
+                }
                 stop.berthKnown = true;
                 stop.berthX = stop.levelBerths.front().x;
                 stop.berthY = stop.levelBerths.front().y;
