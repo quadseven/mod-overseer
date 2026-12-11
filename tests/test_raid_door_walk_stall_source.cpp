@@ -68,6 +68,13 @@ int main()
     if (!InOrder(watch, {"state.reissue = true;", "run.doorWalkReissued = true;"}))
         return Fail("the re-issue exception must be set only on the Reissue verdict");
 
+    // After re-issue the clock and anchor reset for a fresh second window, and
+    // the refusal latch is cleared so the new window can earn its own refusal.
+    if (!InOrder(watch, {"run.doorWalkSince = now;",
+                         "run.doorWalkAnchorX = head->GetPositionX();",
+                         "run.doorWalkRefusalSaid = false;"}))
+        return Fail("the re-issue verdict must reset the anchor, clock, and refusal latch");
+
     // The sent witness is the owned claim plus the pinned dispatch.
     if (!InOrder(watch, {"state.pinned", "_travelAims.RunOwns("}))
         return Fail("the sent witness must be the pinned aim plus the owned claim via RunOwns");
@@ -77,6 +84,10 @@ int main()
     if (!InOrder(watch, {"re-issuing once this",
                          "refusal pointing at the run's own"}))
         return Fail("both log phrases must be present");
+
+    // The refusal diagnostic names the cause before the elapsed seconds.
+    if (!InOrder(watch, {"(int)cause, stillSeconds"}))
+        return Fail("the refusal WARN must pass cause before stillSeconds");
 
     // The cause classifier is called.
     if (!InOrder(watch, {"RaidDoorWalkStallCauseOf("}))

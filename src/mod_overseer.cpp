@@ -61991,8 +61991,8 @@ private:
                             LOG_WARN("module.overseer",
                                      "overseer: raid run for family '{}' head '{}' "
                                      "door walk stalled a second time this episode, "
-                                     "cause {} after {} s: refusal pointing at the run's "
-                                     "own approach wait and RESTAGE",
+                                      "cause {} after {} s: refusal pointing at the run's own "
+                                      "approach wait and RESTAGE",
                                      roster.family, headName, (int)cause, stillSeconds);
                             run.doorWalkRefusalSaid = true;
                         }
