@@ -92,6 +92,9 @@ struct Config
     OverseerDecisions::ErrandBudgetLimits budgetLimits{};
     std::int64_t saySeconds{120};
     std::uint32_t noProgressReleaseLimit{3};
+    // A test-facing default only, so the header needs no adapter constant. The
+    // production backoff cooldown is a separate knob (TRAVEL_STUCK_BACKOFF_SECONDS
+    // in src/mod_overseer.cpp) and is not the refusal cool-off this borrows.
     std::int64_t noProgressCooldownSeconds{OverseerDecisions::ErrandDeathLimits{}.cooloffSeconds};
 };
 
