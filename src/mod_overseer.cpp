@@ -54305,11 +54305,12 @@ private:
         return false;
     }
 
-    // READ ONCE, AND `read` IS SET ONLY WHEN THE CATALOGUE IS COMPLETE, for the
-    // survey's own reason: a realm without the tables must not retry every poll,
-    // and a map whose navmesh tile has not loaded must not leave a berthless
-    // stop behind. A first read that finds a tile unavailable is rebuilt until
-    // every stop can be probed, so a berthless result is never persisted for it.
+    // READ ONCE, AND `read` IS SET ONLY WHEN THE CATALOGUE IS COMPLETE. If a
+    // stop's map or mesh is unavailable, or its nearest-ground probe fails
+    // while the mooring's center tile is absent, keep its already-stored stop
+    // unknown and rebuild on the next caller. A valid point from an adjacent
+    // loaded cell is still usable; a failed probe with a loaded center tile is
+    // a completed no-berth result and can be cached.
     static std::vector<CrossingTransportInfo> const& ReadCrossingCatalogue()
     {
         static bool read = false;
@@ -54436,12 +54437,10 @@ private:
                     // grounded by the map's own navmesh, admitted through the
                     // same `BerthFromGroundProbe` test `PickBerth` applies.
                     Map* const probeMap = sMapMgr->FindBaseMap(stop.mapId);
-                    // THE TILE MAY NOT BE LOADED ON THE FIRST READ. A map whose
-                    // navmesh tile has not arrived cannot be probed, and a
-                    // berthless stop must not be persisted for it: leave the
-                    // stop un-finalized, mark the catalogue incomplete, and
-                    // rebuild when the tile loads. A mesh that exists but holds
-                    // no pier ground is a real refusal and stays refused.
+                    // THE CENTER TILE MAY NOT BE LOADED. Probe anyway: a
+                    // nearby tile inside findNearestPoly's extents may contain
+                    // valid pier ground even when the mooring cell is empty.
+                    // Only a failed probe plus an absent center tile is retryable.
                     dtNavMesh const* const probeMesh = probeMap
                         ? probeMap->GetMapCollisionData().GetMMapData().GetNavMesh()
                         : nullptr;
@@ -54450,20 +54449,22 @@ private:
                         incomplete = true;
                         continue;
                     }
-                    // GetNavMesh proves a mesh exists; it does not prove the
-                    // mooring's tile is loaded. Navigate the tile grid to find
-                    // the tile that holds the mooring. No tile there means the
-                    // probe is retryable once the tile arrives; a tile with no
-                    // pier ground is a definitive refusal.
-                    const float* const origin = probeMesh->getOrigin();
-                    int const tx = static_cast<int>(std::floor((stop.mooringX - origin[0]) /
-                                                               probeMesh->getTileWidth()));
-                    int const ty = static_cast<int>(std::floor((stop.mooringZ - origin[2]) /
-                                                               probeMesh->getTileHeight()));
-                    if (!probeMesh->getTileAt(tx, ty))
+                    // Detour horizontal axes are world Y and world X, in that
+                    // order. calcTileLoc maps the mooring to its cell. getTilesAt
+                    // returns any loaded layer; a one-slot output is sufficient
+                    // to distinguish an empty center cell from a loaded one.
+                    bool mooringTileLoaded = false;
+                    dtNavMeshParams const* const params = probeMesh->getParams();
+                    if (params)
                     {
-                        incomplete = true;
-                        continue;
+                        float const mooringDetour[3] = {stop.mooringY, stop.mooringZ,
+                                                        stop.mooringX};
+                        int tileX = 0;
+                        int tileY = 0;
+                        probeMesh->calcTileLoc(mooringDetour, &tileX, &tileY);
+                        dtMeshTile const* tileAtMooring = nullptr;
+                        mooringTileLoaded =
+                            probeMesh->getTilesAt(tileX, tileY, &tileAtMooring, 1) > 0;
                     }
                     float probeX{0.f}, probeY{0.f}, probeZ{0.f};
                     if (ProbeStopBerth(probeMap, stop.mooringX, stop.mooringY, decks, limits,
@@ -54473,7 +54474,16 @@ private:
                             OverseerDecisions::BerthCandidate{probeX, probeY, probeZ});
                         stop.berthProbed = true;
                     }
+                    else if (!mooringTileLoaded)
+                    {
+                        // No admissible ground and no center-cell layer: this
+                        // stop stays unknown and the catalogue will be retried.
+                        incomplete = true;
+                        continue;
+                    }
                     else
+                        // A loaded center cell with no admissible ground is a
+                        // final refusal. This continue advances only stop loop.
                         continue;
                 }
                 stop.berthKnown = true;

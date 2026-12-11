@@ -8,11 +8,11 @@
  * its thread-local query with `W::QUERY_NODES`, filters with `W::NAV_GROUND`,
  * and the `MoltenCoreWalkwayLeg` leg does the same.
  *
- * The catalogue is read once, but a first read that finds a map or navmesh
- * tile unavailable must not persist a berthless stop for it: the stop is left
- * un-finalized, the catalogue is marked incomplete, and `read` is only set
- * once every stop could be probed, so the catalogue is rebuilt until the tile
- * loads.
+ * The catalogue is read once only when complete. A missing map or mesh, or a
+ * failed nearest-ground probe with no center-cell layer, leaves the already-
+ * stored stop unknown so the next call rebuilds it. The probe still runs when
+ * the center cell is absent, because an adjacent loaded layer can hold valid
+ * ground. A failed probe with a loaded center cell is a final no-berth result.
  *
  * Compiles against nothing: it reads src/mod_overseer.cpp as text, the same
  * way tests/test_walkway_query_pool_source.cpp does.
@@ -87,22 +87,49 @@ int main()
         Between(source, "static std::vector<CrossingTransportInfo> const& ReadCrossingCatalogue()",
                   "static CrossingTransportInfo const* CatalogueEntry(uint32 entry)");
     Check("the catalogue reader is found", !catalogue.empty());
+    Check("an admitted ground probe is stored on its stop",
+          Has(catalogue,
+              "stop.levelBerths.push_back(\n                            OverseerDecisions::BerthCandidate{probeX, probeY, probeZ});"));
 
-    // A stop whose tile has not loaded is left un-finalized: the catalogue is
-    // incomplete and `read` is not set, so the next read rebuilds it instead of
-    // persisting a berthless result.
+    // Issue #1481 requires retaining the stop and retrying only after a failed
+    // probe with no center tile; an adjacent loaded tile may still supply ground.
     Check("the catalogue looks at the map before probing",
           Has(catalogue, "Map* const probeMap = sMapMgr->FindBaseMap(stop.mapId);"));
-    Check("the catalogue refuses to probe an unavailable tile",
+    Check("the catalogue refuses to probe an unavailable map or mesh",
           Has(catalogue, "if (!probeMap || !probeMesh)"));
-    Check("the catalogue checks the mooring's tile, not just the mesh",
-          Has(catalogue, "probeMesh->getTileAt(") || Has(catalogue, "calcTileLoc("));
-    Check("the catalogue marks itself incomplete when a tile is unavailable",
-          Has(catalogue, "incomplete = true;"));
+    Check("the catalogue maps world Y, Z, X to Detour axes",
+          Has(catalogue, "float const mooringDetour[3] = {stop.mooringY, stop.mooringZ,") &&
+              Has(catalogue, "stop.mooringX};"));
+    Check("the catalogue uses Detour's supported tile locator",
+          Has(catalogue, "probeMesh->calcTileLoc(mooringDetour, &tileX, &tileY);"));
+    Check("the catalogue checks any tile layer with one output slot",
+          Has(catalogue, "dtMeshTile const* tileAtMooring = nullptr;") &&
+              Has(catalogue,
+                  "probeMesh->getTilesAt(tileX, tileY, &tileAtMooring, 1) > 0;"));
+    std::string::size_type const probeAttempt = catalogue.find("if (ProbeStopBerth(");
+    std::string::size_type const absentCenterRetry =
+        catalogue.find("else if (!mooringTileLoaded)");
+    Check("a failed nearest-ground probe is required before retrying an absent center tile",
+          probeAttempt != std::string::npos && absentCenterRetry != std::string::npos &&
+              probeAttempt < absentCenterRetry &&
+              Has(catalogue,
+                  "else if (!mooringTileLoaded)\n                    {\n                        // No admissible ground and no center-cell layer:"));
+    Check("a failed probe with a loaded center tile is a final refusal",
+          Has(catalogue,
+              "else\n                        // A loaded center cell with no admissible ground is a\n") &&
+              Has(catalogue, "This continue advances only stop loop.\n                        continue;"));
     Check("the catalogue clears itself before a rebuild",
           Has(catalogue, "catalogue.clear();"));
     Check("read is only set once the catalogue is complete",
-          Has(catalogue, "if (!incomplete)") && Has(catalogue, "read = true;"));
+          Has(catalogue, "if (!incomplete)\n            read = true;"));
+    std::string::size_type const storedStop = catalogue.find("info.stops.push_back(stop);");
+    std::string::size_type const stopLoop = catalogue.find("for (CrossingStopInfo& stop : info.stops)");
+    std::string::size_type const storedTransport =
+        catalogue.find("catalogue.push_back(std::move(info));");
+    Check("the stop is stored before probing and its transport is stored afterward",
+          storedStop != std::string::npos && stopLoop != std::string::npos &&
+              storedTransport != std::string::npos && storedStop < stopLoop &&
+              stopLoop < storedTransport);
 
     std::string const leg =
         Between(source, "enum class MoltenCoreWalkwayLegResult",

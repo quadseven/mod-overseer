@@ -123,15 +123,25 @@ void ZeroLimitsAdmitNothing()
               false);
 }
 
-// The probe point enters LevelBerths as a pier spawn when nothing surveyed or
-// spawned was level, so the existing reach and deck-step gating still decides it.
+// Mirror the adapter sequence: the existing LevelBerths inputs can be empty,
+// then the ground-probe predicate admits a point that the adapter appends to
+// this stop's berth list. The source test pins that wiring.
 void ProbeFillsLevelBerthsWhenNothingElseDid()
 {
     std::vector<BerthCandidate> const dry{};          // no surveyed berth
     std::vector<PierSpawn> const none{};              // no pier spawns either
-    std::vector<BerthCandidate> const got = LevelBerths(
+    std::vector<BerthCandidate> got = LevelBerths(
         dry, none, MOORING_X, MOORING_Y, MOONSPRAY_DECKS, Berth());
     CheckInt("no surveyed or spawned berth", static_cast<long>(got.size()), 0);
+    if (BerthFromGroundProbe(PIER_PROBE.x, PIER_PROBE.y, PIER_PROBE.z,
+                             MOORING_X, MOORING_Y, MOONSPRAY_DECKS, Berth()))
+        got.push_back(PIER_PROBE);
+    CheckInt("an admitted ground probe fills the berth list", static_cast<long>(got.size()), 1);
+    if (!got.empty())
+        CheckBool("the admitted pier coordinates are retained",
+                  got.front().x == PIER_PROBE.x && got.front().y == PIER_PROBE.y &&
+                      got.front().z == PIER_PROBE.z,
+                  true);
 }
 
 }  // namespace
