@@ -96036,6 +96036,35 @@ std::vector<D::FamilyGearSlot> GearSlots(Player const* member, LocaleConstant lo
     return slots;
 }
 
+// The Skills facts: every skill line in the member's skill map that is not
+// being removed, with its own value and maximum, bonuses left out. Names come
+// from the skill line store at the realm's locale, English when it has none,
+// as the area names do. The member is const, so the producer can only read it.
+std::vector<D::FamilySkill> Skills(Player const* member)
+{
+    std::vector<D::FamilySkill> skills;
+    uint8 const locale = sWorld->GetDefaultDbcLocale();
+    for (auto const& known : member->GetSkillStatusMap())
+    {
+        if (known.second.uState == SKILL_DELETED)
+            continue;
+        SkillLineEntry const* line = sSkillLineStore.LookupEntry(known.first);
+        if (!line)
+            continue;
+        D::FamilySkill skill;
+        skill.id = known.first;
+        skill.category = line->categoryId;
+        if (line->name[locale] && *line->name[locale])
+            skill.name = line->name[locale];
+        else if (line->name[LOCALE_enUS])
+            skill.name = line->name[LOCALE_enUS];
+        skill.value = member->GetPureSkillValue(known.first);
+        skill.maxValue = member->GetPureMaxSkillValue(known.first);
+        skills.push_back(skill);
+    }
+    return skills;
+}
+
 // The Bank slots: the bank's main slots, then each bank bag. The live
 // character holds its bank in memory from login, so this reads at any place.
 // The member is const, so the producer can only read it, and the backpack and
@@ -96235,6 +96264,14 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             D::FamilyMenuPage const page =
                 D::FamilyMenuBuildPage(D::FamilyMenuOverviewTitle(target->GetName()),
                                        D::FamilyMenuOverviewRows(OverviewFacts(target, locale)), choice.page, true);
+            ShowPage(viewer, page, choice, sections, false, [&choice](D::FamilyMenuRow const&) { return choice; });
+            return;
+        }
+        case D::FamilyMenuSection::Skills:
+        {
+            std::vector<D::FamilyMenuRow> const rows = D::FamilyMenuSkillRows(Skills(target));
+            D::FamilyMenuPage const page = D::FamilyMenuBuildPage(D::FamilyMenuSkillsTitle(target->GetName(), rows.size()),
+                                                                  rows, choice.page, true);
             ShowPage(viewer, page, choice, sections, false, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
