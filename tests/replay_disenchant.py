@@ -9,6 +9,7 @@ import unittest
 from replay_run_family import function
 
 ROOT = Path(__file__).resolve().parents[1]
+decisions = Path(os.environ.get("OVERSEER_DECISIONS_OBJECT", ROOT / "src/overseer_decisions.cpp"))
 
 
 class DisenchantReplay(unittest.TestCase):
@@ -43,7 +44,7 @@ class DisenchantReplay(unittest.TestCase):
               built = subprocess.run([
                   compiler, "-std=c++17", "-Wall", "-Wextra", *variant,
                   "-I" + str(ROOT / "tests/fixtures/disenchant"),
-                  "-I" + str(ROOT / "src"), str(cpp), str(ROOT / "src/overseer_decisions.cpp"), "-lsqlite3", "-o", str(binary),
+                  "-I" + str(ROOT / "src"), str(cpp), str(decisions), "-lsqlite3", "-o", str(binary),
               ], capture_output=True, text=True, timeout=300)
               self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
               ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=20)

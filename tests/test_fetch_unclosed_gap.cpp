@@ -17,7 +17,10 @@
 
 using OverseerDecisions::FetchCandidate;
 using OverseerDecisions::FetchLimits;
+using OverseerDecisions::FetchFacts;
+using OverseerDecisions::FetchStep;
 using OverseerDecisions::PickFetchTarget;
+using OverseerDecisions::ReadFetch;
 using OverseerDecisions::WalkBackLimits;
 using OverseerDecisions::WalkBackNotClosing;
 using OverseerDecisions::WalkBackState;
@@ -53,6 +56,58 @@ std::string Pick(float yards, bool notClosing)
 
 int main()
 {
+    // The follower stays 1400 yards back for two stall windows. Regroup polls
+    // suppress fetch selection. Once eligible, the follower is selected and
+    // the fetch continues until it reaches the gathered line or its ceiling.
+    {
+        WalkBackState state;
+        bool stalled = false;
+        for (int turn = 0; turn <= 240; ++turn)
+        {
+            time_t const now = 1000 + turn * 5;
+            bool const regrouping = turn % 2 == 0;
+            stalled = WalkBackNotClosing(state, true, 1400.f, now, WALK);
+            if (now <= 1600)
+                Check("the first window keeps the walk", !stalled);
+            if (regrouping)
+                Check("regroup never starts a competing fetch",
+                      PickFetchTarget({FetchCandidate{"a", true, true, true, false, false,
+                                                      false, 1400.f, false, false, stalled}},
+                                      FETCH, true).empty());
+        }
+        Check("two windows name the separated follower", stalled && Pick(1400.f, stalled) == "a");
+        FetchFacts facts;
+        facts.leaderFree = true;
+        facts.targetFetchable = true;
+        facts.targetYards = 1400.f;
+        facts.targetNeedsGathering = true;
+        Check("1400 yards is still separated", ReadFetch(facts, FETCH) == FetchStep::Continue);
+        facts.targetYards = 500.f;
+        Check("the owner hands off at the gathered line", ReadFetch(facts, FETCH) == FetchStep::Arrived);
+        facts.targetYards = 1400.f;
+        // An unclosed gap continues at sampled times below the fetch ceiling.
+        time_t const elapsedSamples[] = {120, 300, 420, 780, 900};
+        for (time_t elapsed : elapsedSamples)
+        {
+            facts.fetchingForSeconds = elapsed;
+            Check("an unclosed gap continues below the ceiling", ReadFetch(facts, FETCH) == FetchStep::Continue);
+        }
+        facts.fetchingForSeconds = FETCH.ceilingSeconds;
+        Check("an unclosed gap ends at its ceiling", ReadFetch(facts, FETCH) == FetchStep::GiveUp);
+
+        // A lethal-leg hold still requires the leader beside the follower,
+        // even if its distance is already inside the ordinary gathered line.
+        FetchLimits const lethal{1500.f, 500.f, 20 * 60, 100.f};
+        FetchCandidate hazardous{"hazardous", true, true, true, false, true,
+                                 false, 400.f, false, false, true};
+        Check("lethal leg keeps its beside-leader arrival",
+              PickFetchTarget({hazardous}, lethal, false) == "hazardous");
+        facts.fetchingForSeconds = 0;
+        facts.targetYards = 400.f;
+        facts.targetHeldOffLethalLeg = true;
+        Check("lethal leg does not arrive at the gathered line",
+              ReadFetch(facts, lethal) == FetchStep::Continue);
+    }
     // The gap wanders with the leader's errands and never beats its nearest by
     // the margin. Within the window the walk is trusted; after it, fetched.
     {

@@ -883,12 +883,19 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
     bool standingOnGround, std::string const& movementStep,
     BelowTerrainObservationLimits const& limits, time_t now)
 {
+    // THE FINITE GUARD AND THE INSTRUMENTATION GATE ARE SEPARATE. A
+    // non-finite coordinate is not a reading at all. The movement flags only
+    // take a reading away from observing when the adapter measured them, so
+    // an unmeasured reading keeps observing and still reaches the sustained
+    // report rather than buying silence with a missing flag (#1604).
+    bool const finiteReading = std::isfinite(reading.z) &&
+                               std::isfinite(reading.terrainZ) &&
+                               std::isfinite(reading.x) &&
+                               std::isfinite(reading.y);
+    bool const measuredNotFalling = MeasuredNotFalling(reading);
     bool const validReading = reading.onOpenMap && reading.terrainValid &&
-                              !standingOnGround &&
-                              std::isfinite(reading.z) &&
-                              std::isfinite(reading.terrainZ) &&
-                              std::isfinite(reading.x) &&
-                              std::isfinite(reading.y);
+                              !standingOnGround && finiteReading &&
+                              !measuredNotFalling;
     if (!validReading || limits.toleranceYards <= 0.f)
     {
         state = BelowTerrainObservationState{};
@@ -962,9 +969,16 @@ BelowTerrainObservationVerdict ObserveTerrainMismatch(
     return {true, report, seconds};
 }
 
+bool MeasuredNotFalling(TerrainReading const& reading)
+{
+    return reading.movementMeasured && !reading.falling;
+}
+
 bool TerrainMismatchReportIsWarranted(TerrainReading const& probed,
                                       float footingReach)
 {
+    if (MeasuredNotFalling(probed))
+        return false;
     return !ReadingStandsOnTheGround(probed, footingReach);
 }
 
@@ -1737,7 +1751,8 @@ float TriggerReachYards(float radius, float length, float width, float height)
 
 bool ExplorationKnockDue(ExplorationKnockFacts const& facts)
 {
-    if (!facts.alive || !facts.incomplete || facts.explored || !facts.sameMap || facts.teleport)
+    if (!facts.headless || !facts.alive || !facts.incomplete || facts.explored ||
+        !facts.sameMap || facts.teleport)
         return false;
     if (facts.reachYards <= 0.f)
         return false;
@@ -8216,6 +8231,24 @@ int FirstOpenBankBagPosition(uint32_t bought, std::array<bool, BANK_BAG_POSITION
     return -1;
 }
 
+int SmallerBankBagToSwap(uint32_t bought, std::array<BankBagHeld, BANK_BAG_POSITIONS> const& held,
+                         uint32_t incomingSlots)
+{
+    uint32_t const usable = bought < BANK_BAG_POSITIONS ? bought : BANK_BAG_POSITIONS;
+    int pick = -1;
+    for (uint32_t i = 0; i < usable; ++i)
+    {
+        BankBagHeld const& bag = held[i];
+        if (!bag.present)
+            return -1;
+        if (!bag.empty || !bag.general || bag.slots >= incomingSlots)
+            continue;
+        if (pick < 0 || bag.slots < held[pick].slots)
+            pick = static_cast<int>(i);
+    }
+    return pick;
+}
+
 uint32_t NearestBanker(std::vector<BankerCandidate> const& candidates)
 {
     uint32_t pick = 0;
@@ -9444,12 +9477,12 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
             // STILL WALKING BACK, so the family is not gathered yet. UNLESS IT
             // IS NOT WALKING: a member that has stood still for the whole stall
             // window is never going to gather, and waiting for it forever left
-            // every held member behind it unfetched. It is judged on the same
-            // line a held member is, so one inside the foot limit is left to
-            // its own walk.
+            // every held member behind it unfetched. An unheld member still
+            // separated inside the foot limit needs a different arrival line:
+            // the leader gathers it at gatheredYards before returning to follow.
             if (member.stalledWalkingBack)
             {
-                if (member.yards <= limits.footLimitYards)
+                if (!member.heldOffLethalLeg && member.yards <= limits.gatheredYards)
                     continue;
             }
             else
@@ -9459,10 +9492,13 @@ std::string PickFetchTarget(std::vector<FetchCandidate> const& members,
                 continue;
             }
         }
-        // A held member inside the line is one whose hold lifts this poll. For
-        // one held off a lethal leg (#697) the line is beside the leader.
+        // A held member inside the line is one whose hold lifts this poll. An
+        // unheld stalled member is gathered at the follow line. For one held
+        // off a lethal leg (#697) the line is beside the leader.
         float const lifts = member.heldOffLethalLeg && limits.lethalArrivalYards > 0.f
                                 ? limits.lethalArrivalYards
+                            : !member.heldTooFar && member.stalledWalkingBack
+                                ? limits.gatheredYards
                                 : limits.footLimitYards;
         if (member.stoodDown || member.yards <= lifts)
             continue;
@@ -9490,6 +9526,7 @@ FetchStep ReadFetch(FetchFacts const& facts, FetchLimits const& limits)
         return FetchStep::Abandon;
     float const arrives = facts.targetHeldOffLethalLeg && limits.lethalArrivalYards > 0.f
                               ? limits.lethalArrivalYards
+                          : facts.targetNeedsGathering ? limits.gatheredYards
                               : limits.footLimitYards;
     if (facts.targetYards >= 0.f && facts.targetYards <= arrives)
         return FetchStep::Arrived;
@@ -10594,6 +10631,32 @@ std::string SameMapRideReason(SameMapRideSelection const& selection, std::uint32
             return "no berth at " + stopName(selection.landingStop, "landing stop");
     }
     return "same-map ride route is unreadable";
+}
+
+// A same-map area-trigger teleport does not change the map, so it is
+// recognised by position: the character now stands at the trigger's target.
+// True when within the arrival tolerance of that target position.
+bool SameMapTriggerLanded(float nowX, float nowY, float targetX, float targetY)
+{
+    // A teleport lands the character on the target; any small drift is still
+    // "at" it. Use the same arrival tolerance every other aim uses.
+    constexpr float landedYards = 5.0f;
+    float const dx = nowX - targetX;
+    float const dy = nowY - targetY;
+    return dx * dx + dy * dy <= landedYards * landedYards;
+}
+
+// True when a same-map ride's first leg should be the area trigger that
+// carries the member down from the Teldrassil/Darnassus canopy to the
+// sea-level stop: Darnassus (zone 1657) is all canopy, and Teldrassil (zone
+// 141) counts when the member stands well above the stop's own level.
+bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ)
+{
+    if (zoneId == 1657)
+        return true;  // Darnassus: the whole zone is the canopy.
+    if (zoneId == 141 && z > berthZ + 200.0f)
+        return true;  // Teldrassil above the Rut'theran (sea) level.
+    return false;
 }
 
 char const* StrandedWayName(StrandedWay way)
@@ -18365,6 +18428,30 @@ std::string RaidBossName(std::string const& keyword, int slot)
     return moltenCore[slot];
 }
 
+char const* RaidFinalBossKeyword(uint32_t mapId, uint32_t bossEntry)
+{
+    if (mapId == 409 && bossEntry == 11502)
+        return "moltencore";
+    if (mapId == 469 && bossEntry == 11583)
+        return "blackwinglair";
+    if (mapId == 531 && bossEntry == 15727)
+        return "aq";
+    return nullptr;
+}
+
+std::string RaidFirstClearEvidenceSql(uint32_t mapId, uint32_t bossEntry, uint32_t guildId)
+{
+    char const* const keyword = RaidFinalBossKeyword(mapId, bossEntry);
+    if (!keyword || !guildId)
+        return {};
+    std::ostringstream sql;
+    sql << "INSERT INTO overseer_raid_first_clear_evidence "
+        "(raid_keyword, guild_id, guild_name, boss_entry) SELECT '" << keyword
+        << "', guildid, name, " << bossEntry << " FROM guild WHERE guildid = " << guildId
+        << " ON DUPLICATE KEY UPDATE raid_keyword = overseer_raid_first_clear_evidence.raid_keyword";
+    return sql.str();
+}
+
 std::vector<std::string> RaidBossesCredited(std::string const& keyword,
                                             std::vector<uint8_t> const& before,
                                             std::vector<uint8_t> const& after)
@@ -23244,6 +23331,25 @@ ExitEffects ExitStep(ExitReading const& reading)
     return effects;
 }
 
+ExitFinalizationEffect ExitFinalized(ExitFinalizationReading const& reading)
+{
+    ExitFinalizationEffect effect;
+    bool allOutside = !reading.members.empty();
+    for (ExitFinalizedMember const& m : reading.members)
+        allOutside = allOutside && m.outside;
+    effect.complete = allOutside;
+    if (!allOutside)
+        return effect;
+
+    effect.outcome = reading.leaderClientLost
+        ? "client_lost"
+        : OverseerDecisions::DungeonRunExitOutcome(
+              reading.provedComplete, reading.stalled, reading.evacuated);
+    effect.reason = reading.stalled ? reading.stalledReason
+        : "the failed exit recovered by hearth; every member is outside";
+    return effect;
+}
+
 HearthRegroupPlan PlanHearthRegroup(std::vector<HearthRegroupMember> const& family,
                                     uint32_t doorMapId, float innYards)
 {
@@ -25144,11 +25250,45 @@ GuildFinderFamilySeat GuildFinderFamilySeatOf(GuildFinderFamilyFacts const& fact
         return GuildFinderFamilySeat::NotFamily;
     if (facts.familyCampaign)
         return GuildFinderFamilySeat::Campaign;
+    if (facts.familyCarry)
+        return GuildFinderFamilySeat::Lent;
     if (facts.head)
         return GuildFinderFamilySeat::Head;
     if (facts.seat != GuildSeat::Tank && facts.seat != GuildSeat::Healer)
         return GuildFinderFamilySeat::DamageSeat;
     return GuildFinderFamilySeat::Lent;
+}
+
+bool GuildFinderFamilyCarryReady(bool source, std::vector<GuildFinderFamilyCarryMember> const& members,
+                                 std::string const& passiveCarrier)
+{
+    if (!source || members.size() != 5 || passiveCarrier.empty())
+        return false;
+    std::string family;
+    std::uint32_t guildId = 0;
+    unsigned own = 0, guests = 0, heads = 0, passive = 0;
+    for (GuildFinderFamilyCarryMember const& member : members)
+    {
+        if (!member.guildId || (guildId && member.guildId != guildId))
+            return false;
+        guildId = member.guildId;
+        if (member.family.empty())
+        {
+            if (member.level >= 50 || member.level == 0 || member.seat != GuildSeat::Damage)
+                return false;
+            ++guests;
+            continue;
+        }
+        if (!family.empty() && family != member.family)
+            return false;
+        family = member.family;
+        if (member.level != 60 || member.job != "guild carry")
+            return false;
+        ++own;
+        heads += member.head;
+        passive += member.name == passiveCarrier && member.seat == GuildSeat::Damage;
+    }
+    return own == 4 && guests == 1 && heads == 1 && passive == 1;
 }
 
 char const* GuildFinderFamilySeatWord(GuildFinderFamilySeat seat)
@@ -27684,7 +27824,6 @@ TownRetry BattlegroundQueueRetry(std::string const& detail)
         "no such battleground",
         "no bracket of that battleground holds this level",
         "level is not allowed into that battleground",
-        "a group member is queued by its leader",
     };
     for (char const* literal : NEVER)
         if (detail == literal)
@@ -28490,12 +28629,26 @@ char const* CrossGate(CrossFacts const& f)
     if (f.busy)
         return R::Busy;
     if (!f.routeKnown)
+    {
+        if (!f.rideRequest && f.originMap == DEATH_KNIGHT_START_MAP_ID)
+            return "no transport is known that serves both maps. "
+                   "Finish the death knight starting quests to leave the Scarlet Enclave.";
         return R::NoRoute;
+    }
     if (f.campaignArmed)
         return R::Campaign;
     if (f.crossingsUnderWay >= f.atOnce)
         return R::AtCap;
     return "";
+}
+
+std::string CrossNoRouteReason(std::string const& detail, std::uint32_t destinationMap,
+                               unsigned level)
+{
+    // The pinned playerbots DarkPortalAzerothAction requires level 58.
+    if (destinationMap == Classic::OUTLAND_MAP_ID && level < 58)
+        return detail + ". For Outland, the Dark Portal requires level 58.";
+    return detail;
 }
 
 bool CrossRefusalRetryable(std::string const& reason)
