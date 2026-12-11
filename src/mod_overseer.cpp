@@ -61943,9 +61943,12 @@ private:
                         run.doorWalkAnchorY = head->GetPositionY();
                         run.doorWalkAnchorZ = head->GetPositionZ();
                         run.doorWalkAim = aim;
-                        run.doorWalkSince = now;
-                        run.doorWalkReissued = false;
-                        run.doorWalkRefusalSaid = false;
+                        if (sent)
+                        {
+                            run.doorWalkSince = now;
+                            run.doorWalkReissued = false;
+                            run.doorWalkRefusalSaid = false;
+                        }
                     }
                     long const stillSeconds = long(now - run.doorWalkSince);
                     PlayerbotAI* const headAI = GET_PLAYERBOT_AI(head);

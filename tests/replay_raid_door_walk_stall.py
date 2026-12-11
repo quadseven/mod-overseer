@@ -71,6 +71,36 @@ class RaidDoorWalkStallReplayTest(unittest.TestCase):
         ):
             self.assertIn(field, state, f"RaidRunState missing field {field}")
 
+    def test_stall_clock_starts_at_real_dispatch_not_at_claim(self):
+        """An owned-but-unpinned aim must not start the stall clock. The clock
+        (`doorWalkSince`) must only be assigned when the walk is dispatched
+        (`state.pinned && RunOwns`, i.e. `sent` is true). A head that stays
+        unsent for five minutes must get a fresh five-minute window on first
+        dispatch, not an immediate re-issue.
+        """
+        source = read("src/mod_overseer.cpp")
+        watch_start = source.index("bool const claimed =")
+        seat_walks = source.index(
+            "if (!run.seatsWalking.empty() || run.seatsToDoor || step.aimSeats ||",
+            watch_start,
+        )
+        watch = source[watch_start:seat_walks]
+        # The sent witness is computed in the watch.
+        self.assertIn("bool const sent =", watch)
+        # The clock assignment must be gated by `if (sent)`: an unsent aim never
+        # starts the stall clock. On the unfixed code the clock is assigned at
+        # claim time, so an unsent head gets an immediate re-issue on first
+        # dispatch.
+        self.assertIn("if (sent)", watch)
+        if_sent = watch.index("if (sent)")
+        first_clock = watch.index("run.doorWalkSince = now;")
+        self.assertLess(
+            if_sent,
+            first_clock,
+            "the stall clock must start only when the walk is sent (at "
+            "dispatch), not when the aim is merely claimed",
+        )
+
     def test_header_seam_present(self):
         header = read("src/overseer_decisions.h")
         for decl in (
