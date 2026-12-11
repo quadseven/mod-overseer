@@ -1,0 +1,349 @@
+#ifndef OVERSEER_FAMILY_MENU_H
+#define OVERSEER_FAMILY_MENU_H
+
+// THE FAMILY MENU'S PAGE MODEL (#1891, spec #1890).
+//
+// A seated player types `.family` and a gossip window opens on the player's
+// own character, listing the family members of the player's guild. Choosing a
+// member shows its sections, and choosing a section shows one page of
+// read-only rows. Every section is a producer of plain fact rows feeding this
+// one model, so pagination, truncation, navigation and the encoding of a
+// choice into the gossip integers are tested once, here, with no worldserver.
+//
+// No per-viewer state is kept anywhere. A choice travels in the two integers
+// the gossip window hands back: the target's GUID low counter in `sender`,
+// and the section, a sub-key and the page packed into `action`. Unpack
+// rejects anything that could not have been packed, so a stale or forged
+// choice is refused rather than read as some other page.
+//
+// No AzerothCore include. tests/test_family_menu_page.cpp compiles this with
+// src/overseer_decisions.cpp and nothing else.
+
+#include "overseer_decisions.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace OverseerDecisions
+{
+
+// The menu id the window is sent with. The core accepts a choice on a player's
+// own gossip window only when the client echoes the menu id the window was
+// sent with, and the select hook answers only this id.
+constexpr std::uint32_t FAMILY_MENU_GOSSIP_ID = 1890001;
+
+// Ten rows a page. A gossip window holds at most 32 options; a page adds a
+// header and at most four navigation options, so it never comes near that.
+constexpr std::uint32_t FAMILY_MENU_PAGE_SIZE = 10;
+
+// Row text is cut to this many characters, the marker included, so a long
+// item or recipe name keeps the window readable.
+constexpr std::size_t FAMILY_MENU_ROW_WIDTH = 48;
+constexpr char FAMILY_MENU_TRUNCATION_MARKER[] = "...";
+constexpr char FAMILY_MENU_NOTHING_HERE[] = "Nothing here.";
+
+// The field widths of the packed action: 8 bits of section, 12 of sub-key and
+// 12 of page.
+constexpr std::uint32_t FAMILY_MENU_MAX_SUB_KEY = 0xFFF;
+constexpr std::uint32_t FAMILY_MENU_MAX_PAGE = 0xFFF;
+
+enum class FamilyMenuSection : std::uint8_t
+{
+    Members = 1,   // the member list; carries no member
+    Sections = 2,  // one member's section list
+    Bags = 3,      // one member's backpack and equipped bags
+    Close = 255,   // dismiss the window
+};
+
+// One choice in the menu. Pages count from 0; the header shows page + 1.
+struct FamilyMenuChoice
+{
+    std::uint32_t member{0};
+    FamilyMenuSection section{FamilyMenuSection::Members};
+    std::uint32_t subKey{0};
+    std::uint32_t page{0};
+};
+
+inline bool FamilyMenuSectionKnown(std::uint32_t value)
+{
+    switch (value)
+    {
+        case static_cast<std::uint32_t>(FamilyMenuSection::Members):
+        case static_cast<std::uint32_t>(FamilyMenuSection::Sections):
+        case static_cast<std::uint32_t>(FamilyMenuSection::Bags):
+        case static_cast<std::uint32_t>(FamilyMenuSection::Close):
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Whether a choice is one the menu can produce: a known section, the sub-key
+// and page inside their fields, the member list with no member, a member's
+// pages with one, and Close with nothing else.
+inline bool FamilyMenuChoiceValid(FamilyMenuChoice const& choice)
+{
+    if (!FamilyMenuSectionKnown(static_cast<std::uint32_t>(choice.section)))
+        return false;
+    if (choice.subKey > FAMILY_MENU_MAX_SUB_KEY || choice.page > FAMILY_MENU_MAX_PAGE)
+        return false;
+    switch (choice.section)
+    {
+        case FamilyMenuSection::Members:
+            return choice.member == 0 && choice.subKey == 0;
+        case FamilyMenuSection::Close:
+            return choice.member == 0 && choice.subKey == 0 && choice.page == 0;
+        default:
+            return choice.member != 0;
+    }
+}
+
+// Packs a choice into the gossip sender and action. Returns false, and leaves
+// both untouched, for a choice that is out of range; nothing is wrapped.
+inline bool FamilyMenuPack(FamilyMenuChoice const& choice, std::uint32_t& sender, std::uint32_t& action)
+{
+    if (!FamilyMenuChoiceValid(choice))
+        return false;
+    sender = choice.member;
+    action = (static_cast<std::uint32_t>(choice.section) << 24) | (choice.subKey << 12) | choice.page;
+    return true;
+}
+
+// Reads a choice back from the gossip sender and action. Returns false for any
+// pair FamilyMenuPack could not have produced.
+inline bool FamilyMenuUnpack(std::uint32_t sender, std::uint32_t action, FamilyMenuChoice& choice)
+{
+    std::uint32_t const section = action >> 24;
+    if (!FamilyMenuSectionKnown(section))
+        return false;
+    FamilyMenuChoice read;
+    read.member = sender;
+    read.section = static_cast<FamilyMenuSection>(section);
+    read.subKey = (action >> 12) & FAMILY_MENU_MAX_SUB_KEY;
+    read.page = action & FAMILY_MENU_MAX_PAGE;
+    if (!FamilyMenuChoiceValid(read))
+        return false;
+    choice = read;
+    return true;
+}
+
+// One fact row. `tag` is the row's quality or band, for the adapter to colour
+// by. `key` is what choosing the row opens: a member's GUID low counter on the
+// member list, a section number on the section list, and 0 for a plain row,
+// which re-shows the same page.
+struct FamilyMenuRow
+{
+    std::string text;
+    std::uint32_t tag{0};
+    std::uint32_t key{0};
+};
+
+struct FamilyMenuPage
+{
+    std::string header;
+    std::vector<FamilyMenuRow> rows;
+    std::uint32_t page{0};
+    std::uint32_t pages{1};
+    bool previous{false};
+    bool next{false};
+    bool back{false};
+    bool close{true};
+};
+
+// Cuts text to `width` characters, counting a multi-byte UTF-8 character once
+// and never splitting one, with the marker as the last characters of a text
+// that was cut.
+inline std::string FamilyMenuTruncate(std::string const& text, std::size_t width = FAMILY_MENU_ROW_WIDTH)
+{
+    auto isContinuation = [](unsigned char c) { return (c & 0xC0) == 0x80; };
+    std::size_t characters = 0;
+    for (unsigned char c : text)
+        if (!isContinuation(c))
+            ++characters;
+    if (characters <= width)
+        return text;
+
+    std::string const marker = FAMILY_MENU_TRUNCATION_MARKER;
+    std::size_t const keep = width > marker.size() ? width - marker.size() : 0;
+    std::size_t kept = 0;
+    std::size_t cut = 0;
+    while (cut < text.size())
+    {
+        if (!isContinuation(static_cast<unsigned char>(text[cut])))
+        {
+            if (kept == keep)
+                break;
+            ++kept;
+        }
+        ++cut;
+    }
+    std::string out = text.substr(0, cut);
+    while (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out + marker;
+}
+
+// One page of fact rows. A page past the end is shown as the last page, an
+// empty list as one "nothing here" row, and Previous and Next appear only when
+// they lead to another page. Back appears when the caller has somewhere to go
+// back to; Close always appears.
+inline FamilyMenuPage FamilyMenuBuildPage(std::string const& title, std::vector<FamilyMenuRow> const& facts,
+                                          std::uint32_t page, bool hasBack,
+                                          std::uint32_t pageSize = FAMILY_MENU_PAGE_SIZE)
+{
+    if (pageSize == 0)
+        pageSize = 1;
+    FamilyMenuPage out;
+    std::size_t const count = facts.size();
+    std::size_t pages = count == 0 ? 1 : (count + pageSize - 1) / pageSize;
+    // The page must fit its field; rows past the last packable page are not shown.
+    if (pages > static_cast<std::size_t>(FAMILY_MENU_MAX_PAGE) + 1)
+        pages = static_cast<std::size_t>(FAMILY_MENU_MAX_PAGE) + 1;
+    out.pages = static_cast<std::uint32_t>(pages);
+    out.page = page >= out.pages ? out.pages - 1 : page;
+    out.previous = out.page > 0;
+    out.next = out.page + 1 < out.pages;
+    out.back = hasBack;
+    out.close = true;
+    out.header = FamilyMenuTruncate(title) + ", page " + std::to_string(out.page + 1) + " of " +
+                 std::to_string(out.pages);
+
+    if (count == 0)
+    {
+        out.rows.push_back(FamilyMenuRow{FAMILY_MENU_NOTHING_HERE, 0, 0});
+        return out;
+    }
+    std::size_t const first = static_cast<std::size_t>(out.page) * pageSize;
+    for (std::size_t i = first; i < count && i < first + pageSize; ++i)
+    {
+        FamilyMenuRow row = facts[i];
+        row.text = FamilyMenuTruncate(row.text);
+        out.rows.push_back(row);
+    }
+    return out;
+}
+
+// One member on the member list: name, level and class. Choosing it opens the
+// member's section list.
+struct FamilyMenuMember
+{
+    std::uint32_t guid{0};
+    std::string name;
+    unsigned level{0};
+    int classId{0};
+};
+
+inline std::string FamilyMenuMemberText(std::string const& name, unsigned level, int classId)
+{
+    std::string text = name + ", level " + std::to_string(level);
+    std::string const word = ClassWord(classId);
+    if (!word.empty())
+        text += " " + word;
+    return text;
+}
+
+inline FamilyMenuRow FamilyMenuMemberRow(FamilyMenuMember const& member)
+{
+    return FamilyMenuRow{FamilyMenuMemberText(member.name, member.level, member.classId), 0, member.guid};
+}
+
+// The sections this build offers, in order. Each later section adds one entry
+// here and one fact producer in the adapter.
+inline std::vector<FamilyMenuRow> FamilyMenuSectionRows()
+{
+    return {FamilyMenuRow{"Bags", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bags)}};
+}
+
+// One item in a member's bags, as the adapter reads it.
+struct FamilyBagItem
+{
+    std::string name;
+    std::uint32_t count{1};
+    std::uint32_t quality{0};
+};
+
+// The Bags title: whose bags, and how many slots are used and free.
+inline std::string FamilyMenuBagsTitle(std::string const& member, unsigned used, unsigned slots)
+{
+    unsigned const freeSlots = slots > used ? slots - used : 0;
+    return member + "'s bags: " + std::to_string(used) + " used, " + std::to_string(freeSlots) + " free";
+}
+
+// One Bags row: the item name, its stack count only when there is more than
+// one, and its quality as the tag. The count is kept when a long name is cut.
+inline FamilyMenuRow FamilyMenuBagRow(FamilyBagItem const& item)
+{
+    std::string const suffix = item.count > 1 ? " x" + std::to_string(item.count) : std::string();
+    std::size_t const room = FAMILY_MENU_ROW_WIDTH > suffix.size() ? FAMILY_MENU_ROW_WIDTH - suffix.size() : 0;
+    return FamilyMenuRow{FamilyMenuTruncate(item.name, room) + suffix, item.quality, 0};
+}
+
+// THE GATE, checked when the menu opens and again on every choice. The viewer
+// half needs no target and guards the member list; the target half adds the
+// member's own checks for every page about one member.
+enum class FamilyMenuRefusal : std::uint8_t
+{
+    None,
+    Disabled,
+    ViewerIsBot,
+    ViewerHasNoGuild,
+    NotInWorld,
+    NotOnRoster,
+    NotInGuild,
+};
+
+struct FamilyMenuGateReading
+{
+    bool enabled{false};
+    bool viewerHasBotAI{true};
+    std::uint32_t viewerGuild{0};
+    bool targetInWorld{false};
+    bool targetOnRoster{false};
+    std::uint32_t targetGuild{0};
+};
+
+inline FamilyMenuRefusal FamilyMenuViewerGate(FamilyMenuGateReading const& reading)
+{
+    if (!reading.enabled)
+        return FamilyMenuRefusal::Disabled;
+    if (reading.viewerHasBotAI)
+        return FamilyMenuRefusal::ViewerIsBot;
+    if (reading.viewerGuild == 0)
+        return FamilyMenuRefusal::ViewerHasNoGuild;
+    return FamilyMenuRefusal::None;
+}
+
+inline FamilyMenuRefusal FamilyMenuTargetGate(FamilyMenuGateReading const& reading)
+{
+    FamilyMenuRefusal const viewer = FamilyMenuViewerGate(reading);
+    if (viewer != FamilyMenuRefusal::None)
+        return viewer;
+    if (!reading.targetInWorld)
+        return FamilyMenuRefusal::NotInWorld;
+    if (!reading.targetOnRoster)
+        return FamilyMenuRefusal::NotOnRoster;
+    if (reading.targetGuild != reading.viewerGuild)
+        return FamilyMenuRefusal::NotInGuild;
+    return FamilyMenuRefusal::None;
+}
+
+inline char const* FamilyMenuRefusalLine(FamilyMenuRefusal refusal)
+{
+    switch (refusal)
+    {
+        case FamilyMenuRefusal::Disabled: return "The family menu is turned off on this realm.";
+        case FamilyMenuRefusal::ViewerIsBot: return "The family menu is for seated players only.";
+        case FamilyMenuRefusal::ViewerHasNoGuild: return "You are not in a guild.";
+        case FamilyMenuRefusal::NotInWorld: return "That member is not in the world.";
+        case FamilyMenuRefusal::NotOnRoster: return "That character is not a family member.";
+        case FamilyMenuRefusal::NotInGuild: return "That member is not in your guild.";
+        case FamilyMenuRefusal::None: break;
+    }
+    return "";
+}
+
+}  // namespace OverseerDecisions
+
+#endif  // OVERSEER_FAMILY_MENU_H
