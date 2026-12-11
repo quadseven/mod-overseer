@@ -21,6 +21,7 @@
 
 #include "overseer_decisions.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -54,6 +55,7 @@ enum class FamilyMenuSection : std::uint8_t
     Members = 1,   // the member list; carries no member
     Sections = 2,  // one member's section list
     Bags = 3,      // one member's backpack and equipped bags
+    Gear = 4,      // one member's equipped slots
     Close = 255,   // dismiss the window
 };
 
@@ -73,6 +75,7 @@ inline bool FamilyMenuSectionKnown(std::uint32_t value)
         case static_cast<std::uint32_t>(FamilyMenuSection::Members):
         case static_cast<std::uint32_t>(FamilyMenuSection::Sections):
         case static_cast<std::uint32_t>(FamilyMenuSection::Bags):
+        case static_cast<std::uint32_t>(FamilyMenuSection::Gear):
         case static_cast<std::uint32_t>(FamilyMenuSection::Close):
             return true;
         default:
@@ -253,7 +256,10 @@ inline FamilyMenuRow FamilyMenuMemberRow(FamilyMenuMember const& member)
 // here and one fact producer in the adapter.
 inline std::vector<FamilyMenuRow> FamilyMenuSectionRows()
 {
-    return {FamilyMenuRow{"Bags", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bags)}};
+    return {
+        FamilyMenuRow{"Bags", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bags)},
+        FamilyMenuRow{"Gear", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)},
+    };
 }
 
 // One item in a member's bags, as the adapter reads it.
@@ -278,6 +284,86 @@ inline FamilyMenuRow FamilyMenuBagRow(FamilyBagItem const& item)
     std::string const suffix = item.count > 1 ? " x" + std::to_string(item.count) : std::string();
     std::size_t const room = FAMILY_MENU_ROW_WIDTH > suffix.size() ? FAMILY_MENU_ROW_WIDTH - suffix.size() : 0;
     return FamilyMenuRow{FamilyMenuTruncate(item.name, room) + suffix, item.quality, 0};
+}
+
+// THE GEAR SECTION (#1894). One row per equipment slot, in the core's slot
+// order: the slot's name, the item and its durability as current over
+// maximum, with a broken item marked. An empty slot is listed as empty, so a
+// missing piece shows.
+
+// The core's equipment slots, 0 to 18, named in slot order.
+constexpr std::uint32_t FAMILY_MENU_EQUIPMENT_SLOTS = 19;
+constexpr char const* FAMILY_MENU_SLOT_NAMES[FAMILY_MENU_EQUIPMENT_SLOTS] = {
+    "Head",     "Neck",      "Shoulders", "Shirt",     "Chest",     "Waist",     "Legs",
+    "Feet",     "Wrists",    "Hands",     "Finger 1",  "Finger 2",  "Trinket 1", "Trinket 2",
+    "Back",     "Main hand", "Off hand",  "Ranged",    "Tabard",
+};
+constexpr char FAMILY_MENU_EMPTY_SLOT[] = "empty";
+constexpr char FAMILY_MENU_BROKEN_MARK[] = " (broken)";
+
+// A slot's name, or an empty string for a slot past the table.
+inline std::string FamilyMenuSlotName(std::uint32_t slot)
+{
+    return slot < FAMILY_MENU_EQUIPMENT_SLOTS ? FAMILY_MENU_SLOT_NAMES[slot] : "";
+}
+
+// One equipment slot as the adapter reads it. An item with no maximum
+// durability (a ring, a trinket) has none to show.
+struct FamilyGearSlot
+{
+    std::uint32_t slot{0};
+    bool equipped{false};
+    std::string name;
+    std::uint32_t durability{0};
+    std::uint32_t maxDurability{0};
+    std::uint32_t quality{0};
+};
+
+// Broken: durability 0 of a nonzero maximum, which is when the core stops the
+// item's stats.
+inline bool FamilyGearBroken(FamilyGearSlot const& slot)
+{
+    return slot.equipped && slot.maxDurability > 0 && slot.durability == 0;
+}
+
+// One Gear row. The slot name and the durability are kept when a long item
+// name is cut.
+inline FamilyMenuRow FamilyMenuGearRow(FamilyGearSlot const& slot)
+{
+    std::string const prefix = FamilyMenuSlotName(slot.slot) + ": ";
+    if (!slot.equipped)
+        return FamilyMenuRow{prefix + FAMILY_MENU_EMPTY_SLOT, 0, 0};
+    std::string suffix;
+    if (slot.maxDurability > 0)
+        suffix = " " + std::to_string(slot.durability) + "/" + std::to_string(slot.maxDurability);
+    if (FamilyGearBroken(slot))
+        suffix += FAMILY_MENU_BROKEN_MARK;
+    std::size_t const taken = prefix.size() + suffix.size();
+    std::size_t const room = FAMILY_MENU_ROW_WIDTH > taken ? FAMILY_MENU_ROW_WIDTH - taken : 0;
+    return FamilyMenuRow{prefix + FamilyMenuTruncate(slot.name, room) + suffix, slot.quality, 0};
+}
+
+// The Gear rows in slot order, whatever order the slots were read in. A slot
+// past the table is dropped rather than shown without a name.
+inline std::vector<FamilyMenuRow> FamilyMenuGearRows(std::vector<FamilyGearSlot> slots)
+{
+    std::stable_sort(slots.begin(), slots.end(),
+                     [](FamilyGearSlot const& a, FamilyGearSlot const& b) { return a.slot < b.slot; });
+    std::vector<FamilyMenuRow> rows;
+    for (FamilyGearSlot const& slot : slots)
+        if (slot.slot < FAMILY_MENU_EQUIPMENT_SLOTS)
+            rows.push_back(FamilyMenuGearRow(slot));
+    return rows;
+}
+
+// The Gear title: whose gear, and how many pieces are broken.
+inline std::string FamilyMenuGearTitle(std::string const& member, std::vector<FamilyGearSlot> const& slots)
+{
+    unsigned broken = 0;
+    for (FamilyGearSlot const& slot : slots)
+        if (slot.slot < FAMILY_MENU_EQUIPMENT_SLOTS && FamilyGearBroken(slot))
+            ++broken;
+    return member + "'s gear: " + std::to_string(broken) + " broken";
 }
 
 // THE GATE, checked when the menu opens and again on every choice. The viewer

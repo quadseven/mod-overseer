@@ -95868,6 +95868,30 @@ std::vector<D::FamilyMenuRow> BagRows(Player* member, LocaleConstant locale, uns
     return rows;
 }
 
+// The Gear rows: every equipment slot in slot order, empty ones included.
+// The member is const, so the producer can only read it.
+std::vector<D::FamilyGearSlot> GearSlots(Player const* member, LocaleConstant locale)
+{
+    std::vector<D::FamilyGearSlot> slots;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        D::FamilyGearSlot gear;
+        gear.slot = slot;
+        Item const* item = member->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+        if (proto)
+        {
+            gear.equipped = true;
+            gear.name = ItemName(proto, locale);
+            gear.durability = item->GetUInt32Value(ITEM_FIELD_DURABILITY);
+            gear.maxDurability = item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY);
+            gear.quality = proto->Quality;
+        }
+        slots.push_back(gear);
+    }
+    return slots;
+}
+
 // Common items stay plain, since white text does not read on the window's
 // parchment; every other quality is drawn in its own colour.
 std::string Coloured(std::string const& text, uint32 quality)
@@ -96018,6 +96042,15 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             std::vector<D::FamilyMenuRow> const rows = BagRows(target, locale, used, slots);
             D::FamilyMenuPage const page =
                 D::FamilyMenuBuildPage(D::FamilyMenuBagsTitle(target->GetName(), used, slots), rows, choice.page, true);
+            ShowPage(viewer, page, choice, sections, true, [&choice](D::FamilyMenuRow const&) { return choice; });
+            return;
+        }
+        case D::FamilyMenuSection::Gear:
+        {
+            LocaleConstant const locale = viewer->GetSession()->GetSessionDbLocaleIndex();
+            std::vector<D::FamilyGearSlot> const slots = GearSlots(target, locale);
+            D::FamilyMenuPage const page = D::FamilyMenuBuildPage(D::FamilyMenuGearTitle(target->GetName(), slots),
+                                                                  D::FamilyMenuGearRows(slots), choice.page, true);
             ShowPage(viewer, page, choice, sections, true, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }

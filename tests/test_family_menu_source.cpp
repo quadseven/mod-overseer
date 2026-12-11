@@ -186,7 +186,7 @@ int main()
     // Every page is built in Open, and only after its gate.
     std::string const open = Between(region, "void Open(Player* viewer, D::FamilyMenuChoice const& choice)",
                                      "}  // namespace OverseerFamilyMenu");
-    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 3,
+    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 4,
           "every page is built in Open");
     Check(InOrder(open, {"D::FamilyMenuViewerGate(GateReading(viewer, nullptr, 0))",
                          "if (refusal != D::FamilyMenuRefusal::None)", "ShowRefusal(viewer, refusal, choice);",
@@ -198,6 +198,25 @@ int main()
                          "return;", "case D::FamilyMenuSection::Sections:", "D::FamilyMenuBuildPage(",
                          "case D::FamilyMenuSection::Bags:", "BagRows(target", "D::FamilyMenuBuildPage("}),
           "a member's pages are gated before any of them is built");
+    // THE GEAR SECTION (#1894): listed in the section list, opened after the
+    // gate, and read from a const member so the producer can only read.
+    std::string const sectionList = Between(header, "inline std::vector<FamilyMenuRow> FamilyMenuSectionRows()", "\n}\n");
+    Check(Has(sectionList, "FamilyMenuRow{\"Gear\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)}"),
+          "Gear is in each member's section list");
+    Check(InOrder(open, {"D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member))", "ShowRefusal(",
+                         "case D::FamilyMenuSection::Gear:", "GearSlots(target, locale)",
+                         "D::FamilyMenuBuildPage(", "D::FamilyMenuGearRows(slots)"}),
+          "the Gear page is gated, then built from the Gear producer");
+    std::string const gear = Between(region, "std::vector<D::FamilyGearSlot> GearSlots(", "// Common items stay plain");
+    Check(Has(gear, "GearSlots(Player const* member, LocaleConstant locale)"),
+          "the Gear producer takes the member as const");
+    Check(Has(gear, "Item const* item = member->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);") &&
+              Has(gear, "for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)"),
+          "the Gear producer reads every equipment slot through a const item");
+    Check(Has(gear, "item->GetUInt32Value(ITEM_FIELD_DURABILITY)") &&
+              Has(gear, "item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY)"),
+          "the Gear producer reads durability and its maximum from the item's fields");
+
     Check(InOrder(region, {"menu->GetGossipMenu().SetMenuId(D::FAMILY_MENU_GOSSIP_ID);",
                            "menu->SendGossipMenu(DEFAULT_GOSSIP_MESSAGE, viewer->GetGUID());"}),
           "the window is sent on the viewer's own character with the menu's id");
