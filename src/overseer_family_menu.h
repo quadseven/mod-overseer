@@ -59,6 +59,7 @@ enum class FamilyMenuSection : std::uint8_t
     Gear = 4,      // one member's equipped slots
     Overview = 5,  // one member's summary page
     Bank = 6,      // one member's bank and bank bags
+    Skills = 7,    // one member's skills
     Close = 255,   // dismiss the window
 };
 
@@ -81,6 +82,7 @@ inline bool FamilyMenuSectionKnown(std::uint32_t value)
         case static_cast<std::uint32_t>(FamilyMenuSection::Gear):
         case static_cast<std::uint32_t>(FamilyMenuSection::Overview):
         case static_cast<std::uint32_t>(FamilyMenuSection::Bank):
+        case static_cast<std::uint32_t>(FamilyMenuSection::Skills):
         case static_cast<std::uint32_t>(FamilyMenuSection::Close):
             return true;
         default:
@@ -263,6 +265,7 @@ inline std::vector<FamilyMenuRow> FamilyMenuSectionRows()
 {
     return {
         FamilyMenuRow{"Overview", 0, static_cast<std::uint32_t>(FamilyMenuSection::Overview)},
+        FamilyMenuRow{"Skills", 0, static_cast<std::uint32_t>(FamilyMenuSection::Skills)},
         FamilyMenuRow{"Bags", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bags)},
         FamilyMenuRow{"Bank", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bank)},
         FamilyMenuRow{"Gear", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)},
@@ -465,6 +468,73 @@ inline std::vector<FamilyMenuRow> FamilyMenuOverviewRows(FamilyOverview const& m
 inline std::string FamilyMenuOverviewTitle(std::string const& member)
 {
     return member + "'s overview";
+}
+
+// THE SKILLS SECTION (#1895). Every skill the member knows with its current
+// and maximum value: weapon skills first, then the secondary skills, then the
+// rest, each group by name. Professions are among the rest; the Professions
+// section stays the detailed view of them.
+
+// The core's skill line categories the grouping reads.
+constexpr int FAMILY_MENU_SKILL_CATEGORY_WEAPON = 6;
+constexpr int FAMILY_MENU_SKILL_CATEGORY_SECONDARY = 9;
+
+// One skill as the adapter reads it: its line id, its name, its category and
+// its values. A skill with no name is not listed.
+struct FamilySkill
+{
+    std::uint32_t id{0};
+    std::string name;
+    int category{0};
+    std::uint32_t value{0};
+    std::uint32_t maxValue{0};
+};
+
+// The group a skill is listed in: 0 for weapons, 1 for secondary skills, 2
+// for the rest.
+inline int FamilyMenuSkillGroup(int category)
+{
+    if (category == FAMILY_MENU_SKILL_CATEGORY_WEAPON)
+        return 0;
+    if (category == FAMILY_MENU_SKILL_CATEGORY_SECONDARY)
+        return 1;
+    return 2;
+}
+
+// One Skills row: the name, then its value over its maximum. The values are
+// kept when a long name is cut.
+inline FamilyMenuRow FamilyMenuSkillRow(FamilySkill const& skill)
+{
+    std::string const suffix = " " + std::to_string(skill.value) + " / " + std::to_string(skill.maxValue);
+    std::size_t const room = FAMILY_MENU_ROW_WIDTH > suffix.size() ? FAMILY_MENU_ROW_WIDTH - suffix.size() : 0;
+    return FamilyMenuRow{FamilyMenuTruncate(skill.name, room) + suffix, 0, 0};
+}
+
+// The Skills rows in their order: by group, then by name, then by line id so
+// two lines of one name always read the same way.
+inline std::vector<FamilyMenuRow> FamilyMenuSkillRows(std::vector<FamilySkill> skills)
+{
+    skills.erase(std::remove_if(skills.begin(), skills.end(), [](FamilySkill const& skill) { return skill.name.empty(); }),
+                 skills.end());
+    std::sort(skills.begin(), skills.end(), [](FamilySkill const& a, FamilySkill const& b)
+    {
+        int const groupA = FamilyMenuSkillGroup(a.category);
+        int const groupB = FamilyMenuSkillGroup(b.category);
+        if (groupA != groupB)
+            return groupA < groupB;
+        if (a.name != b.name)
+            return a.name < b.name;
+        return a.id < b.id;
+    });
+    std::vector<FamilyMenuRow> rows;
+    for (FamilySkill const& skill : skills)
+        rows.push_back(FamilyMenuSkillRow(skill));
+    return rows;
+}
+
+inline std::string FamilyMenuSkillsTitle(std::string const& member, std::size_t listed)
+{
+    return member + "'s skills: " + std::to_string(listed) + " known";
 }
 
 // THE BANK SECTION (#1893). Every item in the bank's main slots, then every

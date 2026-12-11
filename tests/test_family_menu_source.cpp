@@ -186,7 +186,7 @@ int main()
     // Every page is built in Open, and only after its gate.
     std::string const open = Between(region, "void Open(Player* viewer, D::FamilyMenuChoice const& choice)",
                                      "}  // namespace OverseerFamilyMenu");
-    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 6,
+    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 7,
           "every page is built in Open");
     Check(InOrder(open, {"D::FamilyMenuViewerGate(GateReading(viewer, nullptr, 0))",
                          "if (refusal != D::FamilyMenuRefusal::None)", "ShowRefusal(viewer, refusal, choice);",
@@ -237,6 +237,29 @@ int main()
         if (!Has(overview, read))
         {
             std::cerr << "FAIL the Overview producer does not read " << read << "\n";
+            ++failures;
+        }
+
+    // THE SKILLS SECTION (#1895): listed after Overview, opened after the
+    // gate, and read from a const member through its skill map, the skill
+    // line store and the core's own value reads.
+    Check(InOrder(sectionList, {"FamilyMenuRow{\"Overview\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Overview)},",
+                                "FamilyMenuRow{\"Skills\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Skills)},",
+                                "FamilyMenuRow{\"Bags\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Bags)},"}),
+          "Skills is in each member's section list, after Overview and before Bags");
+    Check(InOrder(open, {"D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member))", "ShowRefusal(",
+                         "case D::FamilyMenuSection::Skills:", "D::FamilyMenuSkillRows(Skills(target))",
+                         "D::FamilyMenuBuildPage(D::FamilyMenuSkillsTitle(target->GetName(), rows.size())"}),
+          "the Skills page is gated, then built from the Skills producer");
+    std::string const skills = Between(region, "std::vector<D::FamilySkill> Skills(", "// The Bank slots");
+    Check(Has(skills, "Skills(Player const* member)"), "the Skills producer takes the member as const");
+    for (char const* read : {"member->GetSkillStatusMap()", "known.second.uState == SKILL_DELETED",
+                             "sSkillLineStore.LookupEntry(known.first)", "line->categoryId",
+                             "sWorld->GetDefaultDbcLocale()", "line->name[LOCALE_enUS]",
+                             "member->GetPureSkillValue(known.first)", "member->GetPureMaxSkillValue(known.first)"})
+        if (!Has(skills, read))
+        {
+            std::cerr << "FAIL the Skills producer does not read " << read << "\n";
             ++failures;
         }
 
