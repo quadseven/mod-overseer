@@ -93,6 +93,19 @@ void TheReissueIsSpentOnTheSecondStall()
           "a second stall in the same episode names a refusal");
 }
 
+// After the re-issue was spent, a fresh window of stillness still watches:
+// the second stall only names a refusal after a second full window.
+void AReissuedHeadWithinTheFreshWindowIsStillWatching()
+{
+    RaidDoorWalkStallFacts f;
+    f.sent = true;
+    f.stillSeconds = 1;
+    f.reissued = true;
+    Check(RaidDoorWalkStallVerdict(f, OverseerDecisions::RAID_DOOR_WALK_STALL_SECONDS) ==
+              RaidDoorWalkStall::Walking,
+          "after re-issue, within the fresh window, still watches");
+}
+
 // A head that cannot act gets the CannotAct cause.
 void AHeadThatCannotActIsCannotAct()
 {
@@ -126,6 +139,7 @@ int main()
     SentWalkAtTheWindowIsReissued();
     SentWalkPastTheWindowIsReissuedOnce();
     TheReissueIsSpentOnTheSecondStall();
+    AReissuedHeadWithinTheFreshWindowIsStillWatching();
     AHeadThatCannotActIsCannotAct();
     AHeadThatCanActButWasNeverTriedIsNeverTried();
     AHeadThatCanActAndIsStuckIsTriedAndStuck();

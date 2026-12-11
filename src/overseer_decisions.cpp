@@ -18661,13 +18661,14 @@ RaidDoorWalkStall RaidDoorWalkStallVerdict(RaidDoorWalkStallFacts const& facts,
     // No walk was sent: there is nothing to stall and nothing to re-issue.
     if (!facts.sent)
         return RaidDoorWalkStall::Walking;
+    // Still within the stall window: keep watching. This also lets a re-issued
+    // head finish a fresh window before a second stall can name a refusal.
+    if (facts.stillSeconds < stallSeconds)
+        return RaidDoorWalkStall::Walking;
     // The single-poll re-issue exception for this episode was already spent: a
     // second stall in the same episode is a refusal, not another re-issue.
     if (facts.reissued)
         return RaidDoorWalkStall::NameRefusal;
-    // Still within the stall window: keep watching.
-    if (facts.stillSeconds < stallSeconds)
-        return RaidDoorWalkStall::Walking;
     // Sent, still, past the window, and the exception is free: re-issue once.
     return RaidDoorWalkStall::Reissue;
 }

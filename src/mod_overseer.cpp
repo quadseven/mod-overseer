@@ -61974,6 +61974,12 @@ private:
                                  roster.family, headName, stillSeconds, (int)cause);
                         state.reissue = true;
                         run.doorWalkReissued = true;
+                        run.doorWalkSince = now;
+                        run.doorWalkAnchorX = head->GetPositionX();
+                        run.doorWalkAnchorY = head->GetPositionY();
+                        run.doorWalkAnchorZ = head->GetPositionZ();
+                        run.doorWalkAim = aim;
+                        run.doorWalkRefusalSaid = false;
                         break;
                     }
                     case OverseerDecisions::RaidDoorWalkStall::NameRefusal:
@@ -61985,10 +61991,9 @@ private:
                             LOG_WARN("module.overseer",
                                      "overseer: raid run for family '{}' head '{}' "
                                      "door walk stalled a second time this episode, "
-                                     "cause {}: refusal pointing at the run's own "
-                                     "approach wait and RESTAGE",
-                                     roster.family, headName, stillSeconds,
-                                     (int)cause);
+                                     "cause {} after {} s: refusal pointing at the run's "
+                                     "own approach wait and RESTAGE",
+                                     roster.family, headName, (int)cause, stillSeconds);
                             run.doorWalkRefusalSaid = true;
                         }
                         break;
