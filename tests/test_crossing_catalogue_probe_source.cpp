@@ -95,6 +95,8 @@ int main()
           Has(catalogue, "Map* const probeMap = sMapMgr->FindBaseMap(stop.mapId);"));
     Check("the catalogue refuses to probe an unavailable tile",
           Has(catalogue, "if (!probeMap || !probeMesh)"));
+    Check("the catalogue checks the mooring's tile, not just the mesh",
+          Has(catalogue, "probeMesh->getTileAt(") || Has(catalogue, "calcTileLoc("));
     Check("the catalogue marks itself incomplete when a tile is unavailable",
           Has(catalogue, "incomplete = true;"));
     Check("the catalogue clears itself before a rebuild",

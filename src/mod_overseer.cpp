@@ -54450,6 +54450,21 @@ private:
                         incomplete = true;
                         continue;
                     }
+                    // GetNavMesh proves a mesh exists; it does not prove the
+                    // mooring's tile is loaded. Navigate the tile grid to find
+                    // the tile that holds the mooring. No tile there means the
+                    // probe is retryable once the tile arrives; a tile with no
+                    // pier ground is a definitive refusal.
+                    const float* const origin = probeMesh->getOrigin();
+                    int const tx = static_cast<int>(std::floor((stop.mooringX - origin[0]) /
+                                                               probeMesh->getTileWidth()));
+                    int const ty = static_cast<int>(std::floor((stop.mooringZ - origin[2]) /
+                                                               probeMesh->getTileHeight()));
+                    if (!probeMesh->getTileAt(tx, ty))
+                    {
+                        incomplete = true;
+                        continue;
+                    }
                     float probeX{0.f}, probeY{0.f}, probeZ{0.f};
                     if (ProbeStopBerth(probeMap, stop.mooringX, stop.mooringY, decks, limits,
                                        probeX, probeY, probeZ))
