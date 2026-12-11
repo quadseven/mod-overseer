@@ -59887,6 +59887,18 @@ private:
         uint64 groupId{0};
         std::string lastWhy;
         unsigned headApproachFailures{0}; // ASSEMBLE deadlines missed by the head
+        // The raid head's ASSEMBLE door-walk stall watch (#1788): the aim the
+        // head was last sent to, the anchor position stillness is measured
+        // from, when the stillness episode began, whether the single-poll
+        // re-issue was spent this episode, and whether the named refusal was
+        // already said this episode.
+        std::string doorWalkAim;
+        float doorWalkAnchorX{0.f};
+        float doorWalkAnchorY{0.f};
+        float doorWalkAnchorZ{0.f};
+        time_t doorWalkSince{0};
+        bool doorWalkReissued{false};
+        bool doorWalkRefusalSaid{false};
         // The wait-for-seats line was said for this wait (#1703).
         bool headHoldSaid{false};
 
@@ -62122,7 +62134,102 @@ private:
                     continue;
                 }
                 // A refusal is said by Claim itself, once per fence.
-                _travelAims.Claim(roster.leader, aim, OverseerDecisions::TravelOwner::Run);
+                bool const claimed =
+                    _travelAims.Claim(roster.leader, aim, OverseerDecisions::TravelOwner::Run);
+
+                // THE RAID HEAD'S ASSEMBLE DOOR-WALK STALL WATCH (#1788).
+                // After claiming the head's door aim, watch a sent-but-still walk:
+                // log the measured cause and, once per stillness episode, re-issue
+                // it through the single-poll exception. No refusal fence write: the
+                // run's own RESTAGE cadence is untouched.
+                // Gate: run in ASSEMBLE, head not yet assembled, aiming at staging or door,
+                // and the claim actually succeeded (a failed claim arms nothing).
+                if (claimed && run.phase == OverseerDecisions::RaidRunPhase::Assemble &&
+                    !facts.headAssembled)
+                {
+                    std::string const& headName = roster.leader;
+                    TravelAimBook::TravelState& state = _travelAims.StateFor(headName);
+                    // The sent witness: an owned claim plus the aim that was
+                    // actually dispatched. `state.pinned` is set only after the
+                    // drive's ChangeToWanderNpc, so an owned-but-never-dispatched
+                    // aim keeps the watch silent (a claim that was refused or
+                    // pre-empted must not start the stall clock).
+                    bool const sent = state.pinned && _travelAims.RunOwns(headName, aim);
+                    time_t const now = std::time(nullptr);
+                    float const ddx = head->GetPositionX() - run.doorWalkAnchorX;
+                    float const ddy = head->GetPositionY() - run.doorWalkAnchorY;
+                    float const moveSq = ddx * ddx + ddy * ddy;
+                    float const thresholdSq =
+                        OverseerDecisions::RAID_DOOR_WALK_STALL_MOVE_YARDS *
+                        OverseerDecisions::RAID_DOOR_WALK_STALL_MOVE_YARDS;
+                    bool const moved = moveSq > thresholdSq;
+                    if (run.doorWalkSince == 0 || moved || aim != run.doorWalkAim)
+                    {
+                        run.doorWalkAnchorX = head->GetPositionX();
+                        run.doorWalkAnchorY = head->GetPositionY();
+                        run.doorWalkAnchorZ = head->GetPositionZ();
+                        run.doorWalkAim = aim;
+                        if (sent)
+                        {
+                            run.doorWalkSince = now;
+                            run.doorWalkReissued = false;
+                            run.doorWalkRefusalSaid = false;
+                        }
+                    }
+                    long const stillSeconds = long(now - run.doorWalkSince);
+                    PlayerbotAI* const headAI = GET_PLAYERBOT_AI(head);
+                    bool const canAct = facts.headAlive && headAI &&
+                        headAI->rpgInfo.GetStatus() == RPG_WANDER_NPC;
+                    unsigned const stuckAttempts =
+                        headAI ? headAI->rpgInfo.stuckAttempts : 0u;
+                    OverseerDecisions::RaidDoorWalkStallFacts ffacts;
+                    ffacts.sent = sent;
+                    ffacts.stillSeconds = stillSeconds;
+                    ffacts.reissued = run.doorWalkReissued;
+                    OverseerDecisions::RaidDoorWalkStall const verdict =
+                        OverseerDecisions::RaidDoorWalkStallVerdict(
+                            ffacts, OverseerDecisions::RAID_DOOR_WALK_STALL_SECONDS);
+                    switch (verdict)
+                    {
+                    case OverseerDecisions::RaidDoorWalkStall::Reissue:
+                    {
+                        OverseerDecisions::RaidDoorWalkStallCause const cause =
+                            OverseerDecisions::RaidDoorWalkStallCauseOf(canAct,
+                                                                        stuckAttempts);
+                        LOG_WARN("module.overseer",
+                                 "overseer: raid run for family '{}' head '{}' door walk "
+                                 "still after {} s, cause {}: re-issuing once this "
+                                 "episode",
+                                 roster.family, headName, stillSeconds, (int)cause);
+                        state.reissue = true;
+                        run.doorWalkReissued = true;
+                        run.doorWalkSince = now;
+                        run.doorWalkAnchorX = head->GetPositionX();
+                        run.doorWalkAnchorY = head->GetPositionY();
+                        run.doorWalkAnchorZ = head->GetPositionZ();
+                        run.doorWalkAim = aim;
+                        run.doorWalkRefusalSaid = false;
+                        break;
+                    }
+                    case OverseerDecisions::RaidDoorWalkStall::NameRefusal:
+                        if (!run.doorWalkRefusalSaid)
+                        {
+                            OverseerDecisions::RaidDoorWalkStallCause const cause =
+                                OverseerDecisions::RaidDoorWalkStallCauseOf(canAct,
+                                                                          stuckAttempts);
+                            LOG_WARN("module.overseer",
+                                     "overseer: raid run for family '{}' head '{}' "
+                                     "door walk stalled a second time this episode, "
+                                      "cause {} after {} s: refusal pointing at the run's own "
+                                      "approach wait and RESTAGE",
+                                     roster.family, headName, (int)cause, stillSeconds);
+                            run.doorWalkRefusalSaid = true;
+                        }
+                        break;
+                    case OverseerDecisions::RaidDoorWalkStall::Walking:
+                        break;
+                    }
+                }
             }
 
             if (!run.seatsWalking.empty() || run.seatsToDoor || step.aimSeats ||

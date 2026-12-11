@@ -18688,6 +18688,40 @@ bool RaidBagHold(std::vector<unsigned> const& seatFreeSlots, unsigned floorSlots
     return false;
 }
 
+// ----------------------------------------- raid head ASSEMBLE door-walk stall --
+
+RaidDoorWalkStall RaidDoorWalkStallVerdict(RaidDoorWalkStallFacts const& facts,
+                                           long stallSeconds)
+{
+    // No walk was sent: there is nothing to stall and nothing to re-issue.
+    if (!facts.sent)
+        return RaidDoorWalkStall::Walking;
+    // Still within the stall window: keep watching. This also lets a re-issued
+    // head finish a fresh window before a second stall can name a refusal.
+    if (facts.stillSeconds < stallSeconds)
+        return RaidDoorWalkStall::Walking;
+    // The single-poll re-issue exception for this episode was already spent: a
+    // second stall in the same episode is a refusal, not another re-issue.
+    if (facts.reissued)
+        return RaidDoorWalkStall::NameRefusal;
+    // Sent, still, past the window, and the exception is free: re-issue once.
+    return RaidDoorWalkStall::Reissue;
+}
+
+RaidDoorWalkStallCause RaidDoorWalkStallCauseOf(bool canAct,
+                                                unsigned stuckAttempts)
+{
+    // The head cannot act on a walk at all: incapacity, not a lost walk.
+    if (!canAct)
+        return RaidDoorWalkStallCause::CannotAct;
+    // The walk was never sent: upstream has not counted an attempt.
+    if (stuckAttempts == 0)
+        return RaidDoorWalkStallCause::NeverTried;
+    // The walk was sent, the head can act, and upstream has counted it stuck:
+    // the walk is stuck.
+    return RaidDoorWalkStallCause::TriedAndStuck;
+}
+
 RaidPullRepairAction RaidPullRepairDecision(unsigned bossesDone, bool anySeatBelowFloor,
                                            long heldSeconds, long maximumHoldSeconds)
 {
