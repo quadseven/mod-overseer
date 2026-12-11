@@ -31527,6 +31527,8 @@ constexpr char Arena[] = "the target is in an arena; the camera does not watch a
 constexpr char OtherMap[] =
     "the target is on another map or instance; the camera must be placed there first";
 constexpr char OnVehicle[] = "the camera is on a vehicle, which takes no shared vision";
+// Not the decision's: the adapter's read-back found the view did not take.
+constexpr char DidNotTake[] = "the viewpoint did not take; the camera may hold a spell's view";
 }  // namespace WatchRefusal
 
 // Attach, or refuse naming the reason. The observer gate speaks first.
@@ -31547,6 +31549,78 @@ public:
 private:
     std::map<std::uint64_t, std::uint64_t> _watches;
 };
+
+// THE CAMERA'S VIEWPOINT IS PUBLISHED (#1889).
+//
+// The site's Watcher card says "Now watching" only from a row of
+// overseer_watch_state whose `attached` is true, keyed by the camera's name
+// (wow-overseer#3950 reads it, and reads no row as "not confirmed"). The view
+// is confirmed in memory by the PLAYER_FARSIGHT read-back, and given back by
+// `unwatch` and by the hooks that run before either side leaves the map. This
+// board is that state as rows: the adapter tells it each change under the
+// watch lock (memory only, because a release can run on a map thread), and the
+// world thread writes what changed.
+//
+// A refusal that released nothing leaves a held view attached: the camera is
+// still on the character it was on, and the row says so beside the refusal.
+struct WatchStateTarget
+{
+    std::string name;
+    std::string guild;
+    std::string zone;
+    std::string subzone;
+    std::uint32_t map = 0;
+    std::uint32_t instance = 0;
+};
+
+struct WatchStateRow
+{
+    std::string watcher;
+    std::string target;
+    std::string targetGuild;
+    std::string zone;
+    std::string subzone;
+    std::uint32_t map = 0;
+    std::uint32_t instance = 0;
+    bool attached = false;
+    std::time_t attachedSince = 0;  // 0 while not attached: NULL in the row
+    std::string lastReplaceReason;  // why the last attached view ended or moved
+    std::string refusalReason;      // why the last watch line did not attach
+};
+
+class WatchStateBoard
+{
+public:
+    // The read-back proved the view on `target`. The same target again keeps
+    // its attached_since; another one records what it replaced.
+    void Attached(std::uint64_t watcher, std::string const& watcherName,
+                  WatchStateTarget const& target, std::time_t now);
+    // A watch line on `requested` did not attach. `released` says the view the
+    // camera held was given up first (an attach that did not take); without
+    // it, a held view stays attached and only the refusal is recorded.
+    void Refused(std::uint64_t watcher, std::string const& watcherName,
+                 std::string const& requested, std::string const& reason, bool released);
+    // The view was given back. `watcherName` may be empty when the camera is
+    // not at hand; a camera this board has never seen is then left alone.
+    void Detached(std::uint64_t watcher, std::string const& watcherName, std::string const& why);
+    // The rows changed since the last call, each once.
+    std::vector<WatchStateRow> TakeChanged();
+
+private:
+    WatchStateRow* RowFor(std::uint64_t watcher, std::string const& watcherName);
+
+    std::map<std::uint64_t, WatchStateRow> _rows;
+    std::set<std::uint64_t> _changed;
+};
+
+// One row, written whole, keyed by the camera's name. Every text is escaped
+// here and cut to its column, so a zone such as Un'Goro Crater cannot break
+// the statement.
+std::string WatchStateUpsertSql(WatchStateRow const& row);
+
+// No view survives a worldserver restart, so a row the last process left is
+// not a watch, nor is its refusal news: every row is cleared once at startup.
+std::string WatchStateResetSql();
 
 struct LeaveGroupFacts
 {

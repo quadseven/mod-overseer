@@ -9328,6 +9328,43 @@ inline OverseerDecisions::WatchBook& Book()
     return book;
 }
 
+// What the site reads as the camera's confirmed view (#1889): changed under
+// Lock() from wherever a view is made or given back, and written to
+// overseer_watch_state only by the world thread (FlushWatchState), because a
+// release can run on a map thread and those do no database work.
+inline OverseerDecisions::WatchStateBoard& State()
+{
+    static OverseerDecisions::WatchStateBoard board;
+    return board;
+}
+
+// A name from the area table in the realm's locale, English when it has none.
+inline std::string AreaName(uint32 areaId)
+{
+    AreaTableEntry const* const area = sAreaTableStore.LookupEntry(areaId);
+    if (!area)
+        return "";
+    uint8 const locale = sWorld->GetDefaultDbcLocale();
+    if (area->area_name[locale] && *area->area_name[locale])
+        return area->area_name[locale];
+    return area->area_name[LOCALE_enUS] ? area->area_name[LOCALE_enUS] : "";
+}
+
+// The watched character as the row names it: guild, zone, subzone and copy.
+inline OverseerDecisions::WatchStateTarget StateTarget(Player* target)
+{
+    OverseerDecisions::WatchStateTarget out;
+    out.name = target->GetName();
+    if (Guild* const guild = sGuildMgr->GetGuildById(target->GetGuildId()))
+        out.guild = guild->GetName();
+    out.zone = AreaName(target->GetZoneId());
+    if (target->GetAreaId() != target->GetZoneId())
+        out.subzone = AreaName(target->GetAreaId());
+    out.map = target->GetMapId();
+    out.instance = target->GetInstanceId();
+    return out;
+}
+
 // Gives the camera its own view back from `view`, which is on its map.
 inline void DropView(Player* watcher, WorldObject* view)
 {
@@ -9379,6 +9416,12 @@ inline void ReleaseAround(Player* leaver, char const* why)
         ObjectGuid const watcherGuid(watcherRaw);
         Player* const watcher =
             watcherGuid == leaver->GetGUID() ? leaver : ObjectAccessor::GetPlayer(*leaver, watcherGuid);
+        {
+            // Released in the book above, so released on the site's card too.
+            std::lock_guard<std::mutex> guard(Lock());
+            State().Detached(watcherRaw, watcher ? watcher->GetName() : std::string(),
+                             leaver->GetName() + " " + why);
+        }
         if (!watcher)
         {
             LOG_ERROR("module.overseer",
@@ -9411,6 +9454,50 @@ public:
         RestoreGuildRunFinderDungeons();
         RestoreFamilyRunFinderDungeons();
         RestoreTravelRefusals();
+        ResetWatchState();
+    }
+
+    // THE CAMERA'S CONFIRMED VIEW REACHES THE SITE (#1889). The Watcher card
+    // reads overseer_watch_state and says "Now watching" only from a row whose
+    // `attached` is 1. No view survives a restart, so a row the last process
+    // left attached is marked detached before the first command poll, and
+    // every change the watch lines and release hooks make is written from here,
+    // the world thread.
+    bool WatchStateTablePresent()
+    {
+        if (_watchStateColumns == SchemaColumns::Unknown)
+        {
+            bool const present = SchemaHasColumns(
+                "overseer_watch_state",
+                "'watcher','target','target_guild','zone','subzone','map_id','instance_id',"
+                "'attached','attached_since','last_replace_reason','refusal_reason'",
+                11);
+            _watchStateColumns = present ? SchemaColumns::Present : SchemaColumns::Absent;
+            if (!present)
+                LOG_WARN("module.overseer",
+                         "overseer: overseer_watch_state is missing (its base SQL file has not "
+                         "been applied), so the site cannot confirm the camera's viewpoint");
+        }
+        return _watchStateColumns == SchemaColumns::Present;
+    }
+
+    void ResetWatchState()
+    {
+        if (WatchStateTablePresent())
+            CharacterDatabase.Execute(OverseerDecisions::WatchStateResetSql());
+    }
+
+    void FlushWatchState()
+    {
+        std::vector<OverseerDecisions::WatchStateRow> rows;
+        {
+            std::lock_guard<std::mutex> guard(OverseerWatch::Lock());
+            rows = OverseerWatch::State().TakeChanged();
+        }
+        if (rows.empty() || !WatchStateTablePresent())
+            return;
+        for (OverseerDecisions::WatchStateRow const& row : rows)
+            CharacterDatabase.Execute(OverseerDecisions::WatchStateUpsertSql(row));
     }
 
     // THE TRAVEL BOOK'S REFUSALS COME BACK BEFORE THE FIRST TRAVEL POLL
@@ -9862,6 +9949,7 @@ public:
         {
             _chatFlushTimer = 0;
             FlushChat();
+            FlushWatchState();
         }
         if (_eventTimer >= EVENT_FLUSH_MS)
         {
@@ -14852,6 +14940,7 @@ private:
     // would restart it anyway.
     enum class SchemaColumns : uint8 { Unknown, Absent, Present };
     SchemaColumns _runCapColumns{SchemaColumns::Unknown};
+    SchemaColumns _watchStateColumns{SchemaColumns::Unknown};
     SchemaColumns _runAccountingColumns{SchemaColumns::Unknown};
 
     // `columns` is a SQL list literal written at this call site and never built
@@ -72496,11 +72585,19 @@ private:
                 D::WatchVerdict const verdict = D::DecideWatch(w);
                 if (verdict.action != D::WatchAction::Attach)
                 {
+                    {
+                        // Nothing was released: a view the camera holds stays.
+                        std::lock_guard<std::mutex> guard(OverseerWatch::Lock());
+                        OverseerWatch::State().Refused(who->GetGUID().GetRawValue(), who->GetName(),
+                                                       row.name, verdict.reason, false);
+                    }
                     LOG_INFO("module.overseer", "overseer: the observer '{}' will not watch '{}' - {}",
                              who->GetName(), row.name, verdict.reason);
                     status = "error";
                     return verdict.reason;
                 }
+                // Read outside the lock: the guild and area tables, not the book.
+                D::WatchStateTarget const seen = OverseerWatch::StateTarget(target);
                 if (who->GetViewpoint() == target)
                 {
                     // Already on it: the director writes the line again now
@@ -72508,6 +72605,8 @@ private:
                     std::lock_guard<std::mutex> guard(OverseerWatch::Lock());
                     OverseerWatch::Book().Attach(who->GetGUID().GetRawValue(),
                                                  target->GetGUID().GetRawValue());
+                    OverseerWatch::State().Attached(who->GetGUID().GetRawValue(), who->GetName(), seen,
+                                                    std::time(nullptr));
                     out = "{\"target\":\"" + row.name + "\",\"already\":true}";
                     status = "applied";
                     return "";
@@ -72522,8 +72621,17 @@ private:
                     // Read back: SetViewpoint returns nothing and refuses silently.
                     took = who->GetGuidValue(PLAYER_FARSIGHT) == target->GetGUID();
                     if (took)
+                    {
                         OverseerWatch::Book().Attach(who->GetGUID().GetRawValue(),
                                                      target->GetGUID().GetRawValue());
+                        // Only the read-back above makes the site say it watches.
+                        OverseerWatch::State().Attached(who->GetGUID().GetRawValue(), who->GetName(),
+                                                        seen, std::time(nullptr));
+                    }
+                    else
+                        // The view held before was released above, so none is held.
+                        OverseerWatch::State().Refused(who->GetGUID().GetRawValue(), who->GetName(),
+                                                       row.name, D::WatchRefusal::DidNotTake, true);
                 }
                 {
                     std::ostringstream o;
@@ -72536,11 +72644,16 @@ private:
                          who->GetName(), row.name, target->GetMapId(), target->GetInstanceId(),
                          took ? "attached" : "the viewpoint did not take");
                 status = took ? "applied" : "error";
-                return took ? "" : "the viewpoint did not take; the camera may hold a spell's view";
+                return took ? "" : D::WatchRefusal::DidNotTake;
             }
             case D::ObserveVerb::Unwatch:
             {
                 bool const held = OverseerWatch::ReleaseView(who);
+                {
+                    std::lock_guard<std::mutex> guard(OverseerWatch::Lock());
+                    OverseerWatch::State().Detached(who->GetGUID().GetRawValue(), who->GetName(),
+                                                    "the camera was told to unwatch");
+                }
                 out = held ? "{\"released\":true}" : "{\"released\":false}";
                 LOG_INFO("module.overseer", "overseer: the observer '{}' unwatches: {}", who->GetName(),
                          held ? "released" : "held no viewpoint");
