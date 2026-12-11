@@ -186,7 +186,7 @@ int main()
     // Every page is built in Open, and only after its gate.
     std::string const open = Between(region, "void Open(Player* viewer, D::FamilyMenuChoice const& choice)",
                                      "}  // namespace OverseerFamilyMenu");
-    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 4,
+    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 5,
           "every page is built in Open");
     Check(InOrder(open, {"D::FamilyMenuViewerGate(GateReading(viewer, nullptr, 0))",
                          "if (refusal != D::FamilyMenuRefusal::None)", "ShowRefusal(viewer, refusal, choice);",
@@ -196,7 +196,9 @@ int main()
                          "D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member))",
                          "if (refusal != D::FamilyMenuRefusal::None)", "ShowRefusal(viewer, refusal, choice);",
                          "return;", "case D::FamilyMenuSection::Sections:", "D::FamilyMenuBuildPage(",
-                         "case D::FamilyMenuSection::Bags:", "BagRows(target", "D::FamilyMenuBuildPage("}),
+                         "case D::FamilyMenuSection::Bags:", "BagRows(target", "D::FamilyMenuBuildPage(",
+                         "case D::FamilyMenuSection::Gear:", "GearSlots(target", "D::FamilyMenuBuildPage(",
+                         "case D::FamilyMenuSection::Quests:", "QuestRows(target", "D::FamilyMenuBuildPage("}),
           "a member's pages are gated before any of them is built");
     // THE GEAR SECTION (#1894): listed in the section list, opened after the
     // gate, and read from a const member so the producer can only read.
@@ -220,6 +222,8 @@ int main()
     Check(InOrder(region, {"menu->GetGossipMenu().SetMenuId(D::FAMILY_MENU_GOSSIP_ID);",
                            "menu->SendGossipMenu(DEFAULT_GOSSIP_MESSAGE, viewer->GetGUID());"}),
           "the window is sent on the viewer's own character with the menu's id");
+    Check(Has(region, "FamilyMenuSection::Quests") && Has(region, "QuestRows("),
+          "the section list offers Quests and the adapter reads the quest log");
 
     // THE CONF TEMPLATE carries the switch, default 1.
     Check(Has(conf, "#    Overseer.FamilyMenu.Enable\n"), "the conf template documents the switch");

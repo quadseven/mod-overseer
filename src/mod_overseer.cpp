@@ -95892,6 +95892,29 @@ std::vector<D::FamilyGearSlot> GearSlots(Player const* member, LocaleConstant lo
     return slots;
 }
 
+// The Quests rows: the member's quest log, complete quests first then by
+// level, coloured by status.
+std::vector<D::FamilyMenuRow> QuestRows(Player* member)
+{
+    std::vector<D::FamilyMenuQuest> quests;
+    for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    {
+        uint32 const id = member->GetQuestSlotQuestId(slot);
+        if (!id)
+            continue;
+        Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+        if (!quest)
+            continue;
+        quests.push_back(D::FamilyMenuQuest{quest->GetTitle(), quest->GetQuestLevel(),
+                                            static_cast<std::uint32_t>(member->GetQuestStatus(id))});
+    }
+    quests = D::FamilyMenuQuestOrder(std::move(quests));
+    std::vector<D::FamilyMenuRow> rows;
+    for (D::FamilyMenuQuest const& q : quests)
+        rows.push_back(D::FamilyMenuQuestRow(q));
+    return rows;
+}
+
 // Common items stay plain, since white text does not read on the window's
 // parchment; every other quality is drawn in its own colour.
 std::string Coloured(std::string const& text, uint32 quality)
@@ -96050,8 +96073,17 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             LocaleConstant const locale = viewer->GetSession()->GetSessionDbLocaleIndex();
             std::vector<D::FamilyGearSlot> const slots = GearSlots(target, locale);
             D::FamilyMenuPage const page = D::FamilyMenuBuildPage(D::FamilyMenuGearTitle(target->GetName(), slots),
-                                                                  D::FamilyMenuGearRows(slots), choice.page, true);
+                                                                   D::FamilyMenuGearRows(slots), choice.page, true);
             ShowPage(viewer, page, choice, sections, true, [&choice](D::FamilyMenuRow const&) { return choice; });
+            return;
+        }
+        case D::FamilyMenuSection::Quests:
+        {
+            std::vector<D::FamilyMenuRow> const rows = QuestRows(target);
+            D::FamilyMenuPage const page =
+                D::FamilyMenuBuildPage(D::FamilyMenuQuestsTitle(target->GetName(), static_cast<unsigned>(rows.size())),
+                                       rows, choice.page, true);
+            ShowPage(viewer, page, choice, sections, false, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
         default:
