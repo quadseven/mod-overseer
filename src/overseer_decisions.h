@@ -8421,14 +8421,14 @@ enum class MandateStep
 MandateStep MandateNextStep(bool cancelled, std::string const& intended,
                             std::vector<std::string> const& holders);
 
-// An operator repair: a GM item grant the operator ordered separately from the
-// character's own play, now completed. The record must come from a trusted
-// source; this decision cannot check that, so the caller is the trust boundary
-// and no caller reads such a record yet.
+// An operator repair: a GM item grant ordered separately from the character's
+// own play, now completed. Only the trusted command watch can compose it; the
+// source, recipient and item facts travel together into the event writer below.
 struct OperatorRepairRecord
 {
     bool operatorAuthorized = false;
     bool completed = false;
+    std::string source;
     std::string recipient;
     unsigned entry = 0;
     unsigned count = 0;
@@ -8442,6 +8442,7 @@ struct RepairThought
 {
     bool write = false;
     std::string character;
+    std::string source;
     std::string kind;
     std::string via;
     unsigned entry = 0;
@@ -8530,6 +8531,24 @@ OperatorRepairRecord OperatorRepairRecordFromStore(OperatorWatchGrant const& gra
                                                    std::string const& recipientName,
                                                    unsigned entry, unsigned count,
                                                    std::uint64_t itemGuid);
+
+// Compose and hand a completed watched store to its durable writer. Production
+// supplies RecordEvent; the decision test injects a sink and asserts the row it
+// receives, so the tested store-to-thought path is the adapter's path too.
+template <typename DurableWriter>
+bool WriteOperatorRepairThoughtFromStore(OperatorWatchGrant const& grant,
+                                         std::string const& recipientName,
+                                         unsigned entry, unsigned count,
+                                         std::uint64_t itemGuid,
+                                         DurableWriter&& write)
+{
+    RepairThought const thought = OperatorRepairThoughtFor(
+        OperatorRepairRecordFromStore(grant, recipientName, entry, count, itemGuid));
+    if (!thought.write)
+        return false;
+    write(thought);
+    return true;
+}
 
 // The row key: "roll:<roll item guid>" for a group-loot roll, and
 // "ml:<creature raw guid>:<loot slot>" for a master-loot drop.

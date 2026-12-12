@@ -7409,7 +7409,7 @@ MandateStep MandateNextStep(bool cancelled, std::string const& intended,
 RepairThought OperatorRepairThoughtFor(OperatorRepairRecord const& record)
 {
     RepairThought thought;
-    if (!record.operatorAuthorized || !record.completed)
+    if (!record.operatorAuthorized || !record.completed || record.source.empty())
         return thought;
     if (record.recipient.empty() || record.recipient.size() > OperatorRepairKind::MaxNameLength)
         return thought;
@@ -7417,6 +7417,7 @@ RepairThought OperatorRepairThoughtFor(OperatorRepairRecord const& record)
         return thought;
     thought.write = true;
     thought.character = record.recipient;
+    thought.source = record.source;
     thought.kind = OperatorRepairKind::Intervention;
     thought.via = OperatorRepairKind::Via;
     thought.entry = record.entry;
@@ -26871,6 +26872,7 @@ OperatorRepairRecord OperatorRepairRecordFromStore(OperatorWatchGrant const& gra
         return record;  // no watch, no record: an earned store composes nothing
     record.operatorAuthorized = true;  // only the watch marks a record
     record.completed = true;           // the item is in the bags
+    record.source = grant.invoker;
     record.recipient = recipientName;
     record.entry = entry;
     record.count = count;

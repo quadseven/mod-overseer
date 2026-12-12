@@ -4573,22 +4573,20 @@ void RecordOperatorIntervention(Player* recipient, Item* item, uint32 count)
     // consumes is cleared at the command's end whatever the outcome
     // (patches/azerothcore-wotlk/0004) - a store later on the thread reads
     // back an empty grant, composes no record and writes nothing.
-    OverseerDecisions::OperatorRepairRecord const record =
-        OverseerDecisions::OperatorRepairRecordFromStore(
-            grant, recipient->GetName(), item->GetEntry(), count, itemGuid);
-    OverseerDecisions::RepairThought const thought =
-        OverseerDecisions::OperatorRepairThoughtFor(record);
-    if (!thought.write)
-        return;
-    EventExtra extra;
-    extra.subjectQuality = proto->Quality;
-    extra.subjectItemLevel = proto->ItemLevel;
-    extra.itemGuid = itemGuid;
-    extra.via = OverseerDecisions::OperatorRepairKind::Via;
-    extra.source = grant.invoker;
-    OverseerDecisions::FitItemStoryColumn(extra.source);
-    RecordEvent(recipient, OverseerDecisions::OperatorRepairKind::Intervention,
-                item->GetEntry(), proto->Name1, "granted by the operator", extra);
+    OverseerDecisions::WriteOperatorRepairThoughtFromStore(
+        grant, recipient->GetName(), item->GetEntry(), count, itemGuid,
+        [&](OverseerDecisions::RepairThought const& thought)
+        {
+            EventExtra extra;
+            extra.subjectQuality = proto->Quality;
+            extra.subjectItemLevel = proto->ItemLevel;
+            extra.itemGuid = itemGuid;
+            extra.via = thought.via;
+            extra.source = thought.source;
+            OverseerDecisions::FitItemStoryColumn(extra.source);
+            RecordEvent(recipient, thought.kind.c_str(), thought.entry, proto->Name1,
+                        "granted by the operator", extra);
+        });
 }
 
 // Record a loot or a roll won. `via` is ItemVia::Loot, Need or Greed.
