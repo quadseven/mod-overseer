@@ -56,27 +56,42 @@ int main()
     if (claim.substr(askAt, moduleAt - askAt).find("return false;") == std::string::npos)
         return Fail("a claim that re-arms a refusal must not be written");
 
+    std::ifstream header("src/overseer_travel_refusal.h");
+    if (!header)
+        return Fail("cannot read src/overseer_travel_refusal.h");
+    std::string const moduleText((std::istreambuf_iterator<char>(header)),
+                                 std::istreambuf_iterator<char>());
+
     std::string const ask = Between(text, "    bool ClaimReArmsRefusal(",
                                     "    // IS THE ERRAND STANDING IN THE COLUMN ONE THIS MODULE");
     if (ask.empty())
         return Fail("cannot find ClaimReArmsRefusal");
-    if (ask.find("OverseerDecisions::ReadRefusedAimClaim(toll, ERRAND_DEATH_LIMITS)") ==
-        std::string::npos)
-        return Fail("the claim must be judged by the breaker's own rule and limits");
-    if (ask.find("toll.sinceRefused = SecondsSinceRefused(name, target);") == std::string::npos ||
-        ask.find("toll.strikes = LethalStrikes(name, target);") == std::string::npos ||
-        ask.find("toll.guard = OverseerDecisions::IsTravelGuardAim(target);") ==
-            std::string::npos)
-        return Fail("the toll must carry the refusal, its strikes and the guard");
-    if (ask.find("OverseerDecisions::TravelOwnerIsALiveRun(owner)") == std::string::npos ||
-        ask.find("TravelOwner::CatchUp") == std::string::npos ||
-        ask.find("TravelOwner::HomeErrand") == std::string::npos ||
-        ask.find("AnyActiveDungeonRun()") == std::string::npos)
-        return Fail("the toll must give the run deference the drive gives");
-    if (ask.find("refused->second.fromMap") == std::string::npos)
-        return Fail("a refusal scoped to one map must be left to the drive");
+    if (ask.find("_refusals.CheckClaim(") == std::string::npos ||
+        ask.find("AnyActiveDungeonRun") == std::string::npos)
+        return Fail("ClaimReArmsRefusal must delegate to TravelRefusalBook::CheckClaim with AnyActiveDungeonRun");
     if (ask.find("OverseerDecisions::RefusedAimClaimLine(") == std::string::npos)
         return Fail("a refused claim must be said");
+
+    std::string const check = Between(moduleText, "    ClaimRefusalCheck CheckClaim(",
+                                      "    std::uint32_t LethalStrikes(");
+    if (check.empty())
+        return Fail("cannot find TravelRefusalBook::CheckClaim");
+    if (check.find("OverseerDecisions::ReadRefusedAimClaim(toll, _config.deathLimits)") ==
+        std::string::npos)
+        return Fail("the claim must be judged by the breaker's own rule and limits");
+    if (check.find("toll.sinceRefused = SecondsSinceRefused(name, target, now);") ==
+            std::string::npos ||
+        check.find("toll.strikes = LethalStrikes(name, target, now);") == std::string::npos ||
+        check.find("toll.guard = OverseerDecisions::IsTravelGuardAim(target);") ==
+            std::string::npos)
+        return Fail("the toll must carry the refusal, its strikes and the guard");
+    if (check.find("OverseerDecisions::TravelOwnerIsALiveRun(owner)") == std::string::npos ||
+        check.find("TravelOwner::CatchUp") == std::string::npos ||
+        check.find("TravelOwner::HomeErrand") == std::string::npos ||
+        check.find("anyActiveRun()") == std::string::npos)
+        return Fail("the toll must give the run deference the drive gives");
+    if (check.find("refused->second.fromMap") == std::string::npos)
+        return Fail("a refusal scoped to one map must be left to the drive");
 
     if (text.find("static bool AnyActiveRun() { return AnyActiveDungeonRun(); }") ==
         std::string::npos)

@@ -1,5 +1,6 @@
 #include "overseer_decisions.h"
 #include "overseer_movement_ownership.h"
+#include "overseer_travel_refusal.h"
 #include <cstdint>
 #include <ctime>
 #include <iostream>
@@ -54,8 +55,8 @@ struct Book
 {
     // BOOK_TYPES
     struct State { std::string target; };
-    std::map<std::string, Refusal> _refused;
-    std::map<std::string, LethalStrike> _lethal;
+    OverseerTravelRefusal::InMemoryRefusalStore refusalStore;
+    OverseerTravelRefusal::TravelRefusalBook _refusals{refusalStore};
     std::map<std::string, LastWrite> _lastWrite;
     std::map<std::string, State> _state;
     std::map<std::string, ErrandEnd> _lastEnd;
@@ -63,13 +64,11 @@ struct Book
     std::map<std::string, RememberedCounterArrival> _counterArrivals;
     std::map<std::string, LandedPointState> _landedPoints;
     uint64_t _endSerial{0};
-    unsigned persisted{0};
     mutable OverseerMovement::InMemoryAimColumn column;
     OverseerMovement::MovementOwnership _wheel{column, 45};
     std::map<std::string, std::string> _claimRefusalSaid, _aimTooLongSaid;
     LeaderIntentKind LeaderIntentNow(std::string const&) const { return LeaderIntentKind::None; }
     void EndLeaderColumnIntent(std::string const&, std::string const&) {}
-    void KeepRefusal(std::string const&) { ++persisted; }
     // The adapter reads the column through RosterAimColumn; here it is the
     // in-memory one.
     std::string CurrentTravelNpc(std::string const& name) const { return column.Read(name); }
@@ -164,7 +163,7 @@ int main()
             Check(book.column.columns["Leader"].empty() && !book.RunOwns("Leader", "vendor") &&
                   book._state.empty(),
                   "release clears claim and column", owner, active);
-            Check(book.persisted == 1 && book.SecondsSinceRefused("Leader", "vendor") >= 0,
+            Check(book.refusalStore.saves == 1 && book.SecondsSinceRefused("Leader", "vendor") >= 0,
                   "release retains persisted refusal", owner, active);
             // The book itself no longer claims an aim its drive refuses
             // (#1573): the claim is not written and the leader is not taken.
