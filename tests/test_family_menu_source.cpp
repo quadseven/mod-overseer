@@ -269,8 +269,8 @@ int main()
     // menu and the probe count the same points.
     Check(InOrder(sectionList, {"FamilyMenuRow{\"Gear\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)},",
                                 "FamilyMenuRow{\"Talents\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Talents)},",
-                                "};"}),
-          "Talents is in each member's section list, last, after Gear");
+                                "FamilyMenuRow{\"Quests\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Quests)},"}),
+          "Talents is in each member's section list, after Gear and before Quests");
     Check(InOrder(open, {"D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member))", "ShowRefusal(",
                          "case D::FamilyMenuSection::Talents:", "Talents(target)",
                          "D::FamilyMenuTalentsTitle(target->GetName(), D::FamilyMenuTalentTotals(talents))",
@@ -358,6 +358,64 @@ int main()
     Check(InOrder(region, {"menu->GetGossipMenu().SetMenuId(D::FAMILY_MENU_GOSSIP_ID);",
                            "menu->SendGossipMenu(DEFAULT_GOSSIP_MESSAGE, viewer->GetGUID());"}),
           "the window is sent on the viewer's own character with the menu's id");
+
+    // THE RECIPES SECTION (#1918): listed after Quests, opened after the
+    // gate, and read from a const member. The picker's counts and the recipes
+    // pages read one walk of the skill line ability store, so the two can
+    // never disagree, and the bands read the two ranks the spell listing
+    // reads: the trivial high rank and the low rank.
+    Check(InOrder(sectionList, {"FamilyMenuRow{\"Quests\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Quests)},",
+                                "FamilyMenuRow{\"Recipes\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Recipes)},"}),
+          "Recipes is in each member's section list, after Quests");
+    Check(InOrder(open, {"D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member))", "ShowRefusal(",
+                         "case D::FamilyMenuSection::Recipes:", "Professions(target)",
+                         "D::FamilyMenuRecipesPage(target->GetName(), professions, recipes,",
+                         "choice.subKey, choice.page);", "D::FamilyMenuRecipesBack(choice.member, choice.subKey)",
+                         "D::FamilyMenuColour::Band"}),
+          "the Recipes page is gated, then built from the Recipes producers");
+    std::string const professionsProducer =
+        Between(region, "std::vector<D::FamilyProfession> Professions(", "// The Bank slots");
+    Check(Has(professionsProducer, "Professions(Player const* member)"),
+          "the Recipes producer takes the member as const");
+    for (char const* read : {"member->GetSkillStatusMap()", "known.second.uState == SKILL_DELETED",
+                             "sSkillLineStore.LookupEntry(known.first)",
+                             "D::FamilyMenuIsProfession(line->categoryId, known.first)", "line->name[LOCALE_enUS]",
+                             "member->GetPureSkillValue(known.first)", "member->GetPureMaxSkillValue(known.first)",
+                             "RecipeAbilities(member, known.first).size()"})
+        if (!Has(professionsProducer, read))
+        {
+            std::cerr << "FAIL the Recipes producer does not read " << read << "\n";
+            ++failures;
+        }
+    std::string const createsItem = Between(region, "bool CreatesItem(", "std::string RecipeName(");
+    std::string const recipeName =
+        Between(region, "std::string RecipeName(", "std::vector<SkillLineAbilityEntry const*> RecipeAbilities(");
+    Check(Has(createsItem, "SPELL_EFFECT_CREATE_ITEM") && Has(recipeName, "SPELL_EFFECT_CREATE_ITEM"),
+          "a recipe is a spell that creates an item");
+    Check(Has(recipeName, "info->SpellName[LOCALE_enUS]") && Has(recipeName, "ItemName(proto, locale)"),
+          "a recipe is named by the item it makes, the spell's name when it makes none");
+    std::string const recipesWalk =
+        Between(region, "std::vector<SkillLineAbilityEntry const*> RecipeAbilities(", "// The member's professions");
+    Check(Has(recipesWalk, "for (uint32 i = 0; i < sSkillLineAbilityStore.GetNumRows(); ++i)") &&
+              Has(recipesWalk, "SkillLineAbilityEntry const* ability = sSkillLineAbilityStore.LookupEntry(i);") &&
+              Has(recipesWalk, "ability->SkillLine != skillLine") && Has(recipesWalk, "member->HasSpell(ability->Spell)") &&
+              Has(recipesWalk, "CreatesItem(ability->Spell)") && Has(recipesWalk, "seen.insert(ability->Spell)"),
+          "the Recipes count and the pages walk one skill line ability store, one row of a spell winning");
+    std::string const recipesOf =
+        Between(region, "std::vector<D::FamilyRecipe> Recipes(", "// The Bank slots");
+    Check(Has(recipesOf, "Recipes(Player const* member, uint32 skillLine)"),
+          "the recipes producer takes the member as const");
+    for (char const* read : {"recipe.spell = ability->Spell;", "ability->TrivialSkillLineRankHigh",
+                             "ability->MinSkillLineRank", "RecipeName(ability->Spell"})
+        if (!Has(recipesOf, read))
+        {
+            std::cerr << "FAIL the recipes producer does not read " << read << "\n";
+            ++failures;
+        }
+    std::string const banded = Between(region, "std::string Banded(", "// The Overview facts");
+    Check(Has(banded, "|cffff8040") && Has(banded, "|cffffff00") && Has(banded, "|cff80be80") &&
+              Has(banded, "|cff808080"),
+          "the band colours are the spell listing's four");
 
     // THE CONF TEMPLATE carries the switch, default 1.
     Check(Has(conf, "#    Overseer.FamilyMenu.Enable\n"), "the conf template documents the switch");
