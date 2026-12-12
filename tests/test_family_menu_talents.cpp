@@ -206,7 +206,12 @@ void SectionList()
         }
     }
     Check("Talents is listed once", listed == 1);
-    Check("Talents comes last, after Gear", talents + 1 == sections.size() && gear < talents);
+    std::size_t quests = sections.size();
+    for (std::size_t i = 0; i < sections.size(); ++i)
+        if (sections[i].key == static_cast<std::uint32_t>(FamilyMenuSection::Quests))
+            quests = i;
+    Check("Talents comes after Gear, before Quests", gear < talents && talents < quests);
+    Check("Quests comes last, after Talents", quests + 1 == sections.size());
 
     std::uint32_t sender = 0;
     std::uint32_t action = 0;
