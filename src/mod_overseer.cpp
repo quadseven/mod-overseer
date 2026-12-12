@@ -13438,7 +13438,8 @@ private:
             OverseerDecisions::DecideFamilyLeadership(
                 rosterLeaderPresent, leader == rosterLeader,
                 GET_PLAYERBOT_AI(leader) &&
-                    GET_PLAYERBOT_AI(leader)->HasStrategy("new rpg", BOT_STATE_NON_COMBAT));
+                    GET_PLAYERBOT_AI(leader)->HasStrategy("new rpg", BOT_STATE_NON_COMBAT),
+                _deathLoopHeld.count(leader->GetName()) != 0);
         // With no `lead` row the group keeps whatever leader it has (#129), so
         // there is no roster head to wait for and nothing here applies.
         if (!rosterLeaderName.empty() && leadership.holdFollowers)
