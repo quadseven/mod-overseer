@@ -14,8 +14,8 @@
  * about a seam.
  *
  * So they live here instead, as free functions in a namespace, in a pair of
- * files that include NOTHING from AzerothCore or from mod-playerbots: <string>
- * and <vector>, and nothing else, on purpose. That is the property worth
+ * files that include NOTHING from AzerothCore or from mod-playerbots - only
+ * the C++ standard library, on purpose. That is the property worth
  * protecting, and it is the reason this is a separate file rather than another
  * region of the big one. A test - or a reader - can compile these two on their
  * own, and anything that would drag a core type in here has to fail to build
@@ -51,10 +51,13 @@
 #include <cstdio>
 #include <ctime>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 #include <optional>
 #include <vector>
@@ -8429,6 +8432,135 @@ enum class MandateStep
 
 MandateStep MandateNextStep(bool cancelled, std::string const& intended,
                             std::vector<std::string> const& holders);
+
+// An operator repair: a GM item grant ordered separately from the character's
+// own play, now completed. Only the trusted command watch can compose it; the
+// source, recipient and item facts travel together into the event writer below.
+struct OperatorRepairRecord
+{
+    bool operatorAuthorized = false;
+    bool completed = false;
+    std::string source;
+    std::string recipient;
+    unsigned entry = 0;
+    unsigned count = 0;
+    std::string recordId;
+};
+
+// The durable thought an operator repair leaves for the named character.
+// `write` is false unless every field of a complete, operator-authorized record
+// is present, so a partial or unauthorized record writes nothing.
+struct RepairThought
+{
+    bool write = false;
+    std::string character;
+    std::string source;
+    std::string kind;
+    std::string via;
+    unsigned entry = 0;
+    unsigned count = 0;
+    std::string recordId;
+};
+
+namespace OperatorRepairKind
+{
+// Kept apart from the earned kinds (item_loot, quest_reward, craft, item_equip)
+// and from mandate completion, so the character does not read it as its own doing.
+constexpr char const* Intervention = "operator_intervention";
+constexpr char const* Via = "operator";
+// overseer_event.character_name is VARCHAR(12).
+constexpr std::size_t MaxNameLength = 12;
+}  // namespace OperatorRepairKind
+
+RepairThought OperatorRepairThoughtFor(OperatorRepairRecord const& record);
+
+// The watch that gives an intervention record its provenance, read at the
+// pinned core's own pre-execution hook (OnTryExecuteCommand, ChatCommand.cpp,
+// dispatched before the command runs on the invoker's thread). The command
+// text arrives with the leading dot already off. True only for the plain
+// additem verb run by the console or a game-master session - the same line
+// the core's default RBAC puts the verb under and the line the camera
+// observer gate already uses. A member cannot produce this: their sessions
+// run below the line, and a watch is a reading of who typed the command, not
+// a new permission. "additem set", the gear-set verb, is told apart the same
+// way the core resolves it, by the second word, and is not watched: its
+// stores are a wholesale hand-out, not a repair, and a store it makes is
+// left unattributed rather than guessed at.
+bool OperatorAdditemIsWatched(std::string const& commandText, bool console,
+                              bool gameMasterSession);
+
+// How long a noted watch stays meaningful even if its command's completion
+// never fires. The patched seam (patches/azerothcore-wotlk/0004) clears the
+// watch at the command's end whatever the outcome, so a live watch normally
+// never outlives its command and the window is not reached; it stays as the
+// ceiling a note can never pass on the one exit the completion misses (a
+// veto after the note, an invoker that never becomes visible), so the worst
+// a lost clear can do is expire a watch early.
+constexpr int OperatorGrantWatchSeconds = 5;
+
+bool OperatorGrantStillFresh(std::time_t notedAt, std::time_t now);
+
+// THE WATCH TABLE (mod-overseer#964). One note per thread: who ordered an
+// additem, and when. The note's life is the command's - taken by the
+// pre-execution hook, consumed by the first store on that thread while the
+// command still runs, cleared by the post-execution hook at the command's end
+// whatever the outcome - so a failed command's note cannot label an earned
+// store, and a store on a map thread never sees a note at all. Kept here
+// beside the decisions it feeds because every step is plain std: a test can
+// walk the whole lifecycle with no world and no core.
+struct OperatorWatchGrant
+{
+    std::string invoker;
+};
+
+// The pre-execution hook's note: this thread now carries the named invoker's
+// watch, noted at `now`. A nested command replaces the outer note (and the
+// outer command's later stores read back empty - fail-closed), and notes no
+// window could still reach are swept.
+void OperatorNoteAdditemWatch(std::string invoker, std::time_t now);
+
+// The store's consume: the note on this thread, taken away - the first store
+// on the thread matches the command and no store can match twice. Empty when
+// no watch is live, and empty again when one has outlived its window.
+OperatorWatchGrant OperatorTakeAdditemWatch(std::time_t now);
+
+// The completion hook's clear (patches/azerothcore-wotlk/0004): the watch
+// window is exactly the command, so the note dies at the command's end
+// whether the invocation succeeded or failed. The one exit the completion
+// does not fire on - a command vetoed after the note, or an invoker that
+// never becomes visible - leaves the note to the window instead, which is
+// what makes the window a backstop rather than dead code.
+void OperatorClearAdditemWatch();
+
+// The record the store hook composes, from the watch it consumed and the
+// item that landed: this is exactly what RecordOperatorIntervention builds
+// before it asks for the thought. Authorized because only the watch marks a
+// record - an empty grant composes none, so an earned store can never reach
+// the thought as an authorized one - and completed because the item is in
+// the bags. Kept here so the store-hook path is one tested call chain, note
+// to take to record to thought, with no core and no world.
+OperatorRepairRecord OperatorRepairRecordFromStore(OperatorWatchGrant const& grant,
+                                                   std::string const& recipientName,
+                                                   unsigned entry, unsigned count,
+                                                   std::uint64_t itemGuid);
+
+// Compose and hand a completed watched store to its durable writer. Production
+// supplies RecordEvent; the decision test injects a sink and asserts the row it
+// receives, so the tested store-to-thought path is the adapter's path too.
+template <typename DurableWriter>
+bool WriteOperatorRepairThoughtFromStore(OperatorWatchGrant const& grant,
+                                         std::string const& recipientName,
+                                         unsigned entry, unsigned count,
+                                         std::uint64_t itemGuid,
+                                         DurableWriter&& write)
+{
+    RepairThought const thought = OperatorRepairThoughtFor(
+        OperatorRepairRecordFromStore(grant, recipientName, entry, count, itemGuid));
+    if (!thought.write)
+        return false;
+    write(thought);
+    return true;
+}
 
 // The row key: "roll:<roll item guid>" for a group-loot roll, and
 // "ml:<creature raw guid>:<loot slot>" for a master-loot drop.
