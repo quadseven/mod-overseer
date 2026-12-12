@@ -1,0 +1,263 @@
+Subject: [PATCH] a lone quest walks to its exploration trigger
+
+A quest whose only objectives are exploration ones (The Forgotten Pools, 870:
+area trigger 216, a nine-yard sphere on Kalimdor) has no creature, item or
+game-object objective, so GetQuestPOIPosAndObjectiveIdx can never serve it:
+DoIncompleteQuest found no walk target and dropped the status back to idle on
+the first pass. A lone quester - a bot off the overseer roster, playing through
+this planner - that was told `do quest 870` therefore never walked anywhere:
+it stood with the quest or dropped it, the exploration credit never happened
+(an exploration objective is awarded only by WorldSession::
+HandleAreaTriggerOpcode, which a bot with no client never sends), and the
+overseer module's exploration pass - which knocks the trigger for every online
+bot standing within reach, rostered or not - had nothing to knock because the
+bot never reached the trigger.
+
+WHY THIS PATCH EXISTS: the planner, not the overseer module, owns a lone
+quester's wheel, so the move has to be exposed here. One bounded natural move:
+when the POI lookup has no target for an incomplete quest, the quest's
+exploration trigger relation (areatrigger_involvedrelation, read once into a
+static map; position and shape read live from the core's own area-trigger
+store) names the walk target instead - the nearest non-teleport trigger on the
+bot's own map whose reach the walk can land inside. The walk is this planner's
+own existing MoveFarTo flow with its stuck recovery and the 30-minute status
+bound. Nothing is sent and nothing is credited here: the overseer exploration
+pass knocks within reach, the handler keeps its own radius, life and
+quest-status checks, and once the quest reads complete the existing hand-in
+walk takes over.
+
+WHAT WOULD LET THIS PATCH BE DELETED: upstream teaching NewRpgDoQuestAction to
+walk an exploration objective itself, or a quest POI existing for pure
+exploration quests in every world's data. Until one of those lands, deleting
+this patch costs the walk: off-roster questers go back to standing in front of
+exploration quests they can never finish.
+
+APPLIES TO: quadseven/mod-playerbots 40884e9c135c1daf27ffd894a6047502a5701130,
+src/Ai/World/Rpg/Action/NewRpgAction.cpp (DoIncompleteQuest's walk-target
+block) and src/Ai/World/Rpg/Action/NewRpgBaseAction.{h,cpp} (the new
+SelectExplorationTriggerPos and its cache). Sits last in the patch order: its
+DoIncompleteQuest hunk's context is the tree as 0010 and 0014 leave it, void
+plane guard included.
+
+diff --git a/src/Ai/World/Rpg/Action/NewRpgAction.cpp b/src/Ai/World/Rpg/Action/NewRpgAction.cpp
+index 1b5b55c..9eed825 100644
+--- a/src/Ai/World/Rpg/Action/NewRpgAction.cpp
++++ b/src/Ai/World/Rpg/Action/NewRpgAction.cpp
+@@ -588,37 +588,60 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
+         std::vector<POIInfo> poiInfo;
+         if (!GetQuestPOIPosAndObjectiveIdx(questId, poiInfo))
+         {
+-            // can't find a poi pos to go, stop doing quest for now
+-            botAI->rpgInfo.ChangeToIdle();
+-            return true;
++            // NO POI TO SERVE THIS QUEST'S OBJECTIVES. A quest whose only
++            // objectives are exploration ones (The Forgotten Pools, 870:
++            // trigger 216, a nine-yard sphere on Kalimdor) is invisible to the
++            // POI lookup, which reads creature, item and game-object objectives
++            // only, so this used to drop the status back to idle and the bot
++            // never moved: it stood with the quest forever or dropped it, and
++            // the exploration pass had nothing to knock because the bot never
++            // reached the trigger. One bounded natural move instead: set the
++            // walk target to the quest's exploration trigger itself and let
++            // this planner's own walk carry the bot into the trigger, where the
++            // existing exploration pass knocks and the area-trigger handler
++            // awards the objective after its own checks. Nothing is sent here;
++            // no credit is granted before arrival, and once the handler credits
++            // the quest the status reads complete and the hand-in walk takes
++            // over.
++            if (!SelectExplorationTriggerPos(questId, data.pos))
++            {
++                // can't find a poi pos to go, stop doing quest for now
++                botAI->rpgInfo.ChangeToIdle();
++                return true;
++            }
++            data.lastReachPOI = 0;
++            data.objectiveIdx = 0;
+         }
+-        uint32 rndIdx = urand(0, poiInfo.size() - 1);
+-        G3D::Vector2 nearestPoi = poiInfo[rndIdx].pos;
+-        int32 objectiveIdx = poiInfo[rndIdx].objectiveIdx;
++        else
++        {
++            uint32 rndIdx = urand(0, poiInfo.size() - 1);
++            G3D::Vector2 nearestPoi = poiInfo[rndIdx].pos;
++            int32 objectiveIdx = poiInfo[rndIdx].objectiveIdx;
+ 
+-        float dx = nearestPoi.x, dy = nearestPoi.y;
++            float dx = nearestPoi.x, dy = nearestPoi.y;
+ 
+-        // z = MAX_HEIGHT as we do not know accurate z
+-        float dz = std::max(bot->GetMap()->GetHeight(dx, dy, MAX_HEIGHT), bot->GetMap()->GetWaterLevel(dx, dy));
++            // z = MAX_HEIGHT as we do not know accurate z
++            float dz = std::max(bot->GetMap()->GetHeight(dx, dy, MAX_HEIGHT), bot->GetMap()->GetWaterLevel(dx, dy));
+ 
+-        // double check for GetQuestPOIPosAndObjectiveIdx
+-        if (dz == INVALID_HEIGHT || dz == VMAP_INVALID_HEIGHT_VALUE)
+-            return false;
++            // double check for GetQuestPOIPosAndObjectiveIdx
++            if (dz == INVALID_HEIGHT || dz == VMAP_INVALID_HEIGHT_VALUE)
++                return false;
+ 
+-        // infra: THE VOID PLANE IS NOT A DESTINATION, AND THIS IS THE SITE
+-        // THAT KILLS. The WorldPosition built below is stored in data.pos and
+-        // handed to MoveFarTo, which teleports the bot straight onto it once
+-        // the walk has failed to close the gap five times. A dz of -500.0f
+-        // therefore lands the character under the world, where the core deals
+-        // full health as a void kill and reports it as fall damage. Refuse
+-        // instead: there is no height here worth walking to.
+-        if (dz <= MIN_HEIGHT)
+-            return false;
++            // infra: THE VOID PLANE IS NOT A DESTINATION, AND THIS IS THE SITE
++            // THAT KILLS. The WorldPosition built below is stored in data.pos and
++            // handed to MoveFarTo, which teleports the bot straight onto it once
++            // the walk has failed to close the gap five times. A dz of -500.0f
++            // therefore lands the character under the world, where the core deals
++            // full health as a void kill and reports it as fall damage. Refuse
++            // instead: there is no height here worth walking to.
++            if (dz <= MIN_HEIGHT)
++                return false;
+ 
+-        WorldPosition pos(bot->GetMapId(), dx, dy, dz);
+-        data.lastReachPOI = 0;
+-        data.pos = pos;
+-        data.objectiveIdx = objectiveIdx;
++            WorldPosition pos(bot->GetMapId(), dx, dy, dz);
++            data.lastReachPOI = 0;
++            data.pos = pos;
++            data.objectiveIdx = objectiveIdx;
++        }
+     }
+ 
+     if (bot->GetDistance(data.pos) > 10.0f && !data.lastReachPOI)
+diff --git a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+index 1e8ac0d..18bd6e9 100644
+--- a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
++++ b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+@@ -8,6 +8,7 @@
+ #include "BroadcastHelper.h"
+ #include "ChatHelper.h"
+ #include "Creature.h"
++#include "DatabaseEnv.h"
+ #include "GameObject.h"
+ #include "GatherNodeMgr.h"
+ #include "GossipDef.h"
+@@ -1195,6 +1196,101 @@ bool NewRpgBaseAction::GetQuestPOIPosAndObjectiveIdx(uint32 questId, std::vector
+     return true;
+ }
+ 
++namespace
++{
++// ONE QUEST-TO-TRIGGERS MAP, READ ONCE. The exploration objective of a quest
++// (areatrigger_involvedrelation) is static world data, so the map is built on
++// first use and never re-queried; the trigger's own position and shape are
++// read live from the core's store each time a walk target is picked. World
++// thread only, like every action this module runs.
++std::map<uint32, std::vector<uint32>> const& QuestExplorationTriggers()
++{
++    static std::map<uint32, std::vector<uint32>> const triggers = []
++    {
++        std::map<uint32, std::vector<uint32>> map;
++        if (QueryResult rows = WorldDatabase.Query("SELECT id, quest FROM areatrigger_involvedrelation"))
++            do
++            {
++                Field* fields = rows->Fetch();
++                map[fields[1].Get<uint32>()].push_back(fields[0].Get<uint32>());
++            } while (rows->NextRow());
++        return map;
++    }();
++    return triggers;
++}
++
++// HOW FAR FROM ITS CENTRE A TRIGGER CAN BE STEPPED INTO: the radius of a
++// sphere, or half the 3D diagonal of a box. The same reach the exploration
++// knock on the overseer side computes, because the credit still comes from the
++// area-trigger handler's own radius check, which has no delta for a quest
++// trigger (Player::IsInAreaTriggerRadius, Player.cpp:2215-2236).
++constexpr float ExplorationTriggerMinReach = 5.0f;
++
++float ExplorationTriggerReachYards(AreaTrigger const* trigger)
++{
++    if (trigger->radius > 0)
++        return trigger->radius;
++    return std::sqrt(trigger->length * trigger->length + trigger->width * trigger->width +
++                     trigger->height * trigger->height) /
++           2.0f;
++}
++} // namespace
++
++bool NewRpgBaseAction::SelectExplorationTriggerPos(uint32 questId, WorldPosition& pos)
++{
++    // ONLY A QUEST THE POI LOOKUP CAN NEVER SERVE. A quest with a creature,
++    // game object or item objective has a POI for it and is walked by the
++    // ordinary flow; a quest whose objectives are all exploration ones has no
++    // POI to find, which is why the walk target has to come from the trigger
++    // relation instead.
++    Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
++    if (!quest || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT))
++        return false;
++    for (int i = 0; i < QUEST_OBJECTIVES_COUNT; i++)
++        if (quest->RequiredNpcOrGo[i])
++            return false;
++    for (int i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; i++)
++        if (quest->RequiredItemCount[i])
++            return false;
++
++    auto const& triggers = QuestExplorationTriggers();
++    auto const it = triggers.find(questId);
++    if (it == triggers.end())
++        return false;
++
++    // ONE BOUNDED MOVE: the nearest non-teleport trigger on the bot's own map
++    // that the walk can land inside. The walk lands at the trigger's centre
++    // within a couple of yards (spline end, ground height), and the handler's
++    // own radius check has no delta for a quest trigger, so a trigger smaller
++    // than the landing tolerance is left to the old behavior. A teleport
++    // trigger is a doorway, the dungeon walk's to cross, never an exploration
++    // walk target; a trigger on another map is out of this move's bound, and
++    // the ordinary travel machinery gets the bot to that map first.
++    WorldPosition best;
++    float bestYards = 0.0f;
++    for (uint32 const id : it->second)
++    {
++        AreaTrigger const* at = sObjectMgr->GetAreaTrigger(id);
++        if (!at || at->map != bot->GetMapId())
++            continue;
++        if (sObjectMgr->GetAreaTriggerTeleport(id))
++            continue;
++        float const reach = ExplorationTriggerReachYards(at);
++        if (reach < ExplorationTriggerMinReach)
++            continue;
++        float const yards = bot->GetDistance2d(at->x, at->y);
++        if (best == WorldPosition() || yards < bestYards)
++        {
++            best = WorldPosition(at->map, at->x, at->y, at->z);
++            bestYards = yards;
++        }
++    }
++    if (best == WorldPosition())
++        return false;
++    pos = best;
++    return true;
++}
++
+ WorldPosition NewRpgBaseAction::SelectRandomGrindPos(Player* bot)
+ {
+     std::vector<WorldLocation> const& locs = sTravelMgr.GetLocsPerLevelCache(bot->GetLevel());
+diff --git a/src/Ai/World/Rpg/Action/NewRpgBaseAction.h b/src/Ai/World/Rpg/Action/NewRpgBaseAction.h
+index 7e98ac7..0d58e9f 100644
+--- a/src/Ai/World/Rpg/Action/NewRpgBaseAction.h
++++ b/src/Ai/World/Rpg/Action/NewRpgBaseAction.h
+@@ -68,6 +68,13 @@ protected:
+ 
+ protected:
+     bool GetQuestPOIPosAndObjectiveIdx(uint32 questId, std::vector<POIInfo>& poiInfo, bool toComplete = false);
++    // The walk target for a quest the POI lookup can never serve (#1856 in
++    // quadseven/mod-overseer): the quest's nearest non-teleport exploration
++    // trigger on the bot's own map, within reach of the walk's landing. False
++    // when the quest has a countable objective, no relation, or no trigger
++    // that qualifies - the caller keeps its old behavior in every one of
++    // those cases.
++    bool SelectExplorationTriggerPos(uint32 questId, WorldPosition& pos);
+     static WorldPosition SelectRandomGrindPos(Player* bot);
+     static WorldPosition SelectRandomCampPos(Player* bot);
+     bool SelectRandomFlightTaxiNode(uint32& flightMasterEntry, WorldPosition& flightMasterPos, std::vector<uint32>& path);
