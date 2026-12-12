@@ -134,10 +134,13 @@ class ShareRetentionReplayTest(unittest.TestCase):
             raise RuntimeError("no C++ compiler found; set CXX or install c++")
         cls.scratch = tempfile.TemporaryDirectory()
         cls.printer = Path(cls.scratch.name) / "print_sql"
+        decisions = os.environ.get("OVERSEER_DECISIONS_OBJECT") or str(
+            ROOT / "src/overseer_decisions.cpp"
+        )
         subprocess.run(
             [
                 compiler, "-std=c++17", "-I", str(ROOT / "src"),
-                str(ROOT / "src/overseer_decisions.cpp"),
+                decisions,
                 str(ROOT / "tests/fixtures/share_retention/print_sql.cpp"),
                 "-o", str(cls.printer),
             ],

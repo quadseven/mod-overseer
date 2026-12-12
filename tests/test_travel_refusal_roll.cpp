@@ -166,33 +166,56 @@ int main()
         Check("a stamp from the future keeps nothing", !future.refusal && !future.strike);
     }
 
-    // THE WIRING. Every Refuse and NoteLethal writes the row; start-up reads it.
+    // THE WIRING. Every Refuse and NoteLethal persists through TravelRefusalBook and
+    // DatabaseRefusalStore; start-up reads the table back through the same store.
     {
         std::string const source = Read("src/mod_overseer.cpp");
+        std::string const header = Read("src/overseer_travel_refusal.h");
         Check("src/mod_overseer.cpp was read", !source.empty());
+        Check("src/overseer_travel_refusal.h was read", !header.empty());
 
         std::string const refuse =
             Between(source, "    void Refuse(std::string const& name", "    // Record one more lethal");
-        Check("Refuse writes the row", Has(refuse, "KeepRefusal(name);"));
+        Check("TravelAimBook::Refuse delegates to TravelRefusalBook",
+              Has(refuse, "_refusals.Refuse("));
 
         std::string const lethal =
             Between(source, "    uint32_t NoteLethal(", "    std::size_t RestoreRefusals(");
-        Check("NoteLethal writes the row", Has(lethal, "KeepRefusal(name);"));
+        Check("TravelAimBook::NoteLethal delegates to TravelRefusalBook",
+              Has(lethal, "_refusals.NoteLethal("));
 
-        std::string const keep = Between(source, "    void KeepRefusal(", "    bool _keepRefusals");
-        Check("KeepRefusal writes the one row per character",
-              Has(keep, "REPLACE INTO overseer_travel_refusal"));
-        Check("KeepRefusal writes synchronously, so the later write wins",
-              Has(keep, "DirectExecute"));
-        Check("KeepRefusal does nothing without the table", Has(keep, "if (!_keepRefusals)"));
+        std::string const adapter =
+            Between(source, "class DatabaseRefusalStore final", "class TravelAimBook");
+        Check("DatabaseRefusalStore writes the one row per character",
+              Has(adapter, "REPLACE INTO overseer_travel_refusal"));
+        Check("DatabaseRefusalStore writes synchronously, so the later write wins",
+              Has(adapter, "DirectExecute"));
+        Check("DatabaseRefusalStore does nothing without the table",
+              Has(adapter, "if (!_tablePresent)"));
+        Check("DatabaseRefusalStore reads the table",
+              Has(adapter, "FROM overseer_travel_refusal"));
 
         std::string const restore =
             Between(source, "    std::size_t RestoreRefusals(", "private:");
-        Check("RestoreRefusals reads the table", Has(restore, "FROM overseer_travel_refusal"));
-        Check("RestoreRefusals keeps only what the decision keeps",
-              Has(restore, "OverseerDecisions::RestoreTravelRefusal("));
+        Check("RestoreRefusals configures DatabaseRefusalStore and delegates to TravelRefusalBook",
+              Has(restore, "_refusalStore.SetTablePresent(tablePresent);") &&
+                  Has(restore, "_refusals.Restore("));
+
+        std::string const headerRefuse =
+            Between(header, "    void Refuse(std::string const& name", "    void NoteRouteRatio(");
+        Check("TravelRefusalBook::Refuse persists the row", Has(headerRefuse, "Persist(name);"));
+
+        std::string const headerLethal =
+            Between(header, "    std::uint32_t NoteLethal(", "    // Would claiming");
+        Check("TravelRefusalBook::NoteLethal persists the row",
+              Has(headerLethal, "Persist(name);"));
+
+        std::string const headerRestore =
+            Between(header, "    std::vector<RestoredNotice> Restore(", "    // Record that");
+        Check("TravelRefusalBook::Restore keeps only what the decision keeps",
+              Has(headerRestore, "OverseerDecisions::RestoreTravelRefusal("));
         Check("a restored refusal is said again on its first re-issue",
-              Has(restore, "refusal.said = 0;"));
+              Has(headerRestore, "refusal.said = 0;"));
 
         std::string const startup =
             Between(source, "    void OnStartup() override", "    void OnShutdown() override");

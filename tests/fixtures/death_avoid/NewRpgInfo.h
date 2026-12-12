@@ -122,7 +122,7 @@ struct NewRpgInfo
     {
         ObjectGuid npcOrGo{};
         uint32 lastReach{0};
-        // infra#2783. AN AIMED WANDER. Both default to "unset", which is the
+        // an associated work item. AN AIMED WANDER. Both default to "unset", which is the
         // self-selecting wander this status has always been; set together they
         // name the NPC the bot was SENT to, and NewRpgWanderNpcAction walks
         // there instead of picking for itself. Entry-plus-position rather than
@@ -216,7 +216,7 @@ struct NewRpgInfo
     void ChangeToGoGrind(WorldPosition pos);
     void ChangeToGoCamp(WorldPosition pos);
     void ChangeToWanderNpc();
-    // infra#2783: the aimable form. See WanderNpc above.
+    // an associated work item: the aimable form. See WanderNpc above.
     void ChangeToWanderNpc(uint32 npcEntry, WorldPosition pos);
     void ChangeToWanderRandom(WorldPosition anchor);
     void ChangeToDoQuest(uint32 questId, Quest const* quest);

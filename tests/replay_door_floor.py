@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+decisions = Path(os.environ.get("OVERSEER_DECISIONS_OBJECT", ROOT / "src/overseer_decisions.cpp"))
 
 
 def function(source, signature):
@@ -49,7 +50,7 @@ class DoorFloorReplayTest(unittest.TestCase):
                     "-I",
                     str(ROOT / "src"),
                     str(cpp),
-                    str(ROOT / "src/overseer_decisions.cpp"),
+                    str(decisions),
                     "-o",
                     str(binary),
                 ],

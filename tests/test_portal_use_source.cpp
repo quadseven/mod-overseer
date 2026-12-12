@@ -91,7 +91,8 @@ int main()
     std::string const resolve = Body(text, "void ResolvePortalUses(uint32 elapsedMs)");
     for (char const* needed :
          {"ObjectAccessor::FindPlayerByName(check.targetName, false)", "ReadTeleportFlight(",
-          "CastPlaceChanged(check.from, check.now, CAST_MOVED_YARDS)", "JudgeCast(read)",
+          "CastPlaceChanged(check.from, check.now, OverseerDecisions::CAST_MOVED_YARDS)",
+          "JudgeCast(read)",
           "DriveGameObjectUse(", "WalkTowardTheStone(bot, portal)",
           "SUMMON_APPROACH_CEILING_MS"})
         if (!Has(resolve, needed))

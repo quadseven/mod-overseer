@@ -45,7 +45,7 @@ int failures = 0;
 
 constexpr std::uint32_t ULDAMAN_MAP = 70;
 constexpr std::uint32_t MARAUDON_MAP = 349;
-constexpr float TOWN = 150.f;
+using OverseerDecisions::CAMPAIGN_HOME_TOWN_YARDS;
 
 void Check(char const* what, bool ok)
 {
@@ -94,9 +94,9 @@ void TheHordeFamilyAtUldamanIsGivenKargath()
 {
     std::vector<HomeBind> const family = TheHordeFamily();
     Check("the family itself has no inn on map 0",
-          !FamilyInnOnDoorMap(family, 0, TOWN).known);
+          !FamilyInnOnDoorMap(family, 0, CAMPAIGN_HOME_TOWN_YARDS).known);
 
-    CampaignHomeAnchor const anchor = UnnamedDoorHomeAnchor(family, ULDAMAN_MAP, 0, true, TOWN);
+    CampaignHomeAnchor const anchor = UnnamedDoorHomeAnchor(family, ULDAMAN_MAP, 0, true, CAMPAIGN_HOME_TOWN_YARDS);
     Check("the Uldaman door names the Horde an inn", anchor.known);
     Check("on the door's continent", anchor.mapId == 0);
     Check("at Kargath, Innkeeper Shul'kar's spawn",
@@ -105,7 +105,7 @@ void TheHordeFamilyAtUldamanIsGivenKargath()
 
     for (HomeBind const& home : family)
     {
-        CampaignHome const verdict = ReadCampaignHome(home, anchor, TOWN);
+        CampaignHome const verdict = ReadCampaignHome(home, anchor, CAMPAIGN_HOME_TOWN_YARDS);
         Check("every member is off the door's map", verdict == CampaignHome::OffTheDungeonsMap);
         Check("so every member is walked to the inn to rebind",
               CampaignHomeNeedsRebinding(verdict));
@@ -113,21 +113,21 @@ void TheHordeFamilyAtUldamanIsGivenKargath()
 
     Check("once rebound at Kargath, a member suits",
           !CampaignHomeNeedsRebinding(
-              ReadCampaignHome(Bind(0, -6650.01f, -2149.09f, 245.4f), anchor, TOWN)));
+              ReadCampaignHome(Bind(0, -6650.01f, -2149.09f, 245.4f), anchor, CAMPAIGN_HOME_TOWN_YARDS)));
 }
 
 void TheAllianceFamilyAtMaraudonIsGivenNijelsPoint()
 {
     std::vector<HomeBind> const family = TheAllianceFamily();
     CampaignHomeAnchor const anchor =
-        UnnamedDoorHomeAnchor(family, MARAUDON_MAP, 1, false, TOWN);
+        UnnamedDoorHomeAnchor(family, MARAUDON_MAP, 1, false, CAMPAIGN_HOME_TOWN_YARDS);
     Check("the Maraudon door names the Alliance an inn", anchor.known);
     Check("on map 1", anchor.mapId == 1);
     Check("at Nijel's Point, Innkeeper Lyshaerya's spawn",
           anchor.x == 255.615f && anchor.y == 1253.76f);
     for (HomeBind const& home : family)
         Check("every member is walked there to rebind",
-              CampaignHomeNeedsRebinding(ReadCampaignHome(home, anchor, TOWN)));
+              CampaignHomeNeedsRebinding(ReadCampaignHome(home, anchor, CAMPAIGN_HOME_TOWN_YARDS)));
 }
 
 void TheFactionPicksTheInn()
@@ -144,7 +144,7 @@ void TheFamilysOwnInnStillComesFirst()
 {
     std::vector<HomeBind> family = TheHordeFamily();
     family[2] = Bind(0, -10000.f, -2000.f, 50.f);   // one already bound on map 0
-    CampaignHomeAnchor const anchor = UnnamedDoorHomeAnchor(family, ULDAMAN_MAP, 0, true, TOWN);
+    CampaignHomeAnchor const anchor = UnnamedDoorHomeAnchor(family, ULDAMAN_MAP, 0, true, CAMPAIGN_HOME_TOWN_YARDS);
     Check("an inn a member already uses on the door's map wins",
           anchor.known && anchor.x == -10000.f);
 }
@@ -152,7 +152,7 @@ void TheFamilysOwnInnStillComesFirst()
 void ADoorTheTableDoesNotNameStaysUnknown()
 {
     Check("no inn invented for a door the table does not name",
-          !UnnamedDoorHomeAnchor(TheHordeFamily(), 36, 0, true, TOWN).known);
+          !UnnamedDoorHomeAnchor(TheHordeFamily(), 36, 0, true, CAMPAIGN_HOME_TOWN_YARDS).known);
     Check("nor for a door map that does not match",
           !FactionInnForDoor(ULDAMAN_MAP, 1, true).known);
 }

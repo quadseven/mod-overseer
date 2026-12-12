@@ -30,6 +30,7 @@
 using OverseerDecisions::CastOutcome;
 using OverseerDecisions::CastOutcomeWord;
 using OverseerDecisions::CastPlaceChanged;
+using OverseerDecisions::CAST_MOVED_YARDS;
 using OverseerDecisions::CastReadBack;
 using OverseerDecisions::CastRefusalRetry;
 using OverseerDecisions::CastRequest;
@@ -356,17 +357,17 @@ void ADifferentMapIsAMoveWhateverTheCoordinatesSay()
 {
     HomeBind const from = Place(1, -900.f, -3800.f, 10.f);
     HomeBind const now = Place(0, -900.f, -3800.f, 10.f);
-    Check("a map change is a move", CastPlaceChanged(from, now, 10.f), true);
+    Check("a map change is a move", CastPlaceChanged(from, now, CAST_MOVED_YARDS), true);
 }
 
 void APaceOfDriftIsNotATeleport()
 {
     HomeBind const from = Place(1, 0.f, 0.f, 0.f);
     HomeBind const near = Place(1, 3.f, 4.f, 0.f);  // 5 yards
-    Check("five yards of drift is not a move", CastPlaceChanged(from, near, 10.f), false);
+    Check("five yards of drift is not a move", CastPlaceChanged(from, near, CAST_MOVED_YARDS), false);
 
     HomeBind const far = Place(1, 30.f, 40.f, 0.f);  // 50 yards
-    Check("fifty yards is a move", CastPlaceChanged(from, far, 10.f), true);
+    Check("fifty yards is a move", CastPlaceChanged(from, far, CAST_MOVED_YARDS), true);
 }
 
 // THE THIRD DIMENSION COUNTS. A character teleported straight up a shaft has
@@ -375,7 +376,7 @@ void HeightCountsTowardTheDistance()
 {
     HomeBind const from = Place(1, 0.f, 0.f, 0.f);
     HomeBind const up = Place(1, 0.f, 0.f, 40.f);
-    Check("straight up is a move", CastPlaceChanged(from, up, 10.f), true);
+    Check("straight up is a move", CastPlaceChanged(from, up, CAST_MOVED_YARDS), true);
 }
 
 // AN UNREAD PLACE IS NOT A MOVE. `false` here feeds `Nothing` rather than
@@ -385,8 +386,8 @@ void AnUnreadPlaceIsNeverAMove()
 {
     HomeBind const known = Place(1, 0.f, 0.f, 0.f);
     HomeBind unknown;
-    Check("an unread start is not a move", CastPlaceChanged(unknown, known, 10.f), false);
-    Check("an unread end is not a move", CastPlaceChanged(known, unknown, 10.f), false);
+    Check("an unread start is not a move", CastPlaceChanged(unknown, known, CAST_MOVED_YARDS), false);
+    Check("an unread end is not a move", CastPlaceChanged(known, unknown, CAST_MOVED_YARDS), false);
 }
 
 // ------------------------------------------------------------- the window --

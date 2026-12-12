@@ -19,10 +19,19 @@ int main()
         return std::cerr << "cannot read src/mod_overseer.cpp\n", EXIT_FAILURE;
     std::string const text((std::istreambuf_iterator<char>(source)),
                            std::istreambuf_iterator<char>());
+    std::ifstream header("src/overseer_travel_refusal.h");
+    if (!header)
+        return std::cerr << "cannot read src/overseer_travel_refusal.h\n", EXIT_FAILURE;
+    std::string const moduleText((std::istreambuf_iterator<char>(header)),
+                                 std::istreambuf_iterator<char>());
     for (char const* needle : {"bool const bridgeErrand =", "!MovementOwner().HoldsClaim(name, columnAim)",
                                "\"walks to '\" + target + \"'\",\n                                  bridgeErrand)",
-                               "_travelAims.NoteUrgency(", "TRAVEL_STUCK_BACKOFF_SECONDS, backoff.urgency,"})
+                               "_travelAims.NoteUrgency(", "_refusals.NoteUrgency(",
+                               "_refusals.NoteNoProgressRelease(", "TRAVEL_STUCK_BACKOFF_SECONDS"})
         if (text.find(needle) == std::string::npos)
             return std::cerr << "missing wiring: " << needle << "\n", EXIT_FAILURE;
+    for (char const* needle : {"_config.noProgressCooldownSeconds), backoff.urgency,"})
+        if (moduleText.find(needle) == std::string::npos)
+            return std::cerr << "missing module wiring: " << needle << "\n", EXIT_FAILURE;
     return EXIT_SUCCESS;
 }

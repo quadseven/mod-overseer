@@ -37,7 +37,7 @@ jobs:
       # Mint the OIDC token for the deny-list read role.
       id-token: write
     with:
-      allowed-repo-refs: infra, infra-public, wow-overseer, mod-playerbots
+      allowed-repo-refs: infra, infra-public, quadseven/wow-overseer, mod-playerbots
       deny-list-ssm-param: /infra/leak-scan/deny-list
     secrets:
       aws-role-arn: ${{ secrets.LEAK_SCAN_ROLE_ARN }}

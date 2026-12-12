@@ -66,9 +66,8 @@ void CheckWord(char const* what, char const* got, char const* want)
     ++failures;
 }
 
-// The tolerance mod_overseer.cpp passes in, named here so a failure reads as
-// the rule rather than as a number.
-constexpr float SAME_SPOT = 10.f;
+// The adapter's tolerance, defined once in the decisions layer.
+using OverseerDecisions::BIND_SAME_SPOT_YARDS;
 
 // The one bind every member of the family carries, read from
 // character_homebind: map 0, area 12, the same doorway in the human starting
@@ -145,17 +144,17 @@ void AHomeThatMovedIsTheOnlyChange()
 {
     HomeBind const standing = NeutralPortTown();
     CheckOutcome("a home that crossed a map moved",
-                 BindReadBack(TheFamilyBind(), standing, standing, SAME_SPOT), BindOutcome::Moved);
+                 BindReadBack(TheFamilyBind(), standing, standing, BIND_SAME_SPOT_YARDS), BindOutcome::Moved);
 
     HomeBind after = TheFamilyBind();
     after.x += 40.f;
     CheckOutcome("a home that moved across one town moved",
-                 BindReadBack(TheFamilyBind(), after, after, SAME_SPOT), BindOutcome::Moved);
+                 BindReadBack(TheFamilyBind(), after, after, BIND_SAME_SPOT_YARDS), BindOutcome::Moved);
 
     HomeBind upstairs = TheFamilyBind();
     upstairs.z += 25.f;
     CheckOutcome("an inn has floors, so height alone is a move",
-                 BindReadBack(TheFamilyBind(), upstairs, upstairs, SAME_SPOT), BindOutcome::Moved);
+                 BindReadBack(TheFamilyBind(), upstairs, upstairs, BIND_SAME_SPOT_YARDS), BindOutcome::Moved);
 }
 
 void AHomeThatDidNotMoveSplitsTwoWays()
@@ -165,19 +164,19 @@ void AHomeThatDidNotMoveSplitsTwoWays()
     HomeBind standing = TheFamilyBind();
     standing.x += 3.f;
     CheckOutcome("already bound here is not a failure",
-                 BindReadBack(TheFamilyBind(), TheFamilyBind(), standing, SAME_SPOT),
+                 BindReadBack(TheFamilyBind(), TheFamilyBind(), standing, BIND_SAME_SPOT_YARDS),
                  BindOutcome::SameSpot);
 
     // THE ONE THIS EXECUTOR EXISTS FOR. The packet went out beside an
     // innkeeper on another continent and the home is still where it was born.
     CheckOutcome("a home still on the other continent is the failure, not a success",
-                 BindReadBack(TheFamilyBind(), TheFamilyBind(), NeutralPortTown(), SAME_SPOT),
+                 BindReadBack(TheFamilyBind(), TheFamilyBind(), NeutralPortTown(), BIND_SAME_SPOT_YARDS),
                  BindOutcome::Unchanged);
 
     // Same map, far away: still nothing happened.
     CheckOutcome("a home unchanged while standing at another inn on the same map is a failure",
                  BindReadBack(TheFamilyBind(), TheFamilyBind(), AnotherInnOnTheSameMap(),
-                              SAME_SPOT),
+                              BIND_SAME_SPOT_YARDS),
                  BindOutcome::Unchanged);
 }
 
@@ -187,13 +186,13 @@ void AReadingNobodyTookIsNeitherOutcome()
     Check("an unread home defaults to unknown rather than to map zero", unread.known, false);
 
     CheckOutcome("no home before is unreadable",
-                 BindReadBack(unread, TheFamilyBind(), TheFamilyBind(), SAME_SPOT),
+                 BindReadBack(unread, TheFamilyBind(), TheFamilyBind(), BIND_SAME_SPOT_YARDS),
                  BindOutcome::Unreadable);
     CheckOutcome("no home after is unreadable",
-                 BindReadBack(TheFamilyBind(), unread, TheFamilyBind(), SAME_SPOT),
+                 BindReadBack(TheFamilyBind(), unread, TheFamilyBind(), BIND_SAME_SPOT_YARDS),
                  BindOutcome::Unreadable);
     CheckOutcome("nowhere standing is unreadable",
-                 BindReadBack(TheFamilyBind(), TheFamilyBind(), unread, SAME_SPOT),
+                 BindReadBack(TheFamilyBind(), TheFamilyBind(), unread, BIND_SAME_SPOT_YARDS),
                  BindOutcome::Unreadable);
 }
 

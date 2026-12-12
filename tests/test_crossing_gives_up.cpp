@@ -289,17 +289,28 @@ int main()
         Check("the travel adapter source is readable", file.good());
         std::string const source((std::istreambuf_iterator<char>(file)),
                                  std::istreambuf_iterator<char>());
+        std::ifstream header("src/overseer_travel_refusal.h");
+        Check("the travel refusal module header is readable", header.good());
+        std::string const moduleText((std::istreambuf_iterator<char>(header)),
+                                     std::istreambuf_iterator<char>());
         std::size_t const reasonStart = source.find("std::string RefusedReason(");
         std::size_t const reasonEnd = source.find("\n    }", reasonStart);
         std::string const reasonMethod = reasonStart == std::string::npos ||
                                                  reasonEnd == std::string::npos
                                              ? std::string()
                                              : source.substr(reasonStart, reasonEnd - reasonStart);
+        std::size_t const modReasonStart = moduleText.find("std::string RefusedReason(");
+        std::size_t const modReasonEnd = moduleText.find("\n    }", modReasonStart);
+        std::string const modReasonMethod =
+            modReasonStart == std::string::npos || modReasonEnd == std::string::npos
+                ? std::string()
+                : moduleText.substr(modReasonStart, modReasonEnd - modReasonStart);
         Check("a refusal reason is scoped to its target",
               reasonMethod.find("RefusedReason(std::string const& name, std::string const& target) const") !=
                   std::string::npos &&
-                  reasonMethod.find("it->second.target != target") !=
-                      std::string::npos);
+                  reasonMethod.find("_refusals.RefusedReason(name, target)") !=
+                      std::string::npos &&
+                  modReasonMethod.find("it->second.target != target") != std::string::npos);
         Check("the crossing reads the berth aim's refusal reason",
               source.find("_travelAims.RefusedReason(leaderName, aimText)") !=
                   std::string::npos);

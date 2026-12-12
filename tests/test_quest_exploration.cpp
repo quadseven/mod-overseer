@@ -1,6 +1,6 @@
 /*
- * A roster character standing in a quest's exploration trigger is credited
- * (wow-overseer#3205).
+ * A bot standing in a quest's exploration trigger is credited (wow-overseer#3205,
+ * #1856).
  *
  * THE FINDING. The Dead Fields (437) needs Essence of Nightlash and the
  * exploration of area trigger 173. On the dev realm 248 characters held it,
@@ -59,6 +59,7 @@ bool Has(std::string const& text, char const* needle)
 ExplorationKnockFacts AtNightlash()
 {
     ExplorationKnockFacts facts;
+    facts.headless = true;
     facts.alive = true;
     facts.incomplete = true;
     facts.sameMap = true;
@@ -85,7 +86,34 @@ int main()
     Check("a character beside Nightlash is knocked through trigger 173",
           ExplorationKnockDue(AtNightlash()), true);
 
+    // THE BOT OFF THE ROSTER (#1856). A bot with no client is knocked the same
+    // way, and a person at a keyboard, who has a client to send the packet, is not.
+    Check("a bot off the roster beside its trigger is knocked", ExplorationKnockDue(AtNightlash()),
+          true);
+
+    // THE LONE QUESTER'S ARRIVAL GATE (#1856). The planner patch walks a
+    // directed quester to its trigger's centre and selects no trigger whose
+    // reach is under five yards, so the smallest trigger it can pick still
+    // swallows the walk's landing - and the knock contract credits a bot
+    // standing there.
+    {
+        ExplorationKnockFacts f;
+        f.headless = true;
+        f.alive = true;
+        f.incomplete = true;
+        f.sameMap = true;
+        f.reachYards = TriggerReachYards(5.f, 0, 0, 0);
+        f.yardsFromTrigger = 0.f;
+        Check("a bot standing on the smallest selectable trigger is knocked",
+              ExplorationKnockDue(f), true);
+    }
+
     // EVERY REFUSAL.
+    {
+        ExplorationKnockFacts f = AtNightlash();
+        f.headless = false;
+        Check("a character with a client is never knocked", ExplorationKnockDue(f), false);
+    }
     {
         ExplorationKnockFacts f = AtNightlash();
         f.explored = true;
@@ -152,8 +180,47 @@ int main()
           Has(body, "bot->GetSession()->HandleAreaTriggerOpcode(packet);"), true);
     Check("the drive never credits the quest itself",
           Has(body, "AreaExploredOrEventHappens("), false);
-    Check("only roster characters are knocked",
+    Check("the roster is still knocked",
           Has(body, "SELECT name FROM overseer_roster WHERE enabled = 1"), true);
+    Check("every other online character is looked at",
+          Has(body, "ObjectAccessor::GetPlayers()"), true);
+    Check("only a bot is knocked, never a person",
+          Has(body, "GET_PLAYERBOT_AI(entry.second)") && Has(body, "facts.headless = GET_PLAYERBOT_AI(bot)"),
+          true);
+    Check("the drive never moves a character itself", Has(body, "MovePoint("), false);
+    Check("the drive never uses the roster travel column", Has(body, "travel_npc"), false);
+
+    // THE PLANNER PATCH, READ AS TEXT (#1856). The walk a lone quester takes
+    // is the patch's to prove: it sets the planner's ordinary walk target and
+    // nothing else - no packet, no credit, no teleport, no wheel.
+    std::ifstream patchFile("patches/mod-playerbots/0033-a-lone-quest-walks-to-its-exploration-trigger.patch");
+    if (!patchFile)
+    {
+        std::printf("FAIL cannot read the exploration walk patch\n");
+        return EXIT_FAILURE;
+    }
+    std::string const patchText((std::istreambuf_iterator<char>(patchFile)),
+                                std::istreambuf_iterator<char>());
+    // The WHY header narrates; only the diff body can do something.
+    std::size_t const diffStart = patchText.find("diff --git");
+    std::string const patch =
+        diffStart == std::string::npos ? std::string() : patchText.substr(diffStart);
+    Check("the patch has a diff body", !patch.empty(), true);
+    Check("the patch resolves the walk target through the planner's own field",
+          Has(patch, "SelectExplorationTriggerPos(questId, data.pos)"), true);
+    Check("the patch reads the quest relation once",
+          Has(patch, "SELECT id, quest FROM areatrigger_involvedrelation"), true);
+    Check("the patch keeps its floor above the walk's landing",
+          Has(patch, "ExplorationTriggerMinReach = 5.0f"), true);
+    Check("the patch refuses a teleport trigger",
+          Has(patch, "GetAreaTriggerTeleport(id)"), true);
+    Check("the patch never sends the area-trigger packet",
+          Has(patch, "CMSG_AREATRIGGER") || Has(patch, "HandleAreaTriggerOpcode"), false);
+    Check("the patch never credits the quest itself",
+          Has(patch, "AreaExploredOrEventHappens("), false);
+    Check("the patch never teleports a character", Has(patch, "TeleportTo("), false);
+    Check("the patch never moves a character itself", Has(patch, "MovePoint("), false);
+    Check("the patch never writes the roster travel column", Has(patch, "travel_npc"), false);
 
     if (failures)
     {

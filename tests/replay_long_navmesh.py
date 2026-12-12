@@ -29,7 +29,8 @@ class LongNavmeshReplayTest(unittest.TestCase):
         ).read_text()
         decisions = Path(
             os.environ.get(
-                "OVERSEER_REPLAY_DECISIONS", ROOT / "src/overseer_decisions.cpp"
+                "OVERSEER_DECISIONS_OBJECT",
+                os.environ.get("OVERSEER_REPLAY_DECISIONS", ROOT / "src/overseer_decisions.cpp"),
             )
         )
         signatures = ["static bool NavmeshRoutes("]

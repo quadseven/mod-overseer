@@ -641,7 +641,9 @@
 #                     follower with no errand roam alone (#1518): it is handed
 #                     `new rpg` only while the zone it stands in has a creature
 #                     level band whose top is at most its own level plus one
-#                     (data/zone_band.json, compiled in). Leaving that zone,
+#                     (data/zone_band.json, compiled in), and is granted it
+#                     only within 500 yards of its leader (#1907). Leaving that
+#                     zone, walking more than 1,500 yards from its leader,
 #                     its family taking a dungeon or raid job, a run or a
 #                     summon, or this switch going off takes it back, and more
 #                     than three deaths in five minutes takes it back for
@@ -825,12 +827,12 @@
 #                     walks it back to what keeps killing it. Ends when it leaves
 #                     the zone or when the bridge's flag expires; a bound that
 #                     passes keeps the hold and the rule logs who owns the exit
-#                     (wow-overseer#2871). Grants, teleports
-#                     and writes nothing; walks and hearths still run. Never holds
-#                     a roster character (each has a job), a follower in a group,
-#                     or a family stand-in. The flag is the bridge's
-#                     `death_loop_zone` row in overseer_bridge_memo. 0 holds
-#                     nobody and hands back every hold it placed.
+#                     (wow-overseer#2871). Grants, teleports and writes nothing;
+#                     walks and hearths still run. A roster character is held like
+#                     any other member (wow-overseer#3713), but never a follower in
+#                     a group or a family stand-in. The flag is the bridge's
+#                     `death_loop_zone` row in overseer_bridge_memo. 0 holds nobody
+#                     and hands back every hold it placed.
 #
 #        Default:     1
 #
@@ -848,3 +850,18 @@
 #        Default:     10800 (3 hours)
 #
 #Overseer.DeathLoopHold.Seconds = 10800
+
+#
+#    Overseer.FamilyMenu.Enable
+#        Description: Whether a seated player may type `.family` to open a
+#                     read-only gossip window over the roster members of the
+#                     player's own guild who are in the world: a member list,
+#                     each member's sections, and one page of rows per section,
+#                     read from the live character when the page opens. Looking
+#                     never moves an item or changes a character. A bot never
+#                     opens it. 0 answers the command with one line and opens
+#                     no window.
+#
+#        Default:     1
+#
+#Overseer.FamilyMenu.Enable = 1

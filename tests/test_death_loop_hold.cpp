@@ -262,6 +262,9 @@ void TestWiring()
           src.find("else if (_deathAvoidInside.erase(name))") != std::string::npos &&
               src.find("left its avoided zone and reached zone") != std::string::npos);
     Check("the adapter polls the hold from OnUpdate", src.find("DriveDeathLoopHold();") != std::string::npos);
+    Check("the hold does not count a roster row as a job (wow-overseer#3713)",
+          src.find("facts.hasJob = false;") != std::string::npos &&
+              src.find("facts.hasJob = OnRoster(") == std::string::npos);
     Check("a past bound is held, so it is never reported as not held",
           src.find("bool const stillHeld") != std::string::npos &&
               src.find("why == D::DeathLoopHoldWhy::BoundPassed") != std::string::npos);

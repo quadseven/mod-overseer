@@ -234,15 +234,26 @@ guild-bank design-only pass) treats as "design doc + follow-up issue," not
   `SPELL_EFFECT_ENCHANT_ITEM_PRISMATIC` (socketing) - out of scope, not
   reached by anything in the leveling guide.
 
-## Why nothing was implemented in this pass
+## What shipped since this doc
 
-Same reasoning as `mod-overseer#436` and `#439` before it: the C++ half of
-either new drive needs a full AzerothCore + mod-playerbots build to compile
-or verify (not available standalone in this session), and `DriveDisenchant`
-specifically needs verification of a mechanism - server-side loot-window
-resolution with no client - that nothing in this codebase or
-`mod-playerbots` has ever done, per the `gh search code` results above.
-Writing either drive without that verification would be exactly the
-"plausible-looking but unverified" failure mode this project's own history
-warns against. This doc, and the follow-up issue, are the honest deliverable
-for this pass.
+The disenchant half did ship, as `DriveDisenchant` in `src/mod_overseer.cpp`
+(`_disenchantTasks`, `DisenchantRead`/`DisenchantWrite`, `DisenchantCandidate`,
+`MayDisenchantItem`, `NamedDisenchantItem`), with its own SQL errand kind, the
+`test_disenchant_adapter.cpp` replay (`tests/replay_disenchant.py`) and the
+runtime proof helpers (`tests/test_disenchant_runtime.cpp`). It resolves the
+`LOOT_DISENCHANTING` window server-side against the pinned core, which is the
+interaction the doc above treated as unverified, and the loot-window handling
+is what `DriveDisenchant`'s `DisenchantWindow`/`TakeDisenchantLoot` path now
+covers.
+
+The enchant half did not ship as a standalone drive. Instead, crafting an
+enchant recipe is folded into `DriveCraft`: `CraftEnchantsItem` detects an
+`SPELL_EFFECT_ENCHANT_ITEM` recipe and `EnchantTargetFor` picks an owned item
+for it, then the cast goes through the `SpellCastTargets` item-target
+overload instead of the unit-target one. The guild-facing `enchant-for` command
+(`DoEnchantFor`, `ResolveEnchantForChecks`) drives the same core trade window
+so an enchanter can enchant a guild member's worn item.
+
+The remaining deferrals above still stand: `DriveEnchant` as its own roster
+column and errand kind, the `overseer_command.kind` enum migration, and the
+`disposition.py` disenchant-vs-vendor allocation rule.
