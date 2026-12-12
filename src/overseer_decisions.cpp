@@ -20,7 +20,10 @@
 
 #include <iterator>
 #include <limits>
+#include <mutex>
 #include <sstream>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace OverseerDecisions
@@ -7410,6 +7413,26 @@ MandateStep MandateNextStep(bool cancelled, std::string const& intended,
         if (holder == intended)
             return MandateStep::Done;
     return MandateStep::Repeat;
+}
+
+RepairThought OperatorRepairThoughtFor(OperatorRepairRecord const& record)
+{
+    RepairThought thought;
+    if (!record.operatorAuthorized || !record.completed || record.source.empty())
+        return thought;
+    if (record.recipient.empty() || record.recipient.size() > OperatorRepairKind::MaxNameLength)
+        return thought;
+    if (record.entry == 0 || record.count == 0 || record.recordId.empty())
+        return thought;
+    thought.write = true;
+    thought.character = record.recipient;
+    thought.source = record.source;
+    thought.kind = OperatorRepairKind::Intervention;
+    thought.via = OperatorRepairKind::Via;
+    thought.entry = record.entry;
+    thought.count = record.count;
+    thought.recordId = record.recordId;
+    return thought;
 }
 
 std::string LootCouncilRollKey(std::uint64_t rollItemGuid)
@@ -26754,6 +26777,116 @@ bool ParseGmAdditem(std::string const& command, unsigned& entry, unsigned& count
     entry = e;
     count = n;
     return true;
+}
+
+bool OperatorAdditemIsWatched(std::string const& commandText, bool console,
+                              bool gameMasterSession)
+{
+    if (!console && !gameMasterSession)
+        return false;
+    std::vector<std::string> words;
+    for (std::string const& w : SplitOn(TrimAscii(commandText), ' '))
+        if (!TrimAscii(w).empty())
+            words.push_back(TrimAscii(w));
+    if (words.empty() || LowerAscii(words[0]) != "additem")
+        return false;
+    // The core resolves ".additem set ..." to the gear-set invoker by the
+    // same second word, so the two agree on which verb this is.
+    if (words.size() >= 2 && LowerAscii(words[1]) == "set")
+        return false;
+    return true;
+}
+
+bool OperatorGrantStillFresh(std::time_t notedAt, std::time_t now)
+{
+    if (notedAt < 0)
+        return false;
+    if (now < notedAt)
+        return false;   // a watch never runs backward
+    return now - notedAt < OperatorGrantWatchSeconds;
+}
+
+// THE WATCH TABLE, and its one lock. Every step is plain std: <thread>'s id is
+// the key, <ctime> is the freshness, <mutex> is the lock, <unordered_map> is
+// the table. The module's hooks are the only callers in the realm - note from
+// the pre-execution hook, take from the store hook, clear from the completion
+// hook - and the test walks the same three calls by hand.
+struct OperatorWatchNote
+{
+    std::string invoker;
+    std::time_t notedAt = 0;
+};
+
+std::mutex g_operatorWatchMutex;
+std::unordered_map<std::thread::id, OperatorWatchNote> g_operatorWatches;
+
+// Notes no window can still reach are debris: the completion their command
+// should have fired never did (a veto after the note, an invoker that never
+// became visible, a command on a thread that ended), so the entry is
+// unconsumable and only another thread's step would otherwise remove it.
+// Every step sweeps, so a table that saw a watched command on a live thread
+// cannot grow past one entry per live thread id.
+void SweepExpiredWatches(std::time_t now)
+{
+    for (auto it = g_operatorWatches.begin(); it != g_operatorWatches.end();)
+    {
+        if (!OperatorGrantStillFresh(it->second.notedAt, now))
+            it = g_operatorWatches.erase(it);
+        else
+            ++it;
+    }
+}
+
+void OperatorNoteAdditemWatch(std::string invoker, std::time_t now)
+{
+    std::lock_guard<std::mutex> guard(g_operatorWatchMutex);
+    // Nothing lives past the window, so the map holds at most one live entry
+    // per thread that has run a watched command.
+    SweepExpiredWatches(now);
+    g_operatorWatches[std::this_thread::get_id()] =
+        OperatorWatchNote{std::move(invoker), now};
+}
+
+OperatorWatchGrant OperatorTakeAdditemWatch(std::time_t now)
+{
+    std::lock_guard<std::mutex> guard(g_operatorWatchMutex);
+    SweepExpiredWatches(now);
+    auto it = g_operatorWatches.find(std::this_thread::get_id());
+    if (it == g_operatorWatches.end())
+        return {};
+    OperatorWatchNote note = std::move(it->second);
+    g_operatorWatches.erase(it);
+    if (!OperatorGrantStillFresh(note.notedAt, now))
+        return {};
+    return OperatorWatchGrant{std::move(note.invoker)};
+}
+
+void OperatorClearAdditemWatch()
+{
+    std::lock_guard<std::mutex> guard(g_operatorWatchMutex);
+    g_operatorWatches.erase(std::this_thread::get_id());
+    // The sweep reads the wall clock, not a note: a clear runs inside the
+    // command that owns this thread's note, so any live note on any other
+    // thread is younger than the window and survives it.
+    SweepExpiredWatches(std::time(nullptr));
+}
+
+OperatorRepairRecord OperatorRepairRecordFromStore(OperatorWatchGrant const& grant,
+                                                   std::string const& recipientName,
+                                                   unsigned entry, unsigned count,
+                                                   std::uint64_t itemGuid)
+{
+    OperatorRepairRecord record;
+    if (grant.invoker.empty())
+        return record;  // no watch, no record: an earned store composes nothing
+    record.operatorAuthorized = true;  // only the watch marks a record
+    record.completed = true;           // the item is in the bags
+    record.source = grant.invoker;
+    record.recipient = recipientName;
+    record.entry = entry;
+    record.count = count;
+    record.recordId = "item:" + std::to_string(itemGuid);
+    return record;
 }
 
 GmAttribution GmIssuedInstancesOf(std::string const& target, std::vector<GmIssue> const& issues,

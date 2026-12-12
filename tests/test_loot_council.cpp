@@ -662,6 +662,206 @@ void MandatedBindOnPickupRollsAreExclusive()
            "a non-bind-on-pickup item keeps ordinary loot policy");
 }
 
+void AnOperatorRepairIsAnAttributedIntervention()
+{
+    OperatorRepairRecord repair;
+    repair.operatorAuthorized = true;
+    repair.completed = true;
+    repair.source = "Konig";
+    repair.recipient = "Ugga";
+    repair.entry = 21841;
+    repair.count = 2;
+    repair.recordId = "synthetic-1";
+    RepairThought const thought = OperatorRepairThoughtFor(repair);
+    Expect(thought.write, "a complete operator repair writes a thought");
+    Expect(thought.character == "Ugga", "the thought names the named recipient");
+    Expect(thought.source == "Konig", "the thought keeps the operator as its source");
+    Expect(thought.kind == OperatorRepairKind::Intervention,
+           "the thought is an operator intervention");
+    Expect(thought.via == OperatorRepairKind::Via, "the thought says it came from the operator");
+    Expect(thought.kind != "item_loot" && thought.kind != "quest_reward" &&
+               thought.kind != "craft" && thought.kind != "item_equip",
+           "the thought is never an earned item kind");
+    Expect(thought.kind != "mandate", "the thought is never a mandate completion");
+    Expect(thought.entry == 21841 && thought.count == 2 && thought.recordId == "synthetic-1",
+           "the thought keeps the item, count and record it came from");
+
+    Expect(!OperatorRepairThoughtFor(OperatorRepairRecord{}).write,
+           "an empty record writes nothing");
+    OperatorRepairRecord r = repair;
+    r.operatorAuthorized = false;
+    Expect(!OperatorRepairThoughtFor(r).write, "an unauthorized repair writes nothing");
+    r = repair;
+    r.completed = false;
+    Expect(!OperatorRepairThoughtFor(r).write, "an unfinished repair writes nothing");
+    r = repair;
+    r.recipient = "";
+    Expect(!OperatorRepairThoughtFor(r).write, "an unnamed recipient writes nothing");
+    r = repair;
+    r.recipient = "UggaUggaUggaU";
+    Expect(!OperatorRepairThoughtFor(r).write, "a name longer than a character name writes nothing");
+    r = repair;
+    r.recipient = "UggaUggaUgga";
+    Expect(OperatorRepairThoughtFor(r).write, "a twelve character name is a valid recipient");
+    r = repair;
+    r.entry = 0;
+    Expect(!OperatorRepairThoughtFor(r).write, "an item with no entry writes nothing");
+    r = repair;
+    r.count = 0;
+    Expect(!OperatorRepairThoughtFor(r).write, "a zero count writes nothing");
+    r = repair;
+    r.recordId = "";
+    Expect(!OperatorRepairThoughtFor(r).write, "a repair with no record id writes nothing");
+}
+
+void AnOperatorAdditemWatchMarksOnlyTheOperatorVerb()
+{
+    Expect(OperatorAdditemIsWatched("additem 21841", false, true),
+           "a game master's plain additem is watched");
+    Expect(OperatorAdditemIsWatched("ADDITEM Ugga 21841 2", false, true),
+           "the verb is read case-insensitively");
+    Expect(OperatorAdditemIsWatched("additem   21841", true, false),
+           "the console's additem is watched, extra spaces and all");
+    Expect(!OperatorAdditemIsWatched("additem 21841", false, false),
+           "a session below the game-master line is never watched");
+    Expect(!OperatorAdditemIsWatched("additem set 6719", true, true),
+           "the gear-set verb is not watched");
+    Expect(!OperatorAdditemIsWatched("additem set 6719", false, false),
+           "the gear-set verb is not watched for anyone");
+    Expect(!OperatorAdditemIsWatched("tele group 1", true, true),
+           "another verb is not watched");
+    Expect(!OperatorAdditemIsWatched("", true, true),
+           "an empty command text is not watched");
+    Expect(OperatorAdditemIsWatched("additem", true, true),
+           "a bare additem is watched, and its note dies unused when the verb fails its usage line");
+
+    std::time_t const noted = 1'000'000;
+    Expect(OperatorGrantStillFresh(noted, noted),
+           "a watch is fresh at the moment it is noted");
+    Expect(OperatorGrantStillFresh(noted, noted + OperatorGrantWatchSeconds - 1),
+           "a watch is fresh inside its window");
+    Expect(!OperatorGrantStillFresh(noted, noted + OperatorGrantWatchSeconds),
+           "a watch dies at its window's edge");
+    Expect(!OperatorGrantStillFresh(noted, noted + 10 * OperatorGrantWatchSeconds),
+           "a watch is long dead after its window");
+    Expect(!OperatorGrantStillFresh(noted, noted - 1), "a watch never runs backward");
+    Expect(!OperatorGrantStillFresh(-1, noted), "a watch with no note time is never fresh");
+
+    // The composed path the module runs: the watch marks who ordered it, the
+    // store proves it landed, the record is built from the item that landed,
+    // and the decision answers the intervention's attribution - never the
+    // character's own earned kind.
+    OperatorRepairRecord fromStore;
+    fromStore.operatorAuthorized = true;   // only the watch marks it
+    fromStore.completed = true;            // the item is in the bags
+    fromStore.source = "Konig";
+    fromStore.recipient = "Ugga";
+    fromStore.entry = 21841;
+    fromStore.count = 1;
+    fromStore.recordId = "item:4711";
+    RepairThought const thought = OperatorRepairThoughtFor(fromStore);
+    Expect(thought.write, "a watched, stored repair writes");
+    Expect(thought.kind == OperatorRepairKind::Intervention &&
+               thought.via == OperatorRepairKind::Via && thought.character == "Ugga" &&
+               thought.source == "Konig" && thought.recordId == "item:4711",
+           "the written thought is the intervention's, for the named recipient");
+}
+
+void AWatchLivesOnlyWithinItsCommand()
+{
+    // The note table is thread-keyed state, so every scenario below ends with
+    // its note consumed by a take or gone by a clear - the same two calls the
+    // module's store hook and completion hook make - and no scenario inherits
+    // the one before it.
+
+    // THE SUCCESSFUL COMMAND (patches/azerothcore-wotlk/0004 wires the
+    // completion; this is the lifecycle it gives the watch). The pre-hook
+    // notes, the store inside the invocation takes, and nothing is left for
+    // a later store to find.
+    OperatorNoteAdditemWatch("Konig", 1'000'000);
+    Expect(OperatorTakeAdditemWatch(1'000'000).invoker == "Konig",
+           "the store inside the invocation takes the watch");
+    Expect(OperatorTakeAdditemWatch(1'000'000).invoker.empty(),
+           "a store can never match a command twice");
+
+    // THE REVIEW'S REGRESSION (#1862): a failed invocation - the completion
+    // hook clears whatever the outcome - followed by an earned store on the
+    // same thread takes nothing, so nothing writes.
+    OperatorNoteAdditemWatch("Konig", 1'000'000);
+    OperatorClearAdditemWatch();
+    Expect(OperatorTakeAdditemWatch(1'000'002).invoker.empty(),
+           "an earned store after a failed command takes nothing");
+
+    // THE CLEAR IS UNCONDITIONAL: a note no store consumed dies all the same,
+    // which is what makes a removal or a usage-line refusal leave nothing.
+    OperatorNoteAdditemWatch("Konig", 1'000'000);
+    OperatorClearAdditemWatch();
+    Expect(OperatorTakeAdditemWatch(1'000'000).invoker.empty(),
+           "the clear takes a note no store consumed");
+
+    // A NESTED COMMAND REPLACES THE OUTER NOTE: the nested command's store
+    // takes the nested watch, and the outer command's store after the nested
+    // completion reads back empty rather than label with a stale name.
+    OperatorNoteAdditemWatch("Konig", 1'000'000);
+    OperatorNoteAdditemWatch("Ugga", 1'000'001);
+    Expect(OperatorTakeAdditemWatch(1'000'001).invoker == "Ugga",
+           "a nested command's store takes the nested watch");
+    Expect(OperatorTakeAdditemWatch(1'000'001).invoker.empty(),
+           "the outer command's store after the nested clear takes nothing");
+
+    // THE BACKSTOP: a completion that never fires (a veto after the note, an
+    // invoker that never becomes visible) leaves the note to the window,
+    // which is the ceiling a note can never pass.
+    OperatorNoteAdditemWatch("Konig", 2'000'000);
+    Expect(OperatorTakeAdditemWatch(2'000'000 + OperatorGrantWatchSeconds - 1).invoker == "Konig",
+           "the note lives to the window's edge when no completion fires");
+    OperatorNoteAdditemWatch("Konig", 2'000'000);
+    Expect(OperatorTakeAdditemWatch(2'000'000 + OperatorGrantWatchSeconds).invoker.empty(),
+           "and dies at the window's edge");
+}
+
+// THE STORE HOOK'S PATH, END TO END (criterion 1 of #964): the command watch
+// and stored item go through the same writer seam as RecordOperatorIntervention.
+// The injected sink stands in for RecordEvent and captures the queued event payload.
+void TheStoreHooksPathWritesTheInterventionThought()
+{
+    std::vector<RepairThought> queuedEvents;
+    OperatorNoteAdditemWatch("Konig", 3'000'000);
+    OperatorWatchGrant const grant = OperatorTakeAdditemWatch(3'000'000);
+    Expect(grant.invoker == "Konig", "the store inside the invocation holds who ordered it");
+    bool const wrote = WriteOperatorRepairThoughtFromStore(
+        grant, "Ugga", 21841, 2, 4711,
+        [&](RepairThought const& row) { queuedEvents.push_back(row); });
+    Expect(wrote && queuedEvents.size() == 1,
+           "the completed watched store queues one event through the writer");
+    if (!queuedEvents.empty())
+    {
+        RepairThought const& row = queuedEvents.front();
+        Expect(row.character == "Ugga", "the queued thought is for the named character");
+        Expect(row.source == "Konig", "the queued thought attributes the operator as source");
+        Expect(row.kind == OperatorRepairKind::Intervention && row.via == OperatorRepairKind::Via,
+               "the queued thought records an operator intervention, not the character's doing");
+        Expect(row.kind != "item_loot" && row.kind != "quest_reward" && row.kind != "craft" &&
+                   row.kind != "item_equip" && row.kind != "mandate",
+               "the item is never recorded as earned or as a mandate completion");
+        Expect(row.entry == 21841 && row.count == 2 && row.recordId == "item:4711",
+               "the queued event keeps the exact item, count and stored-item guid");
+    }
+
+    // THE REVIEW'S REGRESSION (#1862), THROUGH THE SAME WRITER: command-end
+    // clear leaves the later earned store with no grant, so the sink is untouched.
+    OperatorNoteAdditemWatch("Konig", 3'000'000);
+    OperatorClearAdditemWatch();
+    OperatorWatchGrant const spent = OperatorTakeAdditemWatch(3'000'001);
+    Expect(spent.invoker.empty(), "the earned store after the failed command takes nothing");
+    std::size_t const rowsBeforeEarnedStore = queuedEvents.size();
+    bool const earnedWrote = WriteOperatorRepairThoughtFromStore(
+        spent, "Ugga", 21841, 2, 4712,
+        [&](RepairThought const& row) { queuedEvents.push_back(row); });
+    Expect(!earnedWrote && queuedEvents.size() == rowsBeforeEarnedStore,
+           "an unwatched earned store never reaches the durable writer");
+}
+
 void SeatRoles()
 {
     Expect(GearRoleForSeat(1, "tank") == GearRole::Tank, "a tank seat tanks");
@@ -796,6 +996,22 @@ void KeysAndJson()
 void TheAdapterSeams()
 {
     std::string const module = Read("src/mod_overseer.cpp");
+    std::size_t const repairStart = module.find("void RecordOperatorIntervention(");
+    std::size_t const repairEnd = repairStart == std::string::npos
+                                      ? std::string::npos
+                                      : module.find("\n}\n", repairStart);
+    std::string const repair = repairStart == std::string::npos || repairEnd == std::string::npos
+                                   ? std::string()
+                                   : module.substr(repairStart, repairEnd - repairStart);
+    Expect(repair.find("WriteOperatorRepairThoughtFromStore(") != std::string::npos,
+           "the store adapter uses the tested store-to-thought writer seam");
+    Expect(repair.find("RecordEvent(recipient, thought.kind.c_str(), thought.entry") !=
+               std::string::npos,
+           "the tested thought reaches the event queue for its recipient");
+    Expect(repair.find("extra.via = thought.via") != std::string::npos &&
+               repair.find("extra.source = thought.source") != std::string::npos,
+           "the durable event preserves operator provenance rather than own-action attribution");
+
     Expect(module.find("OverseerDecisions::LootRulesFor(") != std::string::npos,
            "the adapter sets each family group's loot rules");
     Expect(module.find("SetMasterLooterGuid(") != std::string::npos,
@@ -893,6 +1109,10 @@ int main()
     WhoCanDisenchantADrop();
     MandatedBindOnPickupRollsAreExclusive();
     AMandateEndsOnlyInTheNamedHands();
+    AnOperatorRepairIsAnAttributedIntervention();
+    AnOperatorAdditemWatchMarksOnlyTheOperatorVerb();
+    AWatchLivesOnlyWithinItsCommand();
+    TheStoreHooksPathWritesTheInterventionThought();
     SeatRoles();
     TheSteerSaysWhichGateTurnedARollAway();
     KeysAndJson();

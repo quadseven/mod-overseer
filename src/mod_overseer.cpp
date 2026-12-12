@@ -204,6 +204,7 @@
  */
 
 #include "AccountMgr.h"
+#include "AllCommandScript.h"
 #include "AuctionHouseMgr.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
@@ -403,6 +404,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -4522,6 +4524,75 @@ std::string LootSourceName(Player const* looter, ObjectGuid source)
     return "";
 }
 
+// THE OPERATOR'S OWN GRANT, NOTED (mod-overseer#964). The watch, the store
+// and the command's end pair up here. The pinned core hands every matched
+// dot-command to OnTryExecuteCommand (ChatCommand.cpp) before it runs, on the
+// thread that will run it; OverseerCommandScript notes there that the
+// operator's additem verb is in flight, and Player::StoreNewItem calls the
+// module's store hook on that same thread while it lands the item
+// (PlayerStorage.cpp), which is where the successful post-store record is
+// read. Neither moment proves anything alone: the store hook fires for every
+// earned store in the world, and a parsed command is not a grant. Together
+// they are the trusted producer the retired kind='gm' rows never were - a
+// record is written only when an operator's command actually put an item in a
+// character's bags, with the recipient, entry and count read off the item
+// that landed.
+//
+// The note is keyed by thread because the pairing is the same thread: the
+// command runs synchronously, so the store that belongs to it is the next
+// store on that thread or there is none, and a loot on a map thread never
+// sees it. The note's life is the command's: patches/
+// azerothcore-wotlk/0004 adds the invocation-scoped seam the pin is missing
+// (OnCommandStart, OnCommandCompleted), and OverseerCommandScript clears the
+// note in the completion hook at the command's end whatever the outcome. A
+// watched command that fails (a bad id, no room, an offline target) stores
+// nothing and its note dies with the command, so an earned store later on
+// the thread is attributed exactly as before; without that patch the note
+// survived a failed command until the window's edge
+// (OverseerDecisions::OperatorGrantWatchSeconds) and an earned store could
+// consume it - the hole the lead review of this branch confirmed, and the
+// reason the seam is a build dependency rather than a report. The window
+// stays as a backstop behind the clear, never the thing that ends a note.
+// The watch is audit-only in both directions: the hooks always answer true or
+// nothing, add no permission and veto nothing, and this module still grants
+// nothing (tests/test_natural_only.cpp).
+
+// The durable intervention thought. Roster-gated through RecordEvent like
+// every other recorded kind: the thought store exists for the roster's
+// characters, and a repair to a character off the roster is no more the
+// overseer's business than that character's loot is.
+void RecordOperatorIntervention(Player* recipient, Item* item, uint32 count)
+{
+    if (!recipient || !item)
+        return;
+    OverseerDecisions::OperatorWatchGrant const grant =
+        OverseerDecisions::OperatorTakeAdditemWatch(std::time(nullptr));
+    if (grant.invoker.empty())
+        return;
+    ItemTemplate const* proto = item->GetTemplate();
+    if (!proto)
+        return;
+    uint32 const itemGuid = item->GetGUID().GetCounter();
+    // This hook only ever runs inside the invocation, because the watch it
+    // consumes is cleared at the command's end whatever the outcome
+    // (patches/azerothcore-wotlk/0004) - a store later on the thread reads
+    // back an empty grant, composes no record and writes nothing.
+    OverseerDecisions::WriteOperatorRepairThoughtFromStore(
+        grant, recipient->GetName(), item->GetEntry(), count, itemGuid,
+        [&](OverseerDecisions::RepairThought const& thought)
+        {
+            EventExtra extra;
+            extra.subjectQuality = proto->Quality;
+            extra.subjectItemLevel = proto->ItemLevel;
+            extra.itemGuid = itemGuid;
+            extra.via = thought.via;
+            extra.source = thought.source;
+            OverseerDecisions::FitItemStoryColumn(extra.source);
+            RecordEvent(recipient, thought.kind.c_str(), thought.entry, proto->Name1,
+                        "granted by the operator", extra);
+        });
+}
+
 // Record a loot or a roll won. `via` is ItemVia::Loot, Need or Greed.
 void RecordItemLoot(Player* looter, Item* item, char const* via, std::string const& source)
 {
@@ -8578,6 +8649,13 @@ public:
     void OnPlayerStoreNewItem(Player* player, Item* item, uint32 count) override
     {
         NoteStoredItem(player, item, count);
+        // The post-store record of an operator's additem, when the command
+        // that ordered it is still in flight on this thread - which is the
+        // only time a note exists to take, because the completion hook
+        // (patches/azerothcore-wotlk/0004) clears it at the command's end
+        // whatever the outcome. Every other store reads back empty and is
+        // attributed exactly as before.
+        RecordOperatorIntervention(player, item, count);
     }
 
     // A LOOT (#567). Player::StoreLootItem calls this after the item is in the
@@ -96356,6 +96434,58 @@ public:
     }
 };
 
+// THE WATCH ON THE OPERATOR'S OWN VERB (mod-overseer#964). The pinned core
+// hands every matched dot-command to OnTryExecuteCommand before it runs, on
+// the thread that will run it (ChatCommand.cpp's dispatch), so that is the
+// moment an intervention's provenance is knowable; OnCommandCompleted -
+// which the pin does not carry and patches/azerothcore-wotlk/0004 adds,
+// dispatched around the invoker with its result - is the command's end.
+// Between the two the note's life is exactly the command's: the store that
+// belongs to the command consumes it while the invocation runs, the clear
+// takes whatever is left when the invoker returns, and a failed command's
+// note can never label an earned store. Audit-only, in both directions: the
+// pre-hook reads who is running additem and always answers true, the
+// completion answers true and vetoes nothing. Neither adds a permission - a
+// session the core would refuse is refused exactly as before - so a watched
+// command runs precisely as the core would have run it unwatched. The note is
+// consumed by a store in RecordOperatorIntervention, the only reader. See
+// docs/plans/964-operator-repair-thought.md.
+class OverseerCommandScript : public AllCommandScript
+{
+public:
+    OverseerCommandScript() : AllCommandScript("OverseerCommandScript") {}
+
+    bool OnTryExecuteCommand(ChatHandler& handler, std::string_view cmdStr) override
+    {
+        WorldSession* session = handler.GetSession();
+        if (OverseerDecisions::OperatorAdditemIsWatched(
+                std::string(cmdStr), handler.IsConsole(),
+                session && session->GetSecurity() >= SEC_GAMEMASTER))
+        {
+            std::string const invoker = handler.IsConsole()
+                ? std::string("console")
+                : (session && session->GetPlayer()
+                       ? std::string(session->GetPlayer()->GetName())
+                       : std::string("operator"));
+            OverseerDecisions::OperatorNoteAdditemWatch(invoker, std::time(nullptr));
+        }
+        // Audit-only: the answer is always yes, whatever was watched.
+        return true;
+    }
+
+    // The command's end, succeeded or not; the clear is unconditional, so no
+    // note outlives its invocation on this thread. A command vetoed after
+    // the note, or an invoker that never becomes visible, fires no
+    // completion - its note dies at the window instead, the backstop behind
+    // this clear.
+    bool OnCommandCompleted(ChatHandler& /*handler*/, std::string_view /*cmdStr*/,
+                            bool /*succeeded*/) override
+    {
+        OverseerDecisions::OperatorClearAdditemWatch();
+        return true;
+    }
+};
+
 void Addmod_overseerScripts()
 {
     // Install the crash trace before constructing scripts or starting module work.
@@ -96378,6 +96508,7 @@ void Addmod_overseerScripts()
     new OverseerAuraScript();
     new OverseerAuctionScript();
     new OverseerDatabaseScript();
+    new OverseerCommandScript();
     new OverseerFamilyCommandScript();
     new OverseerFamilyMenuScript();
 }
