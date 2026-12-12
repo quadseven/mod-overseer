@@ -95967,6 +95967,117 @@ std::vector<D::FamilyTalent> Talents(Player const* member)
     return talents;
 }
 
+// The Recipes facts (#1918). Whether a spell creates an item: any of its
+// three effects is the create item effect, the way the spell listing picks
+// out what a known craft makes.
+bool CreatesItem(uint32 spellId)
+{
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info)
+        return false;
+    for (uint8 i = 0; i < 3; ++i)
+        if (info->Effects[i].Effect == SPELL_EFFECT_CREATE_ITEM)
+            return true;
+    return false;
+}
+
+// A recipe's name: the item its first create-item effect makes, at the
+// realm's locale, English when it has none; the spell's own name when it
+// makes nothing the menu can read.
+std::string RecipeName(uint32 spellId, LocaleConstant locale)
+{
+    std::string name;
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+    if (!info)
+        return name;
+    for (uint8 i = 0; i < 3; ++i)
+        if (info->Effects[i].Effect == SPELL_EFFECT_CREATE_ITEM)
+            if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(info->Effects[i].ItemType))
+            {
+                name = ItemName(proto, locale);
+                break;
+            }
+    if (name.empty())
+    {
+        if (info->SpellName[locale] && *info->SpellName[locale])
+            name = info->SpellName[locale];
+        else if (info->SpellName[LOCALE_enUS])
+            name = info->SpellName[LOCALE_enUS];
+    }
+    return name;
+}
+
+// The first skill line ability row of every spell the member knows on one
+// skill line that creates an item, in the store's row order, the first row of
+// a spell winning. The picker's counts and the recipes pages both read this
+// one walk, so the two can never disagree.
+std::vector<SkillLineAbilityEntry const*> RecipeAbilities(Player const* member, uint32 skillLine)
+{
+    std::vector<SkillLineAbilityEntry const*> abilities;
+    std::set<uint32> seen;
+    for (uint32 i = 0; i < sSkillLineAbilityStore.GetNumRows(); ++i)
+    {
+        SkillLineAbilityEntry const* ability = sSkillLineAbilityStore.LookupEntry(i);
+        if (!ability || ability->SkillLine != skillLine)
+            continue;
+        if (!seen.insert(ability->Spell).second)
+            continue;
+        if (!member->HasSpell(ability->Spell) || !CreatesItem(ability->Spell))
+            continue;
+        abilities.push_back(ability);
+    }
+    return abilities;
+}
+
+// The member's professions: every skill line FamilyMenuIsProfession names,
+// with its own skill values read the way the Skills facts read theirs,
+// bonuses left out, and how many of its recipes the member knows. The member
+// is const, so the producer can only read it.
+std::vector<D::FamilyProfession> Professions(Player const* member)
+{
+    std::vector<D::FamilyProfession> professions;
+    uint8 const locale = sWorld->GetDefaultDbcLocale();
+    for (auto const& known : member->GetSkillStatusMap())
+    {
+        if (known.second.uState == SKILL_DELETED)
+            continue;
+        SkillLineEntry const* line = sSkillLineStore.LookupEntry(known.first);
+        if (!line || !D::FamilyMenuIsProfession(line->categoryId, known.first))
+            continue;
+        D::FamilyProfession profession;
+        profession.skillLine = known.first;
+        profession.category = line->categoryId;
+        if (line->name[locale] && *line->name[locale])
+            profession.name = line->name[locale];
+        else if (line->name[LOCALE_enUS])
+            profession.name = line->name[LOCALE_enUS];
+        profession.value = member->GetPureSkillValue(known.first);
+        profession.maxValue = member->GetPureMaxSkillValue(known.first);
+        profession.recipes = static_cast<std::uint32_t>(RecipeAbilities(member, known.first).size());
+        professions.push_back(profession);
+    }
+    return professions;
+}
+
+// One profession's known recipes: the spell ids and names, and the two ranks
+// of each skill line ability that the bands read, of the abilities the count
+// reads too. The member is const, so the producer can only read it.
+std::vector<D::FamilyRecipe> Recipes(Player const* member, uint32 skillLine)
+{
+    std::vector<D::FamilyRecipe> recipes;
+    uint8 const locale = sWorld->GetDefaultDbcLocale();
+    for (SkillLineAbilityEntry const* ability : RecipeAbilities(member, skillLine))
+    {
+        D::FamilyRecipe recipe;
+        recipe.spell = ability->Spell;
+        recipe.name = RecipeName(ability->Spell, static_cast<LocaleConstant>(locale));
+        recipe.trivialHigh = ability->TrivialSkillLineRankHigh;
+        recipe.trivialLow = ability->MinSkillLineRank;
+        recipes.push_back(recipe);
+    }
+    return recipes;
+}
+
 // The Bank slots: the bank's main slots, then each bank bag. The live
 // character holds its bank in memory from login, so this reads at any place.
 // The member is const, so the producer can only read it, and the backpack and
@@ -96030,6 +96141,25 @@ std::string Coloured(std::string const& text, uint32 quality)
     return std::string("|c") + hex + text + "|r";
 }
 
+// A recipe row's band colour: the four colours the spell listing prints, in
+// band order. A row with no band reads plain.
+std::string Banded(std::string const& text, uint32 band)
+{
+    switch (band)
+    {
+        case static_cast<uint32>(D::FamilyRecipeBand::Orange):
+            return std::string("|cffff8040") + text + "|r";
+        case static_cast<uint32>(D::FamilyRecipeBand::Yellow):
+            return std::string("|cffffff00") + text + "|r";
+        case static_cast<uint32>(D::FamilyRecipeBand::Green):
+            return std::string("|cff80be80") + text + "|r";
+        case static_cast<uint32>(D::FamilyRecipeBand::Grey):
+            return std::string("|cff808080") + text + "|r";
+        default:
+            return text;
+    }
+}
+
 // The Overview facts. The member is const, so the producer can only read it.
 // Free slots are the core's own count over the backpack and equipped bags the
 // Bags header walks, and broken pieces are counted from the Gear producer, so
@@ -96084,14 +96214,16 @@ void Send(Player* viewer, std::vector<Line> const& lines)
 // they lead somewhere. A plain row and the header re-show the same page.
 template <typename RowChoice>
 void ShowPage(Player* viewer, D::FamilyMenuPage const& page, D::FamilyMenuChoice here,
-              D::FamilyMenuChoice const& back, bool colour, RowChoice rowChoice)
+              D::FamilyMenuChoice const& back, D::FamilyMenuColour colour, RowChoice rowChoice)
 {
     here.page = page.page;
     std::vector<Line> lines;
     lines.push_back(Line{GOSSIP_ICON_CHAT, page.header, here});
     for (D::FamilyMenuRow const& row : page.rows)
     {
-        std::string const text = colour ? Coloured(row.text, row.tag) : row.text;
+        std::string const text = colour == D::FamilyMenuColour::Quality ? Coloured(row.text, row.tag)
+                                 : colour == D::FamilyMenuColour::Band ? Banded(row.text, row.tag)
+                                                                    : row.text;
         if (row.key)
             lines.push_back(Line{GOSSIP_ICON_TALK, text, rowChoice(row)});
         else
@@ -96154,7 +96286,7 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
         for (D::FamilyMenuMember const& member : Members(viewer))
             rows.push_back(D::FamilyMenuMemberRow(member));
         D::FamilyMenuPage const page = D::FamilyMenuBuildPage("Your family", rows, choice.page, false);
-        ShowPage(viewer, page, choice, MEMBER_LIST, false, [](D::FamilyMenuRow const& row)
+        ShowPage(viewer, page, choice, MEMBER_LIST, D::FamilyMenuColour::Plain, [](D::FamilyMenuRow const& row)
         {
             return D::FamilyMenuChoice{row.key, D::FamilyMenuSection::Sections, 0, 0};
         });
@@ -96177,7 +96309,7 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             std::string const title =
                 D::FamilyMenuMemberText(target->GetName(), target->GetLevel(), target->getClass());
             D::FamilyMenuPage const page = D::FamilyMenuBuildPage(title, D::FamilyMenuSectionRows(), choice.page, true);
-            ShowPage(viewer, page, choice, MEMBER_LIST, false, [&choice](D::FamilyMenuRow const& row)
+            ShowPage(viewer, page, choice, MEMBER_LIST, D::FamilyMenuColour::Plain, [&choice](D::FamilyMenuRow const& row)
             {
                 return D::FamilyMenuChoice{choice.member, static_cast<D::FamilyMenuSection>(row.key), 0, 0};
             });
@@ -96189,7 +96321,7 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             D::FamilyMenuPage const page =
                 D::FamilyMenuBuildPage(D::FamilyMenuOverviewTitle(target->GetName()),
                                        D::FamilyMenuOverviewRows(OverviewFacts(target, locale)), choice.page, true);
-            ShowPage(viewer, page, choice, sections, false, [&choice](D::FamilyMenuRow const&) { return choice; });
+            ShowPage(viewer, page, choice, sections, D::FamilyMenuColour::Plain, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
         case D::FamilyMenuSection::Skills:
@@ -96197,7 +96329,7 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             std::vector<D::FamilyMenuRow> const rows = D::FamilyMenuSkillRows(Skills(target));
             D::FamilyMenuPage const page = D::FamilyMenuBuildPage(D::FamilyMenuSkillsTitle(target->GetName(), rows.size()),
                                                                   rows, choice.page, true);
-            ShowPage(viewer, page, choice, sections, false, [&choice](D::FamilyMenuRow const&) { return choice; });
+            ShowPage(viewer, page, choice, sections, D::FamilyMenuColour::Plain, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
         case D::FamilyMenuSection::Bags:
@@ -96208,7 +96340,7 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             std::vector<D::FamilyMenuRow> const rows = BagRows(target, locale, used, slots);
             D::FamilyMenuPage const page =
                 D::FamilyMenuBuildPage(D::FamilyMenuBagsTitle(target->GetName(), used, slots), rows, choice.page, true);
-            ShowPage(viewer, page, choice, sections, true, [&choice](D::FamilyMenuRow const&) { return choice; });
+            ShowPage(viewer, page, choice, sections, D::FamilyMenuColour::Quality, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
         case D::FamilyMenuSection::Bank:
@@ -96218,7 +96350,7 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             D::FamilyBankTally const tally = D::FamilyMenuBankCount(slots, target->GetBankBagSlotCount());
             D::FamilyMenuPage const page = D::FamilyMenuBuildPage(D::FamilyMenuBankTitle(target->GetName(), tally),
                                                                   D::FamilyMenuBankRows(slots), choice.page, true);
-            ShowPage(viewer, page, choice, sections, true, [&choice](D::FamilyMenuRow const&) { return choice; });
+            ShowPage(viewer, page, choice, sections, D::FamilyMenuColour::Quality, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
         case D::FamilyMenuSection::Gear:
@@ -96227,7 +96359,7 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             std::vector<D::FamilyGearSlot> const slots = GearSlots(target, locale);
             D::FamilyMenuPage const page = D::FamilyMenuBuildPage(D::FamilyMenuGearTitle(target->GetName(), slots),
                                                                   D::FamilyMenuGearRows(slots), choice.page, true);
-            ShowPage(viewer, page, choice, sections, true, [&choice](D::FamilyMenuRow const&) { return choice; });
+            ShowPage(viewer, page, choice, sections, D::FamilyMenuColour::Quality, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
         case D::FamilyMenuSection::Talents:
@@ -96236,7 +96368,7 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             D::FamilyMenuPage const page = D::FamilyMenuBuildPage(
                 D::FamilyMenuTalentsTitle(target->GetName(), D::FamilyMenuTalentTotals(talents)),
                 D::FamilyMenuTalentRows(target->getClass(), talents, target->GetFreeTalentPoints()), choice.page, true);
-            ShowPage(viewer, page, choice, sections, false, [&choice](D::FamilyMenuRow const&) { return choice; });
+            ShowPage(viewer, page, choice, sections, D::FamilyMenuColour::Plain, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
         case D::FamilyMenuSection::Quests:
@@ -96245,7 +96377,22 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             D::FamilyMenuPage const page =
                 D::FamilyMenuBuildPage(D::FamilyMenuQuestsTitle(target->GetName(), static_cast<unsigned>(rows.size())),
                                        rows, choice.page, true);
-            ShowPage(viewer, page, choice, sections, false, [&choice](D::FamilyMenuRow const&) { return choice; });
+            ShowPage(viewer, page, choice, sections, D::FamilyMenuColour::Plain, [&choice](D::FamilyMenuRow const&) { return choice; });
+            return;
+        }
+        case D::FamilyMenuSection::Recipes:
+        {
+            std::vector<D::FamilyProfession> const professions = Professions(target);
+            std::vector<D::FamilyRecipe> const recipes = choice.subKey == D::FAMILY_MENU_RECIPES_PICKER
+                                                             ? std::vector<D::FamilyRecipe>{}
+                                                             : Recipes(target, choice.subKey);
+            D::FamilyMenuPage const page = D::FamilyMenuRecipesPage(target->GetName(), professions, recipes,
+                                                                    choice.subKey, choice.page);
+            ShowPage(viewer, page, choice, D::FamilyMenuRecipesBack(choice.member, choice.subKey),
+                     D::FamilyMenuColour::Band, [&choice](D::FamilyMenuRow const& row)
+            {
+                return D::FamilyMenuChoice{choice.member, D::FamilyMenuSection::Recipes, row.key, 0};
+            });
             return;
         }
         default:

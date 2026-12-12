@@ -62,6 +62,7 @@ enum class FamilyMenuSection : std::uint8_t
     Skills = 7,    // one member's skills
     Talents = 8,   // one member's talent trees and learned talents
     Quests = 9,    // one member's quest log
+    Recipes = 10,  // one member's professions and their known recipes
     Close = 255,   // dismiss the window
 };
 
@@ -87,6 +88,7 @@ inline bool FamilyMenuSectionKnown(std::uint32_t value)
         case static_cast<std::uint32_t>(FamilyMenuSection::Skills):
         case static_cast<std::uint32_t>(FamilyMenuSection::Talents):
         case static_cast<std::uint32_t>(FamilyMenuSection::Quests):
+        case static_cast<std::uint32_t>(FamilyMenuSection::Recipes):
         case static_cast<std::uint32_t>(FamilyMenuSection::Close):
             return true;
         default:
@@ -152,6 +154,15 @@ struct FamilyMenuRow
     std::string text;
     std::uint32_t tag{0};
     std::uint32_t key{0};
+};
+
+// How a page colours its rows: plain, by item quality (Bags, Bank, Gear), or
+// by a recipe's difficulty band (Recipes).
+enum class FamilyMenuColour : std::uint8_t
+{
+    Plain,
+    Quality,
+    Band,
 };
 
 struct FamilyMenuPage
@@ -275,6 +286,7 @@ inline std::vector<FamilyMenuRow> FamilyMenuSectionRows()
         FamilyMenuRow{"Gear", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)},
         FamilyMenuRow{"Talents", 0, static_cast<std::uint32_t>(FamilyMenuSection::Talents)},
         FamilyMenuRow{"Quests", 0, static_cast<std::uint32_t>(FamilyMenuSection::Quests)},
+        FamilyMenuRow{"Recipes", 0, static_cast<std::uint32_t>(FamilyMenuSection::Recipes)},
     };
 }
 
@@ -718,6 +730,231 @@ inline std::vector<FamilyMenuRow> FamilyMenuTalentRows(int classId, std::vector<
 inline std::string FamilyMenuTalentsTitle(std::string const& member, FamilyTalentTotals const& totals)
 {
     return member + "'s talents: " + std::to_string(totals.spent) + " spent";
+}
+
+// THE RECIPES SECTION (#1918). First a picker of the member's professions with
+// a recipe count each, then one profession's known recipes, paged, each tagged
+// with its difficulty band against the member's current skill, orange first.
+// The profession travels in the encoded sub-key, so the picker and its pages
+// need no per-viewer state. The bands are the thresholds the bot module's
+// spell listing prints: the skill line ability's trivial high and low ranks
+// against the current skill value.
+
+// The sub-key that carries the picker. A profession carries its member's own
+// skill line id, which fits the 12-bit sub-key field.
+constexpr std::uint32_t FAMILY_MENU_RECIPES_PICKER = 0;
+
+// The four bands, numbered in the order a rising skill gains them, so a row's
+// tag carries its band and 0 stays a plain row.
+enum class FamilyRecipeBand : std::uint32_t
+{
+    Orange = 1,
+    Yellow = 2,
+    Green = 3,
+    Grey = 4,
+};
+
+// The band a recipe reads at the member's current skill: the spell listing's
+// thresholds and its integer arithmetic, unsigned division included. Grey at
+// the trivial high rank, green at the midpoint of the trivial high and low
+// ranks, yellow at the low rank, orange below.
+inline FamilyRecipeBand FamilyMenuRecipeBand(std::uint32_t trivialHigh, std::uint32_t trivialLow,
+                                             std::uint32_t skill)
+{
+    if (skill >= trivialHigh)
+        return FamilyRecipeBand::Grey;
+    if (skill >= (trivialHigh + trivialLow) / 2)
+        return FamilyRecipeBand::Green;
+    if (skill >= trivialLow)
+        return FamilyRecipeBand::Yellow;
+    return FamilyRecipeBand::Orange;
+}
+
+// One profession of the member as the adapter reads it: its skill line id,
+// its name, its category in the skill line store, the member's current and
+// maximum skill in it, and how many of its recipes the member knows.
+struct FamilyProfession
+{
+    std::uint32_t skillLine{0};
+    std::string name;
+    int category{0};
+    std::uint32_t value{0};
+    std::uint32_t maxValue{0};
+    std::uint32_t recipes{0};
+};
+
+// One known recipe as the adapter reads it: its spell id, its name, and the
+// two ranks of its skill line ability that the bands read: the trivial high
+// rank where it turns grey, and the low rank where yellow ends.
+struct FamilyRecipe
+{
+    std::uint32_t spell{0};
+    std::string name;
+    std::uint32_t trivialHigh{0};
+    std::uint32_t trivialLow{0};
+};
+
+// The skill line categories that carry professions, as the skill line store
+// spells them, and the three secondary professions the core keeps in the
+// secondary category beside Riding and the other secondaries.
+constexpr int FAMILY_MENU_SKILL_CATEGORY_PROFESSION = 11;
+constexpr std::uint32_t FAMILY_MENU_SKILL_FIRST_AID = 129;
+constexpr std::uint32_t FAMILY_MENU_SKILL_COOKING = 185;
+constexpr std::uint32_t FAMILY_MENU_SKILL_FISHING = 356;
+
+// Whether a skill line is one of the member's professions the picker lists:
+// every primary profession, and the three secondary professions. This is the
+// mapping the Professions section reads too, so the two sections can never
+// disagree about what a member's professions are.
+inline bool FamilyMenuIsProfession(int category, std::uint32_t skillLine)
+{
+    if (category == FAMILY_MENU_SKILL_CATEGORY_PROFESSION)
+        return true;
+    if (category == FAMILY_MENU_SKILL_CATEGORY_SECONDARY)
+        return skillLine == FAMILY_MENU_SKILL_FIRST_AID || skillLine == FAMILY_MENU_SKILL_COOKING ||
+               skillLine == FAMILY_MENU_SKILL_FISHING;
+    return false;
+}
+
+// The group a profession is listed in: 0 for the primary professions, 1 for
+// the secondary ones, 2 for the rest.
+inline int FamilyMenuProfessionGroup(int category)
+{
+    if (category == FAMILY_MENU_SKILL_CATEGORY_PROFESSION)
+        return 0;
+    if (category == FAMILY_MENU_SKILL_CATEGORY_SECONDARY)
+        return 1;
+    return 2;
+}
+
+// One picker row: the profession's name, its current over its maximum skill,
+// and its recipe count. The values and the count are kept when a long name is
+// cut. Choosing it opens that profession's recipes; the skill line id travels
+// in the sub-key.
+inline FamilyMenuRow FamilyMenuProfessionRow(FamilyProfession const& profession)
+{
+    std::string const suffix = " " + std::to_string(profession.value) + " / " +
+                               std::to_string(profession.maxValue) + ", " +
+                               std::to_string(profession.recipes) +
+                               (profession.recipes == 1 ? " recipe" : " recipes");
+    std::size_t const room = FAMILY_MENU_ROW_WIDTH > suffix.size() ? FAMILY_MENU_ROW_WIDTH - suffix.size() : 0;
+    return FamilyMenuRow{FamilyMenuTruncate(profession.name, room) + suffix, 0, profession.skillLine};
+}
+
+// The picker's rows: primary professions first, then the secondary ones, then
+// the rest, each group by name, then by skill line id, so the order never
+// depends on the order the skill map hands over. A profession with no name is
+// not listed.
+inline std::vector<FamilyMenuRow> FamilyMenuProfessionRows(std::vector<FamilyProfession> professions)
+{
+    professions.erase(std::remove_if(professions.begin(), professions.end(),
+                                     [](FamilyProfession const& profession) { return profession.name.empty(); }),
+                      professions.end());
+    std::sort(professions.begin(), professions.end(), [](FamilyProfession const& a, FamilyProfession const& b)
+    {
+        int const groupA = FamilyMenuProfessionGroup(a.category);
+        int const groupB = FamilyMenuProfessionGroup(b.category);
+        if (groupA != groupB)
+            return groupA < groupB;
+        if (a.name != b.name)
+            return a.name < b.name;
+        return a.skillLine < b.skillLine;
+    });
+    std::vector<FamilyMenuRow> rows;
+    for (FamilyProfession const& profession : professions)
+        rows.push_back(FamilyMenuProfessionRow(profession));
+    return rows;
+}
+
+// The recipes the member knows in all, as the picker's title counts them.
+inline std::uint32_t FamilyMenuRecipeCount(std::vector<FamilyProfession> const& professions)
+{
+    std::uint32_t total = 0;
+    for (FamilyProfession const& profession : professions)
+        total += profession.recipes;
+    return total;
+}
+
+// One recipe row: the recipe's name, with its band as the tag for the adapter
+// to colour by.
+inline FamilyMenuRow FamilyMenuRecipeRow(FamilyRecipe const& recipe, std::uint32_t skill)
+{
+    std::uint32_t const band = static_cast<std::uint32_t>(FamilyMenuRecipeBand(recipe.trivialHigh, recipe.trivialLow, skill));
+    return FamilyMenuRow{FamilyMenuTruncate(recipe.name), band, 0};
+}
+
+// One profession's rows: orange first, then yellow, green and grey, each band
+// by name, then by spell id, so the order never depends on the order the skill
+// line ability store hands over. A recipe with no name is not listed, and two
+// rows never carry one spell id.
+inline std::vector<FamilyMenuRow> FamilyMenuRecipeRows(std::vector<FamilyRecipe> recipes, std::uint32_t skill)
+{
+    recipes.erase(std::remove_if(recipes.begin(), recipes.end(),
+                                 [](FamilyRecipe const& recipe) { return recipe.name.empty(); }),
+                  recipes.end());
+    std::sort(recipes.begin(), recipes.end(), [](FamilyRecipe const& a, FamilyRecipe const& b)
+    {
+        if (a.spell != b.spell)
+            return a.spell < b.spell;
+        if (a.trivialHigh != b.trivialHigh)
+            return a.trivialHigh < b.trivialHigh;
+        return a.trivialLow < b.trivialLow;
+    });
+    recipes.erase(std::unique(recipes.begin(), recipes.end(),
+                              [](FamilyRecipe const& a, FamilyRecipe const& b) { return a.spell == b.spell; }),
+                  recipes.end());
+    std::sort(recipes.begin(), recipes.end(), [skill](FamilyRecipe const& a, FamilyRecipe const& b)
+    {
+        std::uint32_t const bandA = static_cast<std::uint32_t>(FamilyMenuRecipeBand(a.trivialHigh, a.trivialLow, skill));
+        std::uint32_t const bandB = static_cast<std::uint32_t>(FamilyMenuRecipeBand(b.trivialHigh, b.trivialLow, skill));
+        if (bandA != bandB)
+            return bandA < bandB;
+        if (a.name != b.name)
+            return a.name < b.name;
+        return a.spell < b.spell;
+    });
+    std::vector<FamilyMenuRow> rows;
+    for (FamilyRecipe const& recipe : recipes)
+        rows.push_back(FamilyMenuRecipeRow(recipe, skill));
+    return rows;
+}
+
+// The picker's title: whose recipes, and how many the member knows in all.
+inline std::string FamilyMenuRecipesTitle(std::string const& member, std::uint32_t recipes)
+{
+    return member + "'s recipes: " + std::to_string(recipes) + " known";
+}
+
+// One profession's title: whose recipes of which profession, and how many.
+inline std::string FamilyMenuProfessionTitle(std::string const& member, FamilyProfession const& profession)
+{
+    return member + "'s " + profession.name + ": " + std::to_string(profession.recipes) + " recipes";
+}
+
+// One page of the Recipes section. The picker when the sub-key carries no
+// profession of the member, its own sub-key included, so a stale or forged
+// choice reads as the picker rather than as some other profession; that
+// profession's recipes otherwise.
+inline FamilyMenuPage FamilyMenuRecipesPage(std::string const& member,
+                                            std::vector<FamilyProfession> const& professions,
+                                            std::vector<FamilyRecipe> const& recipes, std::uint32_t subKey,
+                                            std::uint32_t page)
+{
+    for (FamilyProfession const& profession : professions)
+        if (profession.skillLine == subKey)
+            return FamilyMenuBuildPage(FamilyMenuProfessionTitle(member, profession),
+                                       FamilyMenuRecipeRows(recipes, profession.value), page, true);
+    return FamilyMenuBuildPage(FamilyMenuRecipesTitle(member, FamilyMenuRecipeCount(professions)),
+                               FamilyMenuProfessionRows(professions), page, true);
+}
+
+// The choice Back leads to in the Recipes section: one profession's recipes
+// go back to the picker, and the picker goes back to the section list.
+inline FamilyMenuChoice FamilyMenuRecipesBack(std::uint32_t member, std::uint32_t subKey)
+{
+    if (subKey == FAMILY_MENU_RECIPES_PICKER)
+        return FamilyMenuChoice{member, FamilyMenuSection::Sections, 0, 0};
+    return FamilyMenuChoice{member, FamilyMenuSection::Recipes, FAMILY_MENU_RECIPES_PICKER, 0};
 }
 
 // THE BANK SECTION (#1893). Every item in the bank's main slots, then every
