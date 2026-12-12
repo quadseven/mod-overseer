@@ -181,14 +181,14 @@ void Encoding()
           Refused({42, FamilyMenuSection::Bags, FAMILY_MENU_MAX_SUB_KEY + 1, 0}));
     Check("a page past its field is rejected, not wrapped",
           Refused({42, FamilyMenuSection::Bags, 0, FAMILY_MENU_MAX_PAGE + 1}));
-    Check("an unknown section is rejected", Refused({42, static_cast<FamilyMenuSection>(9), 0, 0}));
+    Check("an unknown section is rejected", Refused({42, static_cast<FamilyMenuSection>(10), 0, 0}));
     Check("a member's page with no member is rejected", Refused({0, FamilyMenuSection::Bags, 0, 0}));
     Check("the member list carrying a member is rejected", Refused({42, FamilyMenuSection::Members, 0, 0}));
     Check("Close carrying a page is rejected", Refused({0, FamilyMenuSection::Close, 0, 1}));
 
     FamilyMenuChoice untouched{9, FamilyMenuSection::Sections, 0, 0};
     Check("an action with section 0 is rejected", !FamilyMenuUnpack(42, 0, untouched));
-    Check("an action with an unknown section is rejected", !FamilyMenuUnpack(42, 9u << 24, untouched));
+    Check("an action with an unknown section is rejected", !FamilyMenuUnpack(42, 10u << 24, untouched));
     Check("a Bags action with sender 0 is rejected", !FamilyMenuUnpack(0, 3u << 24, untouched));
     Check("a member-list action with a sender is rejected", !FamilyMenuUnpack(42, 1u << 24, untouched));
     Check("a Close action with a page is rejected", !FamilyMenuUnpack(0, (255u << 24) | 1u, untouched));
@@ -235,10 +235,15 @@ void Members()
 
     std::vector<FamilyMenuRow> const sections = FamilyMenuSectionRows();
     bool bags = false;
+    bool quests = false;
     for (FamilyMenuRow const& section : sections)
+    {
         if (section.text == "Bags" && section.key == static_cast<std::uint32_t>(FamilyMenuSection::Bags))
             bags = true;
-    Check("the section list has Bags, and choosing it opens the Bags section", bags);
+        if (section.text == "Quests" && section.key == static_cast<std::uint32_t>(FamilyMenuSection::Quests))
+            quests = true;
+    }
+    Check("the section list has Bags and Quests, and choosing them opens their sections", bags && quests);
 }
 
 void Gate()
