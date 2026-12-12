@@ -128,7 +128,7 @@ WHAT THIS DOES NOT FIX (DELIBERATELY OUT OF SCOPE)
 returns for anything already in the bot's `attackers` list before its
 level-diff and elite checks run, so level/elite filtering is bypassed once a
 bot is already engaged. That is a real, separate gap - the existing flee
-backstop (infra#2928) already partially covers "already fighting something
+backstop (a private design note) already partially covers "already fighting something
 dangerous" - but it is not this patch's target and is not touched here. This
 patch is scoped to the ROOT CAUSE of the reported incident: the unbounded
 random walk that put an under-20 family in Burning Steppes with nothing

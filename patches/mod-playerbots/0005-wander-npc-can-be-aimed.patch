@@ -1,6 +1,6 @@
 Subject: [PATCH] new rpg: WANDER_NPC can be aimed at a named NPC
 
-infra#2783. The family can walk to a quest objective and nowhere else. Not a
+Aimed wander (private design note). The family can walk to a quest objective and nowhere else. Not a
 trainer, not a vendor, not a repair NPC, not a bank, not the guild-charter
 petitioner, not the tabard designer. That one gap is what blocks #2757
 (professions), #2829/#2830 (crafting and materials), #2831 (the guild) and the

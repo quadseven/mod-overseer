@@ -1,6 +1,6 @@
 Subject: [PATCH] quest POI: allow a cross-zone quest turn-in
 
-infra#2801. Bots stood around with finished quests they could never hand in,
+Private note. Bots stood around with finished quests they could never hand in,
 and it was never a pathfinding failure - they never attempted to move at all.
 
 `NewRpgDoQuestAction::DoCompletedQuest` asks `GetQuestPOIPosAndObjectiveIdx`
