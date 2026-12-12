@@ -68,6 +68,16 @@ FamilyRecipe Recipe(std::uint32_t spell, std::string const& name, std::uint32_t 
     return recipe;
 }
 
+// The bands' tag numbers are a wire contract with the viewer, so the test
+// pins them here as its own documented oracle and never reads a tag number
+// from the enum under test: 1 orange, 2 yellow, 3 green, 4 grey, the spell
+// listing's four colours in the order a rising skill gains them, with 0 left
+// for a plain row, as the header's band block documents.
+constexpr std::uint32_t BAND_ORANGE = 1;
+constexpr std::uint32_t BAND_YELLOW = 2;
+constexpr std::uint32_t BAND_GREEN = 3;
+constexpr std::uint32_t BAND_GREY = 4;
+
 // A fixed reading of professions, in the scrambled order a skill map hands
 // it over: three primaries and the three secondary professions.
 std::vector<FamilyProfession> Professions()
@@ -117,17 +127,16 @@ void Band()
               FamilyMenuRecipeBand(40, 40, 39) == FamilyRecipeBand::Orange);
 
     // The bands are numbered in the order a rising skill gains them, and a
-    // row's tag carries its band.
+    // row's tag carries its band: both read against the documented numbers
+    // above, never against the enum under test.
     Check("the bands are numbered in the order a skill gains them",
-          static_cast<std::uint32_t>(FamilyRecipeBand::Orange) == 1 &&
-              static_cast<std::uint32_t>(FamilyRecipeBand::Yellow) == 2 &&
-              static_cast<std::uint32_t>(FamilyRecipeBand::Green) == 3 &&
-              static_cast<std::uint32_t>(FamilyRecipeBand::Grey) == 4);
+          static_cast<std::uint32_t>(FamilyRecipeBand::Orange) == BAND_ORANGE &&
+              static_cast<std::uint32_t>(FamilyRecipeBand::Yellow) == BAND_YELLOW &&
+              static_cast<std::uint32_t>(FamilyRecipeBand::Green) == BAND_GREEN &&
+              static_cast<std::uint32_t>(FamilyRecipeBand::Grey) == BAND_GREY);
     Check("a recipe row's tag carries its band",
-          FamilyMenuRecipeRow(Recipe(1, "Rough Hammer", 120, 75), 75).tag ==
-                  static_cast<std::uint32_t>(FamilyRecipeBand::Yellow) &&
-              FamilyMenuRecipeRow(Recipe(2, "Heavy Grindstone", 200, 150), 75).tag ==
-                  static_cast<std::uint32_t>(FamilyRecipeBand::Orange));
+          FamilyMenuRecipeRow(Recipe(1, "Rough Hammer", 120, 75), 75).tag == BAND_YELLOW &&
+              FamilyMenuRecipeRow(Recipe(2, "Heavy Grindstone", 200, 150), 75).tag == BAND_ORANGE);
     Check("a recipe row is a plain row", FamilyMenuRecipeRow(Recipe(1, "Rough Hammer", 120, 75), 75).key == 0);
 
     // The page colour modes live in the pure header too, distinct so the
@@ -227,7 +236,8 @@ void RecipeRows()
     if (rows.size() == 4)
     {
         Check("the rows come out orange, yellow, green, grey",
-              rows[0].tag == 1 && rows[1].tag == 2 && rows[2].tag == 3 && rows[3].tag == 4);
+              rows[0].tag == BAND_ORANGE && rows[1].tag == BAND_YELLOW && rows[2].tag == BAND_GREEN &&
+                  rows[3].tag == BAND_GREY);
     }
 
     std::vector<FamilyMenuRow> const again = FamilyMenuRecipeRows(
@@ -264,8 +274,7 @@ void RecipeRows()
         FamilyMenuRecipeRows({Recipe(7, "Twin", 100, 50), Recipe(7, "Twin", 50, 25)}, skill);
     Check("one spell makes one row", deduped.size() == 1);
     if (deduped.size() == 1)
-        Check("the kept thresholds are the lower pair, so the band reads grey",
-              deduped[0].tag == static_cast<std::uint32_t>(FamilyRecipeBand::Grey));
+        Check("the kept thresholds are the lower pair, so the band reads grey", deduped[0].tag == BAND_GREY);
 
     Check("a recipe with no name is not listed",
           FamilyMenuRecipeRows({Recipe(1, "", 100, 50), Recipe(2, "Rough Hammer", 120, 75)}, skill).size() == 1);
@@ -341,9 +350,8 @@ void Page()
           page.header == "Alpha's Cooking: 3 recipes, page 1 of 1");
     Check("the page bands its rows against the profession's own skill",
           page.rows.size() == 3 && page.rows[0].text == "Smoked Bear Meat" &&
-              page.rows[0].tag == static_cast<std::uint32_t>(FamilyRecipeBand::Orange) &&
-              page.rows[1].text == "Boiled Clams" &&
-              page.rows[1].tag == static_cast<std::uint32_t>(FamilyRecipeBand::Yellow));
+              page.rows[0].tag == BAND_ORANGE && page.rows[1].text == "Boiled Clams" &&
+              page.rows[1].tag == BAND_YELLOW);
     Check("the page has Back", page.back && page.close);
 
     // A sub-key the member does not have, its own included, reads as the

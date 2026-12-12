@@ -744,8 +744,9 @@ inline std::string FamilyMenuTalentsTitle(std::string const& member, FamilyTalen
 // skill line id, which fits the 12-bit sub-key field.
 constexpr std::uint32_t FAMILY_MENU_RECIPES_PICKER = 0;
 
-// The four bands, numbered in the order a rising skill gains them, so a row's
-// tag carries its band and 0 stays a plain row.
+// The four bands, numbered in the order a rising skill gains them: 1 orange,
+// 2 yellow, 3 green, 4 grey, so a row's tag carries its band and 0 stays a
+// plain row.
 enum class FamilyRecipeBand : std::uint32_t
 {
     Orange = 1,
