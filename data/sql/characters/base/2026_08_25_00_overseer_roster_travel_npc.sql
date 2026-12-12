@@ -1,4 +1,4 @@
--- Where the overseer wants this character to WALK TO (infra#2783).
+-- Where the overseer wants this character to WALK TO .
 --
 -- WHAT THIS UNBLOCKS. Before this column the family could walk to a quest
 -- objective and nowhere else. Not a trainer, not a vendor, not a repair NPC,

@@ -414,7 +414,7 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
         return false;
     auto& data = *dataPtr;
 
-    // infra#2783: AN AIMED WANDER. `npcEntry` is only ever set by a caller that
+    // NOTE: AN AIMED WANDER. `npcEntry` is only ever set by a caller that
     // named the NPC (NewRpgInfo::ChangeToWanderNpc(entry, pos)); a wander the
     // bot chose for itself leaves it 0 and falls straight through to the block
     // below, byte for byte the behaviour this status always had.

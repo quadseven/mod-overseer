@@ -1,6 +1,6 @@
 Subject: [PATCH] quest POI: an unloaded grid is not a bad destination
 
-infra#2801 follow-on. Patch 0003 raised the turn-in POI cap to 5000 and dropped
+Private note (follow-on). Patch 0003 raised the turn-in POI cap to 5000 and dropped
 the zone check so a quest could be handed in one zone away. It was correct and
 it was not enough: every such POI was still discarded, silently, one filter
 further down.
