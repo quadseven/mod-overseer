@@ -156,6 +156,15 @@ struct FamilyMenuRow
     std::uint32_t key{0};
 };
 
+// How a page colours its rows: plain, by item quality (Bags, Bank, Gear), or
+// by a recipe's difficulty band (Recipes).
+enum class FamilyMenuColour : std::uint8_t
+{
+    Plain,
+    Quality,
+    Band,
+};
+
 struct FamilyMenuPage
 {
     std::string header;

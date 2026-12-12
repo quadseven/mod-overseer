@@ -129,6 +129,12 @@ void Band()
               FamilyMenuRecipeRow(Recipe(2, "Heavy Grindstone", 200, 150), 75).tag ==
                   static_cast<std::uint32_t>(FamilyRecipeBand::Orange));
     Check("a recipe row is a plain row", FamilyMenuRecipeRow(Recipe(1, "Rough Hammer", 120, 75), 75).key == 0);
+
+    // The page colour modes live in the pure header too, distinct so the
+    // adapter's page builder can switch on them.
+    Check("the page colour modes are plain, quality and band",
+          FamilyMenuColour::Plain != FamilyMenuColour::Quality && FamilyMenuColour::Quality != FamilyMenuColour::Band &&
+              FamilyMenuColour::Plain != FamilyMenuColour::Band);
 }
 
 void ProfessionLines()

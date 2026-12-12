@@ -96141,15 +96141,6 @@ std::string Coloured(std::string const& text, uint32 quality)
     return std::string("|c") + hex + text + "|r";
 }
 
-// How a page colours its rows: plain, by item quality (Bags, Bank, Gear), or
-// by a recipe's difficulty band (Recipes).
-enum class FamilyMenuColour : uint8
-{
-    Plain,
-    Quality,
-    Band,
-};
-
 // A recipe row's band colour: the four colours the spell listing prints, in
 // band order. A row with no band reads plain.
 std::string Banded(std::string const& text, uint32 band)
@@ -96223,15 +96214,15 @@ void Send(Player* viewer, std::vector<Line> const& lines)
 // they lead somewhere. A plain row and the header re-show the same page.
 template <typename RowChoice>
 void ShowPage(Player* viewer, D::FamilyMenuPage const& page, D::FamilyMenuChoice here,
-              D::FamilyMenuChoice const& back, FamilyMenuColour colour, RowChoice rowChoice)
+              D::FamilyMenuChoice const& back, D::FamilyMenuColour colour, RowChoice rowChoice)
 {
     here.page = page.page;
     std::vector<Line> lines;
     lines.push_back(Line{GOSSIP_ICON_CHAT, page.header, here});
     for (D::FamilyMenuRow const& row : page.rows)
     {
-        std::string const text = colour == FamilyMenuColour::Quality ? Coloured(row.text, row.tag)
-                                 : colour == FamilyMenuColour::Band ? Banded(row.text, row.tag)
+        std::string const text = colour == D::FamilyMenuColour::Quality ? Coloured(row.text, row.tag)
+                                 : colour == D::FamilyMenuColour::Band ? Banded(row.text, row.tag)
                                                                     : row.text;
         if (row.key)
             lines.push_back(Line{GOSSIP_ICON_TALK, text, rowChoice(row)});
