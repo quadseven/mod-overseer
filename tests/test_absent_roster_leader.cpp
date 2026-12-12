@@ -26,21 +26,27 @@ void Check(char const* name, bool ok)
 
 int main()
 {
-    FamilyLeadership const absent = DecideFamilyLeadership(false, false, false);
+    FamilyLeadership const absent = DecideFamilyLeadership(false, false, false, false);
     Check("an absent head leaves nobody leading", absent.leader == FamilyLeader::None);
     Check("an absent head holds the family", absent.holdFollowers);
     Check("an absent head grants no follower new rpg", !absent.grantNewRpg);
 
-    FamilyLeadership const promoted = DecideFamilyLeadership(true, false, false);
+    FamilyLeadership const promoted = DecideFamilyLeadership(true, false, false, false);
     Check("a server-promoted member is not the leader", promoted.leader == FamilyLeader::None);
     Check("a server-promoted member gets no new rpg", !promoted.grantNewRpg);
 
-    FamilyLeadership const present = DecideFamilyLeadership(true, true, false);
+    FamilyLeadership const present = DecideFamilyLeadership(true, true, false, false);
     Check("the head leads when present", present.leader == FamilyLeader::RosterLeader);
     Check("the head's family is not held", !present.holdFollowers);
     Check("the head is granted new rpg when it lacks it", present.grantNewRpg);
     Check("a head that carries new rpg is not granted it again",
-          !DecideFamilyLeadership(true, true, true).grantNewRpg);
+          !DecideFamilyLeadership(true, true, true, false).grantNewRpg);
+
+    // wow-overseer#3713: the death-loop hold takes `new rpg` off a flagged head.
+    // Granting it back on the next leadership pass was the hold never holding.
+    FamilyLeadership const held = DecideFamilyLeadership(true, true, false, true);
+    Check("a death-loop-held head still leads", held.leader == FamilyLeader::RosterLeader);
+    Check("a death-loop-held head is not granted new rpg back", !held.grantNewRpg);
 
     Check("no aim without the head", DecideCatchUpAimSource(false, true, true) ==
                                          CatchUpAimSource::Unavailable);

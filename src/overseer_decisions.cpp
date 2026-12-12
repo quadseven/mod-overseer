@@ -3397,12 +3397,13 @@ bool HeadTakesTheLead(bool headNamed, bool headPresent, bool headInThisGroup,
 
 FamilyLeadership DecideFamilyLeadership(bool rosterLeaderPresent,
                                         bool partyLeaderIsRosterLeader,
-                                        bool leaderCarriesNewRpg)
+                                        bool leaderCarriesNewRpg,
+                                        bool leaderDeathLoopHeld)
 {
     if (!rosterLeaderPresent || !partyLeaderIsRosterLeader)
         return FamilyLeadership{FamilyLeader::None, true, false};
     return FamilyLeadership{FamilyLeader::RosterLeader, false,
-                            !leaderCarriesNewRpg};
+                            !leaderCarriesNewRpg && !leaderDeathLoopHeld};
 }
 
 CatchUpAimSource DecideCatchUpAimSource(bool rosterLeaderPresent,

@@ -4533,9 +4533,12 @@ struct FamilyLeadership
     bool grantNewRpg{false};
 };
 
+// A head the death-loop hold took `new rpg` off is not granted it back here:
+// the flag owns that exit (wow-overseer#3713).
 FamilyLeadership DecideFamilyLeadership(bool rosterLeaderPresent,
                                         bool partyLeaderIsRosterLeader,
-                                        bool leaderCarriesNewRpg);
+                                        bool leaderCarriesNewRpg,
+                                        bool leaderDeathLoopHeld);
 
 enum class CatchUpAimSource : std::uint8_t
 {
