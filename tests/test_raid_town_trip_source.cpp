@@ -47,6 +47,8 @@ int main()
         return Fail("EndTownTrip must give the column back through ReleaseTownTripAim");
     if (end.find("_travelAims.Release(name") != std::string::npos)
         return Fail("EndTownTrip must not release a member's aim whoever holds it");
+    if (end.find("trip.stoodSince.count(name) > 0") == std::string::npos)
+        return Fail("EndTownTrip must only record a town trip row for a member that stood at the counter");
 
     std::string const settle = Body(text, "    void SettleTownTripMember(TownTripState& trip");
     if (settle.find("_travelAims.ReleaseTownTripAim(name,") == std::string::npos ||
