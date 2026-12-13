@@ -1,3 +1,14 @@
+/*
+ * The loot council and master-loot lifecycle, driven across polls through the
+ * two seams: an in-memory CouncilStore and a fake MasterLootPort. The polls
+ * here are the same steps the world adapter runs every two seconds - read the
+ * verdicts, lapse what nobody decided in time, hand over what was decided -
+ * and every scenario is one the ticket names: open-to-decided delivery, the
+ * heuristic lapse compare-and-swap, a corpse that is out of reach until its
+ * window expires (mod-overseer issues 1806 and 1808), the ranked
+ * recipient-to-master fallback, and the clean abort when the drop is gone.
+ */
+
 #include "overseer_loot_council.h"
 
 #include <cstdint>
@@ -13,34 +24,52 @@
 
 namespace
 {
-using OverseerLootCouncil::LapseCouncil;
+using namespace OverseerLootCouncil;
 
-struct Pending
+// The drop book the world adapter keeps, stripped of every core type.
+struct TestDrop
 {
-    std::time_t openedAt;
-    bool decided = false;
+    std::uint64_t creature{0};
+    std::uint64_t anchor{0};
+    unsigned slot{0};
+    std::uint32_t itemId{0};
+    std::string source;
+    std::time_t openedAt{0};
+    std::vector<std::string> ranked;
+    bool decided{false};
+    std::string recipient;
+    std::string reason;
+    std::string decidedBy;
+    bool masterAwaySaid{false};
+    bool corpseAwaySaid{false};
 };
 
-enum class Verdict
-{
-    Open,
-    External,
-    Heuristic,
-};
+using TestDrops = std::map<std::string, TestDrop>;
 
-struct InMemoryCouncilStore final : OverseerLootCouncil::CouncilStore
+// Named builders, not positional aggregates: a TestDrop's first field is the
+// corpse guid, and an aggregate {100} would open nothing.
+TestDrop OpenAt(std::time_t at, bool decided = false)
 {
-    std::map<std::string, Verdict> rows;
-    std::vector<std::string> attempts;
+    TestDrop drop;
+    drop.openedAt = at;
+    drop.decided = decided;
+    return drop;
+}
 
-    void TryDecideWithHeuristic(std::string const& key) override
-    {
-        attempts.push_back(key);
-        auto row = rows.find(key);
-        if (row != rows.end() && row->second == Verdict::Open)
-            row->second = Verdict::Heuristic;
-    }
-};
+InMemoryCouncilStore::Row RowAt(RowStatus status)
+{
+    InMemoryCouncilStore::Row row;
+    row.status = status;
+    return row;
+}
+
+std::vector<DropOutcome::Kind> SinkKinds(std::vector<DropOutcome> const& sunk)
+{
+    std::vector<DropOutcome::Kind> kinds;
+    for (DropOutcome const& out : sunk)
+        kinds.push_back(out.kind);
+    return kinds;
+}
 
 void Expect(bool condition, char const* message)
 {
@@ -53,23 +82,30 @@ void Expect(bool condition, char const* message)
 
 void TestTimeoutPolls()
 {
-    std::map<std::uint64_t, Pending> rolls{{1, {100}}, {2, {100}}, {3, {100, true}}};
-    std::map<std::string, Pending> drops{{"drop", {100}}, {"read-drop", {100, true}}};
+    std::map<std::uint64_t, TestDrop> rolls{{1, OpenAt(100)}, {2, OpenAt(100)},
+                                            {3, OpenAt(100, true)}};
+    TestDrops drops{{"drop", OpenAt(100)}, {"read-drop", OpenAt(100, true)}};
     InMemoryCouncilStore store;
-    store.rows = {{"roll:1", Verdict::Open}, {"roll:2", Verdict::Open},
-                  {"roll:3", Verdict::External}, {"drop", Verdict::Open},
-                  {"read-drop", Verdict::External}};
+    store.rows = {{"roll:1", RowAt(RowStatus::Open)},
+                  {"roll:2", RowAt(RowStatus::Open)},
+                  {"roll:3", RowAt(RowStatus::Decided)},
+                  {"drop", RowAt(RowStatus::Open)},
+                  {"read-drop", RowAt(RowStatus::Decided)}};
 
     LapseCouncil(119, rolls, drops, store);
     Expect(store.attempts.empty(), "both kinds of loot wait before their deadlines");
 
     // Simulate a site verdict landing after the world read saw no decision.
-    store.rows.at("roll:2") = Verdict::External;
+    store.rows.at("roll:2").status = RowStatus::Decided;
     LapseCouncil(120, rolls, drops, store);
     Expect(store.attempts == std::vector<std::string>{"roll:1", "roll:2"},
            "at 20 seconds only unread group rolls are attempted");
-    Expect(store.rows.at("roll:1") == Verdict::Heuristic, "an open roll gets its heuristic verdict");
-    Expect(store.rows.at("roll:2") == Verdict::External, "the racing site verdict wins");
+    Expect(store.rows.at("roll:1").status == RowStatus::Decided &&
+               store.rows.at("roll:1").byHeuristic,
+           "an open roll gets its heuristic verdict");
+    Expect(store.rows.at("roll:2").status == RowStatus::Decided &&
+               !store.rows.at("roll:2").byHeuristic,
+           "the racing site verdict wins");
 
     store.attempts.clear();
     LapseCouncil(129, rolls, drops, store);
@@ -83,14 +119,14 @@ void TestTimeoutPolls()
     LapseCouncil(130, rolls, drops, store);
     Expect(store.attempts == std::vector<std::string>{"drop"},
            "at 30 seconds only the unread master-loot drop is attempted");
-    Expect(store.rows.at("drop") == Verdict::Heuristic, "an open drop gets its heuristic verdict");
+    Expect(store.rows.at("drop").status == RowStatus::Decided &&
+               store.rows.at("drop").byHeuristic,
+           "an open drop gets its heuristic verdict");
+    Expect(store.lapses.empty(), "a plain lapse attempt is not a row write");
 }
 
 void TestFallbackHandOver()
 {
-    using OverseerLootCouncil::GiveResult;
-    using OverseerLootCouncil::HandOver;
-
     std::vector<std::string> tried;
     std::map<std::string, std::pair<GiveResult, std::string>> answers;
     auto const give = [&](std::string const& name, std::string& why)
@@ -109,7 +145,7 @@ void TestFallbackHandOver()
     {
         if (!decided)
             return HandOver{};
-        return OverseerLootCouncil::HandOverDrop("Grug", {"Og", "Grug"}, "Mast", give);
+        return HandOverDrop("Grug", {"Og", "Grug"}, "Mast", give);
     };
 
     HandOver hand = poll(false);
@@ -139,39 +175,310 @@ void TestFallbackHandOver()
            "the refusals before the gone drop remain the outcome");
 }
 
+void TestDecidedDelivery()
+{
+    InMemoryCouncilStore store;
+    FakeMasterLootPort port;
+
+    // A drop nobody decided yet is not offered to anybody.
+    TestDrops drops;
+    drops["drop:1"] = TestDrop{};
+    drops["drop:1"].creature = 9001;
+    drops["drop:1"].anchor = 42;
+    drops["drop:1"].slot = 3;
+    drops["drop:1"].itemId = 18875;
+    drops["drop:1"].source = "Lucifron";
+    drops["drop:1"].openedAt = 100;
+    drops["drop:1"].recipient = "Grug";
+    drops["drop:1"].ranked = {"Og"};
+    store.rows["drop:1"] = RowAt(RowStatus::Open);
+
+    port.sight.reachable = true;
+    port.sight.corpse = "Lucifron";
+    port.sight.masterAtCorpse = true;
+    port.sight.master = "Mast";
+    port.sight.reacher = "Og";
+    port.gives = {{"Grug", {GiveResult::Refused, "the recipient's bags are full"}},
+                  {"Og", {GiveResult::Refused, "the recipient cannot take it"}},
+                  {"Mast", {GiveResult::Given, "42"}}};
+
+    std::vector<DropOutcome> sunk;
+    DeliverDecidedDrops(110, drops, store, port,
+                        [&](DropOutcome const& out) { sunk.push_back(out); });
+    Expect(port.tried.empty(), "an undecided drop is not offered on its opening poll");
+    Expect(store.givens.empty() && store.failures.empty() && store.lapses.empty(),
+           "an undecided drop writes nothing through the store");
+    Expect(drops.count("drop:1") == 1, "an undecided drop stays in the book");
+
+    // The site decides it (the read step's own dispatch), so the next poll
+    // hands the drop over through the ranked order and marks the row given.
+    drops["drop:1"].decided = true;
+    drops["drop:1"].reason = "the healer's ring is an upgrade";
+    drops["drop:1"].decidedBy = "site";
+    port.tried.clear();
+    DeliverDecidedDrops(120, drops, store, port,
+                        [&](DropOutcome const& out) { sunk.push_back(out); });
+    Expect(port.tried == std::vector<std::string>{"Grug", "Og", "Mast"},
+           "a decided drop is offered to the recipient, the ranking, then the master");
+    Expect(drops.empty(), "a handed-over drop leaves the book");
+    Expect(SinkKinds(sunk) ==
+               std::vector<DropOutcome::Kind>{DropOutcome::Kind::Given},
+           "exactly one given outcome reaches the sink");
+    Expect(sunk.back().given == "Mast" && sunk.back().itemGuid == 42,
+           "the sink hears who took the drop and the item guid");
+    Expect(sunk.back().itemId == 18875 && sunk.back().source == "Lucifron" &&
+               sunk.back().decidedBy == "site" && sunk.back().reason == "the healer's ring is an upgrade",
+           "the sink hears the drop's item, source and verdict");
+    Expect(store.givens.size() == 1, "exactly one given write");
+    Expect(store.givens.front().key == "drop:1" && store.givens.front().given == "Mast" &&
+               store.givens.front().itemGuid == 42 &&
+               store.givens.front().outcome ==
+                   "handed to Mast instead - Grug: the recipient's bags are full; "
+                   "Og: the recipient cannot take it",
+           "the given write names the taker, the guid and the fallback outcome");
+    Expect(store.rows.at("drop:1").status == RowStatus::Given,
+           "the row is given in the store");
+
+    // The recipient who can take it ends the walk on the first name.
+    TestDrops direct;
+    direct["drop:2"] = TestDrop{};
+    direct["drop:2"].openedAt = 100;
+    direct["drop:2"].recipient = "Grug";
+    direct["drop:2"].decided = true;
+    store.rows["drop:2"] = RowAt(RowStatus::Open);
+    port.tried.clear();
+    port.gives = {{"Grug", {GiveResult::Given, "7"}}};
+    sunk.clear();
+    DeliverDecidedDrops(120, direct, store, port,
+                        [&](DropOutcome const& out) { sunk.push_back(out); });
+    Expect(port.tried == std::vector<std::string>{"Grug"},
+           "a recipient who can take the drop is the only name tried");
+    Expect(store.givens.back().outcome == "handed over by the master looter",
+           "a direct hand-over says so in the outcome");
+    Expect(SinkKinds(sunk) == std::vector<DropOutcome::Kind>{DropOutcome::Kind::Given},
+           "the direct hand-over reaches the sink as given");
+
+    // A drop the heuristic gave nobody goes to the master as a store keep.
+    TestDrops hold;
+    hold["drop:3"] = TestDrop{};
+    hold["drop:3"].openedAt = 100;
+    hold["drop:3"].ranked = {"Og"};
+    hold["drop:3"].decided = true;
+    store.rows["drop:3"] = RowAt(RowStatus::Open);
+    port.tried.clear();
+    port.gives = {{"Og", {GiveResult::Refused, "the recipient cannot take it"}},
+                  {"Mast", {GiveResult::Given, "43"}}};
+    DeliverDecidedDrops(120, hold, store, port, [](DropOutcome const&) {});
+    Expect(port.tried == std::vector<std::string>{"Og", "Mast"},
+           "a drop with no recipient starts at the ranking");
+    Expect(store.givens.back().given == "Mast" &&
+               store.givens.back().outcome == "nobody it upgrades; the master looter holds it",
+           "a nobody-it-upgrades hand-over is held by the master looter");
+}
+
+void TestCorpseUnavailableRetry()
+{
+    InMemoryCouncilStore store;
+    FakeMasterLootPort port;
+
+    // A decided drop whose corpse nobody can reach waits, writes nothing, and
+    // says so once - the rule issues 1806 and 1808 closed the write-off on.
+    TestDrops drops;
+    drops["drop:1"] = TestDrop{};
+    drops["drop:1"].itemId = 18875;
+    drops["drop:1"].openedAt = 100;
+    drops["drop:1"].decided = true;
+    drops["drop:1"].recipient = "Grug";
+    store.rows["drop:1"] = RowAt(RowStatus::Open);
+
+    port.sight.reachable = false;
+    std::vector<DropOutcome> sunk;
+    for (std::time_t poll : {110, 130, 299})
+        DeliverDecidedDrops(poll, drops, store, port,
+                            [&](DropOutcome const& out) { sunk.push_back(out); });
+    Expect(store.givens.empty() && store.failures.empty() && store.lapses.empty() &&
+               store.attempts.empty(),
+           "a waiting drop writes nothing through the store across polls");
+    Expect(SinkKinds(sunk) == std::vector<DropOutcome::Kind>{DropOutcome::Kind::WaitCorpse},
+           "the waiting drop tells the sink once, not once per poll");
+    Expect(drops.count("drop:1") == 1, "a waiting drop stays in the book");
+
+    // Past the corpse window the drop is written off exactly once.
+    DeliverDecidedDrops(400, drops, store, port,
+                        [&](DropOutcome const& out) { sunk.push_back(out); });
+    Expect(store.failures.size() == 1, "exactly one failed write ends the wait");
+    Expect(store.failures.front().key == "drop:1" &&
+               store.failures.front().outcome ==
+                   "the corpse was gone before the master looter handed it over",
+           "the write-off names the corpse that was gone");
+    Expect(drops.empty(), "the written-off drop leaves the book");
+    Expect(SinkKinds(sunk) == std::vector<DropOutcome::Kind>{DropOutcome::Kind::WaitCorpse,
+                                                             DropOutcome::Kind::CorpseGone},
+           "the write-off reaches the sink as a gone corpse");
+
+    // A reachable corpse whose master looter is elsewhere waits for him the
+    // same way, and never offers the drop behind his back. Fresh store: this
+    // section's writes are the only ones it may hold.
+    InMemoryCouncilStore awayStore;
+    TestDrops away;
+    away["drop:2"] = TestDrop{};
+    away["drop:2"].openedAt = 100;
+    away["drop:2"].decided = true;
+    awayStore.rows["drop:2"] = RowAt(RowStatus::Open);
+    port.sight.reachable = true;
+    port.sight.corpse = "Magmadar";
+    port.sight.masterAtCorpse = false;
+    port.sight.master = "";
+    port.sight.reacher = "Og";
+    port.tried.clear();
+    sunk.clear();
+    DeliverDecidedDrops(130, away, awayStore, port,
+                        [&](DropOutcome const& out) { sunk.push_back(out); });
+    DeliverDecidedDrops(140, away, awayStore, port,
+                        [&](DropOutcome const& out) { sunk.push_back(out); });
+    Expect(port.tried.empty(), "no name is tried while the master looter is away");
+    Expect(awayStore.givens.empty() && awayStore.failures.empty(),
+           "a master-away drop writes nothing through the store");
+    Expect(SinkKinds(sunk) == std::vector<DropOutcome::Kind>{DropOutcome::Kind::WaitMaster},
+           "the master-away drop tells the sink once, with the corpse's name");
+    Expect(sunk.front().corpse == "Magmadar", "the sink hears which corpse is being waited for");
+    Expect(away.count("drop:2") == 1, "a master-away drop stays in the book");
+
+    // A gone drop aborts the hand-over cleanly: one failed write, no give.
+    InMemoryCouncilStore goneStore;
+    TestDrops gone;
+    gone["drop:3"] = TestDrop{};
+    gone["drop:3"].openedAt = 100;
+    gone["drop:3"].decided = true;
+    gone["drop:3"].recipient = "Grug";
+    goneStore.rows["drop:3"] = RowAt(RowStatus::Open);
+    port.sight.masterAtCorpse = true;
+    port.sight.master = "Mast";
+    port.gives = {{"Grug", {GiveResult::DropGone, "the drop is gone"}},
+                  {"Mast", {GiveResult::Given, "42"}}};
+    port.tried.clear();
+    sunk.clear();
+    DeliverDecidedDrops(140, gone, goneStore, port,
+                        [&](DropOutcome const& out) { sunk.push_back(out); });
+    Expect(port.tried == std::vector<std::string>{"Grug"},
+           "a gone drop is not offered past the first name");
+    Expect(goneStore.failures.size() == 1 &&
+               goneStore.failures.front().outcome == "the drop was already gone",
+           "a gone drop is written off as already gone");
+    Expect(gone.empty(), "a gone drop leaves the book");
+    Expect(SinkKinds(sunk) == std::vector<DropOutcome::Kind>{DropOutcome::Kind::Failed},
+           "the gone drop reaches the sink as failed");
+    Expect(goneStore.givens.empty(), "a gone drop is given to nobody");
+}
+
 void TestAdapterWiring()
 {
     std::ifstream source("src/mod_overseer.cpp");
     std::string const text{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
-    auto const store = text.find("struct SqlCouncilStore final : OverseerLootCouncil::CouncilStore");
-    auto const lapse = text.find("void LapseCouncil(time_t now)", store);
-    Expect(store != std::string::npos && lapse != std::string::npos,
+    auto const storeBegin = text.find("struct SqlCouncilStore final : OverseerLootCouncil::CouncilStore");
+    auto const lapse = text.find("void LapseCouncil(time_t now)", storeBegin);
+    Expect(storeBegin != std::string::npos && lapse != std::string::npos,
            "the world adapter defines the council store and timeout step");
-    auto const adapter = text.substr(store, lapse - store);
-    Expect(adapter.find("CharacterDatabase.DirectExecute(") != std::string::npos &&
-               adapter.find("UPDATE overseer_loot_council SET status = 'decided', recipient = heuristic") !=
+    auto const storeBody = text.substr(storeBegin, lapse - storeBegin);
+    Expect(storeBody.find("UPDATE overseer_loot_council SET status = 'decided', recipient = heuristic") !=
                    std::string::npos &&
-               adapter.find("WHERE council_key = '{}' AND status = 'open'") != std::string::npos,
+               storeBody.find("WHERE council_key = '{}' AND status = 'open'") != std::string::npos,
            "the SQL adapter performs the heuristic update only on an open row");
-    Expect(text.find("OverseerLootCouncil::LapseCouncil(now, _councilOpenRolls, _councilDrops, store);", lapse) !=
+    Expect(storeBody.find("FROM overseer_loot_council WHERE status = 'decided' AND council_key IN ({})") !=
                std::string::npos,
-           "the world poll passes both pending maps through the timeout seam");
+           "the SQL adapter reads the decided rows through the store");
+    Expect(storeBody.find("SET status = 'given'") != std::string::npos &&
+               storeBody.find("SET status = 'failed'") != std::string::npos &&
+               storeBody.find("SET status = 'lapsed'") != std::string::npos,
+           "the SQL adapter writes every ending through its own mark methods");
+
+    // The store is the sole issuer of a council status update: every status
+    // UPDATE in the module sits inside the store's body.
+    unsigned updates = 0;
+    for (auto at = text.find("UPDATE overseer_loot_council SET status"); at != std::string::npos;
+         at = text.find("UPDATE overseer_loot_council SET status", at + 1))
+        if (at < storeBegin || at >= storeBegin + storeBody.size())
+        {
+            Expect(false, "a council status update sits outside the SQL store");
+            return;
+        }
+        else
+            ++updates;
+    Expect(updates == 4, "the store's four statements are the only council status updates");
+
+    // The port is the sole caller of the master-loot give: the one call site
+    // sits in the port's body, and the only other mention is the declaration.
+    auto const portBegin =
+        text.find("struct CoreMasterLootPort final : OverseerLootCouncil::MasterLootPort");
+    auto const give = text.find("void GiveCouncilDrops(time_t now)", portBegin);
+    Expect(portBegin != std::string::npos && give != std::string::npos,
+           "the world adapter defines the master-loot port");
+    auto const portBody = text.substr(portBegin, give - portBegin);
+    Expect(portBody.find("MasterLootGive(group, creature, drop.slot, target, why)") !=
+               std::string::npos,
+           "the port gives through the core's own master-loot give");
+    Expect(portBody.find("ReachCouncilCorpse(view, group, reacher)") != std::string::npos &&
+               portBody.find("IsAtLootRewardDistance(creature)") != std::string::npos,
+           "the port sees the corpse through the same reach the adapter always used");
+    auto const countIn = [](std::string const& where, char const* needle)
+    {
+        unsigned seen = 0;
+        for (auto at = where.find(needle); at != std::string::npos; at = where.find(needle, at + 1))
+            ++seen;
+        return seen;
+    };
+    Expect(text.find("static bool MasterLootGive(Group* group") != std::string::npos,
+           "the master-loot give is declared once");
+    Expect(countIn(text, "MasterLootGive(") == countIn(portBody, "MasterLootGive(") + 1,
+           "the port is the sole caller of the master-loot give");
+    Expect(text.find("port.TryGive(ref, anchor->GetName(), master->GetName(), why)") !=
+               std::string::npos,
+           "the corpse scan hands a non-gear drop over through the port");
+
+    // The world poll reads verdicts, applies timeouts, then hands over decided drops.
     auto const drive = text.find("void DriveLootCouncil()");
     auto const read = text.find("ReadCouncilDecisions();", drive);
     auto const timeout = text.find("LapseCouncil(now);", drive);
-    auto const give = text.find("GiveCouncilDrops(now);", drive);
-    Expect(read < timeout && timeout < give && give != std::string::npos,
+    auto const handover = text.find("GiveCouncilDrops(now);", drive);
+    Expect(read < timeout && timeout < handover && handover != std::string::npos,
            "the world poll reads verdicts, applies timeouts, then hands over decided drops");
+    Expect(text.find("store.ReadDecided(keys)") != std::string::npos &&
+               text.find("store.ReadDecided(keys)") < drive,
+           "the verdict read goes through the store seam");
+    Expect(text.find("OverseerLootCouncil::LapseCouncil(now, _councilOpenRolls, _councilDrops, store);") !=
+                   std::string::npos &&
+               text.find("void LapseCouncil(time_t now)") < drive,
+           "the world poll passes both pending maps through the timeout seam");
+    Expect(text.find("OverseerLootCouncil::DeliverDecidedDrops(") != std::string::npos &&
+               text.find("now, _councilDrops, store, port,") != std::string::npos &&
+               text.find("void GiveCouncilDrops(time_t now)") < drive,
+           "the world hand-over is the header's delivery through both seams");
 
-    auto const handoverDef = text.find("void GiveCouncilDrops(time_t now)");
-    auto const handoverEnd = text.find("void DriveLootCouncil()", handoverDef);
-    auto const handover = text.find("OverseerLootCouncil::HandOverDrop(", handoverDef);
-    auto const masterGive =
-        text.find("MasterLootGive(group, creature, drop.slot, target, why)", handoverDef);
-    Expect(handoverDef != std::string::npos && handover != std::string::npos &&
-               masterGive != std::string::npos && handover < handoverEnd &&
-               masterGive < handoverEnd,
-           "the world hand-over walks the ranked fallback through the shared helper");
+    // The header's delivery step keeps the corpse rule and the ranked order.
+    std::ifstream headerSource("src/overseer_loot_council.h");
+    std::string const header{std::istreambuf_iterator<char>(headerSource),
+                             std::istreambuf_iterator<char>()};
+    auto const deliver = header.find("void DeliverDecidedDrops");
+    auto const close = header.find("\n}\n", deliver);
+    Expect(deliver != std::string::npos && close != std::string::npos,
+           "the header defines the delivery step");
+    auto const deliverBody = header.substr(deliver, close - deliver);
+    Expect(deliverBody.find("OverseerDecisions::LootCouncilCorpseLost(") != std::string::npos &&
+               deliverBody.find("corpseAwaySaid") != std::string::npos &&
+               deliverBody.find("masterAwaySaid") != std::string::npos,
+           "the delivery step keeps the corpse window and both one-shot waits");
+    Expect(deliverBody.find("HandOverDrop(") != std::string::npos &&
+               deliverBody.find("store.MarkGiven(") != std::string::npos &&
+               deliverBody.find("store.MarkFailed(") != std::string::npos,
+           "the delivery step hands over through the ranked order and marks the store");
+    Expect(header.find("class InMemoryCouncilStore") != std::string::npos &&
+               header.find("class FakeMasterLootPort") != std::string::npos &&
+               header.find("class MasterLootPort") != std::string::npos,
+           "the header owns the port seam and both test adapters");
+    Expect(header.find("azerothcore") == std::string::npos &&
+               header.find("Player.h") == std::string::npos &&
+               header.find("ObjectAccessor") == std::string::npos,
+           "the header includes no core header and names no core type");
 }
 }
 
@@ -179,6 +486,8 @@ int main()
 {
     TestTimeoutPolls();
     TestFallbackHandOver();
+    TestDecidedDelivery();
+    TestCorpseUnavailableRetry();
     TestAdapterWiring();
     std::cout << "test_loot_council_lifecycle: ok\n";
 }
