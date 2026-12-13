@@ -2249,6 +2249,62 @@ float TriggerReachYards(float radius, float length, float width, float height);
 
 bool ExplorationKnockDue(ExplorationKnockFacts const& facts);
 
+// THE ELIGIBLE WALK IS NAMED BEFORE IT CREDITS (#1856). The knock speaks only
+// at the moment of credit, so a character holding an exploration quest it is
+// being walked toward says nothing until the walk is over: on the dev realm a
+// directed quester's walk to The Forgotten Pools (870, trigger 216) is twenty
+// minutes and more of silence, and a log read for the ticket's live box cannot
+// tell that an eligible character exists, which one it is, or how far it had
+// to go. The same facts the knock reads answer a second question: a character
+// that clears every knock gate except distance - outside the reach plus the
+// slack, so the knock has nothing to fire on yet - is a sighting the log can
+// name once, with the quest, the trigger and the yards left. A trigger the
+// knock could never credit (no size) is not a sighting: the line would name a
+// destination no walk can pay off.
+bool ExplorationWalkSightingDue(ExplorationKnockFacts const& facts);
+
+// The sighting as one sentence, for the log line that says it. It claims
+// eligibility and distance, never a walk: whether anything is walking the
+// character toward the trigger is the planner's business and is not visible
+// here.
+std::string ExplorationWalkSightingLine(std::string const& name, std::uint32_t questId,
+                                        std::uint32_t triggerId, float yardsFromTrigger);
+
+// ONE POLL'S SIGHTINGS, and what the log is to say about them. Keyed
+// character + "/" + quest id; a quest that names several triggers keeps the
+// nearest one the walk could land in, the same trigger the planner's own
+// selection walks to.
+struct ExplorationWalkSighting
+{
+    std::string name;
+    std::uint32_t questId = 0;
+    std::uint32_t triggerId = 0;
+    float yardsFromTrigger = 0.f;
+};
+
+// THE BOOK, SAID ONCE PER STATE. The adapter holds the map (key -> the
+// trigger id the line named) between polls; a turn takes the poll's
+// sightings, that book, and the keys the knock credited this poll, and
+// returns the lines to log and the book to keep. The rules, each one the
+// reason a reader can trust the line:
+// - a key credited this poll says nothing, whatever it sighted: the credit
+//   line closed the story, and the book drops it;
+// - a key whose nearest trigger is new or changed says one line, and the
+//   book takes the new trigger;
+// - a key the book holds unchanged says nothing;
+// - a book key the poll no longer sees - the quest left the log, the bot
+//   went offline, the walk came inside reach - is dropped, so the line is
+//   said again only when the state is held afresh.
+struct ExplorationWalkSightingTurn
+{
+    std::vector<std::string> lines;               // to log, in key order
+    std::map<std::string, std::string> bookAfter; // key -> trigger said
+};
+
+ExplorationWalkSightingTurn ExplorationWalkSightingSays(
+    std::map<std::string, ExplorationWalkSighting> const& seen,
+    std::map<std::string, std::string> const& book, std::set<std::string> const& credited);
+
 // IS THIS STRIDE REFUSED FOR LANDING IN LETHAL LIQUID, GIVEN WHERE THE
 // CHARACTER ALREADY STANDS (#1569)? A character whose own feet are in lethal
 // liquid is exempt, so it can wade out instead of being held in the pool and

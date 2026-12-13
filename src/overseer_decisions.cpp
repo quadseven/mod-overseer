@@ -1762,6 +1762,57 @@ bool ExplorationKnockDue(ExplorationKnockFacts const& facts)
     return facts.yardsFromTrigger <= facts.reachYards + EXPLORATION_KNOCK_SLACK_YARDS;
 }
 
+bool ExplorationWalkSightingDue(ExplorationKnockFacts const& facts)
+{
+    // THE KNOCK'S OWN GATES, EVERY ONE, PLUS THE ONE DIFFERENCE: the character
+    // stands strictly outside the reach plus the slack, so this is the walk's
+    // leg and the knock's moment has not come. In reach, the knock is due and
+    // its credit line speaks; two lines for one arrival would teach the log
+    // reader to trust neither. A trigger with no size never credits, so it is
+    // never named either.
+    if (!facts.headless || !facts.alive || !facts.incomplete || facts.explored ||
+        !facts.sameMap || facts.teleport)
+        return false;
+    if (facts.reachYards <= 0.f)
+        return false;
+    return facts.yardsFromTrigger > facts.reachYards + EXPLORATION_KNOCK_SLACK_YARDS;
+}
+
+std::string ExplorationWalkSightingLine(std::string const& name, std::uint32_t questId,
+                                        std::uint32_t triggerId, float yardsFromTrigger)
+{
+    std::ostringstream yards;
+    yards << std::fixed << std::setprecision(1) << yardsFromTrigger;
+    return "'" + name + "' holds quest " + std::to_string(questId) +
+           " and stands " + yards.str() + " yards from its exploration trigger " +
+           std::to_string(triggerId) +
+           " - outside knock reach; inside it, the knock credits (wow-overseer#3205, #1856)";
+}
+
+ExplorationWalkSightingTurn ExplorationWalkSightingSays(
+    std::map<std::string, ExplorationWalkSighting> const& seen,
+    std::map<std::string, std::string> const& book, std::set<std::string> const& credited)
+{
+    ExplorationWalkSightingTurn turn;
+    for (auto const& entry : seen)
+    {
+        if (credited.count(entry.first))
+            continue;
+        std::string const trigger = std::to_string(entry.second.triggerId);
+        auto const said = book.find(entry.first);
+        if (said != book.end() && said->second == trigger)
+        {
+            turn.bookAfter.emplace(entry.first, trigger);
+            continue;
+        }
+        turn.bookAfter.emplace(entry.first, trigger);
+        turn.lines.push_back(ExplorationWalkSightingLine(entry.second.name, entry.second.questId,
+                                                         entry.second.triggerId,
+                                                         entry.second.yardsFromTrigger));
+    }
+    return turn;
+}
+
 bool StrideLiquidRefused(bool feetInLethalLiquid, bool strideLethal)
 {
     // A character already in the pool must be able to wade out: every bearing's

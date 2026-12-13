@@ -12472,6 +12472,13 @@ private:
     // incomplete) and calls AreaExploredOrEventHappens itself. Nothing is
     // granted that a client walking in would not get, and a teleport trigger
     // is never knocked on here.
+    //
+    // THE WALK BEFORE THE CREDIT (#1856). A bot being walked toward its
+    // trigger says nothing until the moment of credit, so a log read cannot
+    // see the eligible bot, the walk or the yards still to close. The one
+    // refusal this drive makes that is not silence is that: out of reach,
+    // with every other knock gate holding, the nearest landable trigger is
+    // named once per state, and the credit line closes what it opened.
     void DriveQuestExploration()
     {
         if (!_explorationTriggersRead)
@@ -12503,6 +12510,12 @@ private:
                 rostered.insert(result->Fetch()[0].Get<std::string>());
             while (result->NextRow());
         }
+        // The sightings this poll saw, keyed character + "/" + quest: the
+        // nearest sighting-due trigger for each, and the keys the knock
+        // credited. Said once after both loops, through the shared turn. The
+        // Knock lambda runs on the world thread this drive already is.
+        std::map<std::string, OverseerDecisions::ExplorationWalkSighting> sighted;
+        std::set<std::string> walkCredited;
         auto const Knock = [&](Player* bot)
         {
             if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !bot->GetSession())
@@ -12533,17 +12546,46 @@ private:
                     facts.reachYards = OverseerDecisions::TriggerReachYards(
                         at->radius, at->length, at->width, at->height);
                     if (!OverseerDecisions::ExplorationKnockDue(facts))
+                    {
+                        // THE ONE REFUSAL THAT IS A SIGHTING (#1856): the
+                        // knock's own gates all hold and only the distance is
+                        // missing, which is the walk's leg. Every other
+                        // refusal - a person, a dead character, an explored
+                        // quest, another map, a teleport doorway - says
+                        // nothing here, exactly as the knock does not. A quest
+                        // can name several triggers; the sighting keeps the
+                        // nearest one the walk could land in, the same trigger
+                        // the planner's own selection walks to, so a quest
+                        // with two distant triggers is one line, not a
+                        // ping-pong between them.
+                        if (OverseerDecisions::ExplorationWalkSightingDue(facts))
+                        {
+                            std::string const key =
+                                bot->GetName() + '/' + std::to_string(questId);
+                            auto const seen = sighted.find(key);
+                            if (seen == sighted.end() ||
+                                facts.yardsFromTrigger < seen->second.yardsFromTrigger)
+                                sighted[key] = {bot->GetName(), questId, id,
+                                                facts.yardsFromTrigger};
+                        }
                         continue;
+                    }
                     WorldPacket packet(CMSG_AREATRIGGER);
                     packet << id;
                     packet.rpos(0);
                     bot->GetSession()->HandleAreaTriggerOpcode(packet);
                     auto const after = bot->getQuestStatusMap().find(questId);
                     if (after != bot->getQuestStatusMap().end() && after->second.Explored)
+                    {
                         LOG_INFO("module.overseer",
                                  "overseer: '{}' stood in area trigger {} and is credited with "
                                  "exploring for quest {} (wow-overseer#3205, #1856)",
                                  bot->GetName(), id, questId);
+                        // The credit is the sighting's end: the story the
+                        // line opened is finished, and the turn says nothing
+                        // for a key credited this poll.
+                        walkCredited.insert(bot->GetName() + '/' + std::to_string(questId));
+                    }
                 }
             }
         };
@@ -12558,6 +12600,19 @@ private:
                 online.push_back(entry.second);
         for (Player* bot : online)
             Knock(bot);
+
+        // THE SIGHTING, SAID ONCE PER STATE (#1856). Said after both loops so
+        // a quest naming several triggers is one line for the nearest of
+        // them, not one line per trigger per poll. The shared turn returns
+        // the lines the poll has to say and the book to keep: a key whose
+        // state the poll no longer sees - the quest left the log, the bot
+        // went offline, the walk came inside reach - is dropped, so the line
+        // is said again only when the state is held afresh.
+        auto const turn = OverseerDecisions::ExplorationWalkSightingSays(
+            sighted, _explorationWalkSaid, walkCredited);
+        _explorationWalkSaid = turn.bookAfter;
+        for (std::string const& line : turn.lines)
+            LOG_INFO("module.overseer", "overseer: {}", line);
     }
 
     static void KeepHeldCharactersStill()
@@ -94719,6 +94774,13 @@ private:
     // once by DriveQuestExploration (wow-overseer#3205).
     std::map<uint32, std::vector<uint32>> _explorationTriggers;
     bool _explorationTriggersRead = false;
+    // THE WALK'S SIGHTING BOOK (#1856): key -> the trigger id the line named.
+    // World thread only (DriveQuestExploration); each poll replaces it whole
+    // with the shared turn ExplorationWalkSightingSays returns, which drops
+    // what the poll no longer sees and says the rest once - so a quest
+    // retaken after an abandon is named again and no entry outlives its
+    // facts. Lost on restart at the cost of one repeated line per held quest.
+    std::map<std::string, std::string> _explorationWalkSaid;
     // Held members already told they walk out of the water (#1790): one line
     // per wade, not one per poll. Cleared once the member is out or unheld.
     std::set<std::string> _heldWadeLogged;
