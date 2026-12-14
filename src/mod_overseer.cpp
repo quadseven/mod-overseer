@@ -23694,8 +23694,8 @@ private:
 
     struct CouncilDrop
     {
-        ObjectGuid creature;
-        ObjectGuid anchor;        // a raid member, to reach the corpse's map
+        uint64 creature{0};       // the corpse's spawn guid, raw
+        uint64 anchor{0};         // a raid member, to reach the corpse's map, raw
         unsigned slot{0};
         uint32 itemId{0};
         std::string family;
@@ -23839,7 +23839,19 @@ private:
             {
                 Player* master = ObjectAccessor::FindPlayer(group->GetMasterLooterGuid());
                 std::string why;
-                if (master && MasterLootGive(group, creature, slot, master, why))
+                bool const given = [&]()
+                {
+                    if (!master)
+                        return false;
+                    CoreMasterLootPort port;
+                    OverseerLootCouncil::DropRef ref;
+                    ref.creature = corpse.creature.GetRawValue();
+                    ref.anchor = corpse.anchor.GetRawValue();
+                    ref.slot = slot;
+                    return port.TryGive(ref, anchor->GetName(), master->GetName(), why) ==
+                           OverseerLootCouncil::GiveResult::Given;
+                }();
+                if (given)
                     LOG_INFO("module.overseer",
                              "overseer: loot council - master looter '{}' takes {} from {} "
                              "for the guild's stores; it is not gear",
@@ -23876,8 +23888,8 @@ private:
             }
 
             CouncilDrop open;
-            open.creature = corpse.creature;
-            open.anchor = corpse.anchor;
+            open.creature = corpse.creature.GetRawValue();
+            open.anchor = corpse.anchor.GetRawValue();
             open.slot = slot;
             open.itemId = drop.itemid;
             open.family = family;
@@ -23897,8 +23909,10 @@ private:
     // (the master looter is the group's, the target is in the raid, can carry
     // it and is allowed it), the same store, the same notification. The loot
     // window check is replaced by the master looter standing at the corpse.
-    bool MasterLootGive(Group* group, Creature* creature, unsigned slot, Player* target,
-                        std::string& why)
+    // Static, not a member habit: the master-loot port adapter below calls
+    // it from a nested struct, and it reads nothing from the worldscript.
+    static bool MasterLootGive(Group* group, Creature* creature, unsigned slot,
+                               Player* target, std::string& why)
     {
         Loot& loot = creature->loot;
         if (slot >= loot.items.size())
@@ -23979,23 +23993,13 @@ private:
                 keys.push_back(key);
         if (keys.empty())
             return;
-        std::string list;
-        for (std::string const& key : keys)
-            list += (list.empty() ? "'" : ",'") + EscLong(key) + "'";
-        QueryResult result = CharacterDatabase.Query(
-            "SELECT council_key, recipient, reason, decided_by, item_name "
-            "FROM overseer_loot_council WHERE status = 'decided' AND council_key IN ({})",
-            list);
-        if (!result)
-            return;
-        do
+        SqlCouncilStore store;
+        for (auto const& [key, verdict] : store.ReadDecided(keys))
         {
-            Field* row = result->Fetch();
-            std::string const key = row[0].Get<std::string>();
-            std::string const recipient = row[1].Get<std::string>();
-            std::string const reason = row[2].Get<std::string>();
-            std::string const by = row[3].Get<std::string>();
-            std::string const item = row[4].Get<std::string>();
+            std::string const& recipient = verdict.recipient;
+            std::string const& reason = verdict.reason;
+            std::string const& by = verdict.decidedBy;
+            std::string const& item = verdict.itemName;
             LOG_INFO("module.overseer",
                      "overseer: loot council decided {} - {} ({}: {})", item,
                      recipient.empty() ? std::string("nobody") : recipient,
@@ -24017,11 +24021,39 @@ private:
             drop->second.recipient = recipient;
             drop->second.reason = reason;
             drop->second.decidedBy = by;
-        } while (result->NextRow());
+        }
     }
 
+    // The production CouncilStore: the only code in this module that reads
+    // decided rows or writes an overseer_loot_council status.
     struct SqlCouncilStore final : OverseerLootCouncil::CouncilStore
     {
+        std::map<std::string, OverseerLootCouncil::DecidedVerdict> ReadDecided(
+            std::vector<std::string> const& keys) override
+        {
+            std::map<std::string, OverseerLootCouncil::DecidedVerdict> decided;
+            std::string list;
+            for (std::string const& key : keys)
+                list += (list.empty() ? "'" : ",'") + EscLong(key) + "'";
+            QueryResult result = CharacterDatabase.Query(
+                "SELECT council_key, recipient, reason, decided_by, item_name "
+                "FROM overseer_loot_council WHERE status = 'decided' AND council_key IN ({})",
+                list);
+            if (!result)
+                return decided;
+            do
+            {
+                Field* row = result->Fetch();
+                OverseerLootCouncil::DecidedVerdict verdict;
+                verdict.recipient = row[1].Get<std::string>();
+                verdict.reason = row[2].Get<std::string>();
+                verdict.decidedBy = row[3].Get<std::string>();
+                verdict.itemName = row[4].Get<std::string>();
+                decided[row[0].Get<std::string>()] = verdict;
+            } while (result->NextRow());
+            return decided;
+        }
+
         void TryDecideWithHeuristic(std::string const& key) override
         {
             CharacterDatabase.DirectExecute(
@@ -24032,6 +24064,31 @@ private:
             LOG_INFO("module.overseer",
                      "overseer: loot council heard nothing on {} in time, so the heuristic "
                      "decides it", key);
+        }
+
+        void MarkGiven(std::string const& key, std::string const& given,
+                       std::uint64_t itemGuid, std::string const& outcome) override
+        {
+            CharacterDatabase.Execute(
+                "UPDATE overseer_loot_council SET status = 'given', given_to = '{}', "
+                "item_guid = {}, outcome = '{}', given_at = NOW() WHERE council_key = '{}'",
+                Esc(given), itemGuid, Esc(outcome), EscLong(key));
+        }
+
+        void MarkFailed(std::string const& key, std::string const& outcome) override
+        {
+            CharacterDatabase.Execute(
+                "UPDATE overseer_loot_council SET status = 'failed', outcome = '{}' "
+                "WHERE council_key = '{}'",
+                Esc(outcome), EscLong(key));
+        }
+
+        void MarkLapsed(std::string const& key, std::string const& outcome) override
+        {
+            CharacterDatabase.Execute(
+                "UPDATE overseer_loot_council SET status = 'lapsed', outcome = '{}' "
+                "WHERE council_key = '{}' AND status IN ('open', 'decided')",
+                Esc(outcome), EscLong(key));
         }
     };
 
@@ -24047,139 +24104,146 @@ private:
     // anchor alone is not enough (mod-overseer issue 1806): a member between
     // maps, out of the world or briefly out of the group cannot see a corpse
     // whose loot is still there.
-    Creature* ReachCouncilCorpse(CouncilDrop const& drop, Group*& group)
+    static Creature* ReachCouncilCorpse(CouncilDrop const& drop, Group*& group,
+                                        Player*& reacher)
     {
         group = nullptr;
+        reacher = nullptr;
         std::vector<Player*> reachers;
-        reachers.push_back(ObjectAccessor::FindPlayer(drop.anchor));
+        reachers.push_back(ObjectAccessor::FindPlayer(ObjectGuid(drop.anchor)));
         if (!drop.recipient.empty())
             reachers.push_back(ObjectAccessor::FindPlayerByName(drop.recipient));
         for (std::string const& name : drop.ranked)
             reachers.push_back(ObjectAccessor::FindPlayerByName(name));
-        for (Player* reacher : reachers)
+        for (Player* through : reachers)
         {
-            if (!reacher || !reacher->IsInWorld() || !reacher->GetGroup())
+            if (!through || !through->IsInWorld() || !through->GetGroup())
                 continue;
-            if (Creature* creature = ObjectAccessor::GetCreature(*reacher, drop.creature))
+            if (Creature* creature =
+                    ObjectAccessor::GetCreature(*through, ObjectGuid(drop.creature)))
             {
-                group = reacher->GetGroup();
+                group = through->GetGroup();
+                reacher = through;
                 return creature;
             }
         }
         return nullptr;
     }
 
+    // The production MasterLootPort: the corpse reach and the master-loot
+    // give the lifecycle has always used, resolved against the world again
+    // on every ask. The only code that calls MasterLootGive.
+    struct CoreMasterLootPort final : OverseerLootCouncil::MasterLootPort
+    {
+        OverseerLootCouncil::CorpseSight SeeCorpse(
+            OverseerLootCouncil::DropRef const& drop) override
+        {
+            OverseerLootCouncil::CorpseSight sight;
+            CouncilDrop view;
+            view.creature = drop.creature;
+            view.anchor = drop.anchor;
+            view.recipient = drop.recipient;
+            view.ranked = drop.ranked;
+            Group* group = nullptr;
+            Player* reacher = nullptr;
+            Creature* creature = ReachCouncilCorpse(view, group, reacher);
+            if (!creature || !group || !reacher)
+                return sight;
+            sight.reachable = true;
+            sight.corpse = creature->GetName();
+            sight.reacher = reacher->GetName();
+            Player* master = ObjectAccessor::FindPlayer(group->GetMasterLooterGuid());
+            if (master && master->IsAtLootRewardDistance(creature))
+            {
+                sight.masterAtCorpse = true;
+                sight.master = master->GetName();
+            }
+            return sight;
+        }
+
+        OverseerLootCouncil::GiveResult TryGive(OverseerLootCouncil::DropRef const& drop,
+                                                std::string const& reacher,
+                                                std::string const& name,
+                                                std::string& why) override
+        {
+            Player* through = ObjectAccessor::FindPlayerByName(reacher);
+            Creature* creature =
+                through ? ObjectAccessor::GetCreature(*through, ObjectGuid(drop.creature))
+                        : nullptr;
+            Group* group = through ? through->GetGroup() : nullptr;
+            if (!through || !creature || !group)
+            {
+                why = "the corpse cannot be reached right now";
+                return OverseerLootCouncil::GiveResult::Refused;
+            }
+            Player* target = name.empty() ? nullptr : ObjectAccessor::FindPlayerByName(name);
+            if (MasterLootGive(group, creature, drop.slot, target, why))
+                return OverseerLootCouncil::GiveResult::Given;
+            return why == "the drop is gone" ? OverseerLootCouncil::GiveResult::DropGone
+                                             : OverseerLootCouncil::GiveResult::Refused;
+        }
+    };
+
     // The master looter hands each decided drop over: the recipient, then the
     // rest of the ranking, then the master looter himself. A drop whose master
     // looter is not at the corpse yet waits for him, and a drop whose corpse
     // nobody can reach right now waits for it until the corpse is surely gone.
+    // The walk itself is the header's DeliverDecidedDrops; this adapter keeps
+    // the log lines, the item record and nothing else.
     void GiveCouncilDrops(time_t now)
     {
-        for (auto it = _councilDrops.begin(); it != _councilDrops.end();)
-        {
-            CouncilDrop& drop = it->second;
-            if (!drop.decided)
+        SqlCouncilStore store;
+        CoreMasterLootPort port;
+        OverseerLootCouncil::DeliverDecidedDrops(
+            now, _councilDrops, store, port,
+            [&](OverseerLootCouncil::DropOutcome const& out)
             {
-                ++it;
-                continue;
-            }
-            Group* group = nullptr;
-            Creature* creature = ReachCouncilCorpse(drop, group);
-            if ((!creature || !group) &&
-                !OverseerDecisions::LootCouncilCorpseLost(static_cast<long>(now - drop.openedAt)))
-            {
-                if (!drop.corpseAwaySaid)
+                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(out.itemId);
+                std::string const itemName =
+                    proto ? proto->Name1 : std::to_string(out.itemId);
+                switch (out.kind)
                 {
-                    drop.corpseAwaySaid = true;
-                    LOG_INFO("module.overseer",
-                             "overseer: loot council - {} waits for a raid member to reach "
-                             "its corpse", it->first);
+                    case OverseerLootCouncil::DropOutcome::Kind::WaitCorpse:
+                        LOG_INFO("module.overseer",
+                                 "overseer: loot council - {} waits for a raid member to "
+                                 "reach its corpse",
+                                 out.key);
+                        break;
+                    case OverseerLootCouncil::DropOutcome::Kind::WaitMaster:
+                        LOG_INFO("module.overseer",
+                                 "overseer: loot council - {} waits for the master looter "
+                                 "to reach {}",
+                                 out.key, out.corpse);
+                        break;
+                    case OverseerLootCouncil::DropOutcome::Kind::CorpseGone:
+                        LOG_WARN("module.overseer",
+                                 "overseer: loot council could not hand over {} - the "
+                                 "corpse was gone",
+                                 out.key);
+                        break;
+                    case OverseerLootCouncil::DropOutcome::Kind::Failed:
+                        LOG_WARN("module.overseer",
+                                 "overseer: loot council could not hand {} to anybody - {}",
+                                 itemName, out.outcome);
+                        break;
+                    case OverseerLootCouncil::DropOutcome::Kind::Given:
+                        LOG_INFO("module.overseer",
+                                 "overseer: loot council gave {} from {} to '{}' by master "
+                                 "loot ({}: {})",
+                                 itemName, out.source, out.given,
+                                 out.decidedBy.empty() ? std::string("heuristic")
+                                                       : out.decidedBy,
+                                 out.reason);
+                        if (Player* receiver = ObjectAccessor::FindPlayerByName(out.given))
+                            if (Item* item = receiver->GetItemByGuid(
+                                    ObjectGuid::Create<HighGuid::Item>(
+                                        static_cast<uint32>(out.itemGuid))))
+                                RecordItemLoot(receiver, item,
+                                               OverseerDecisions::ItemVia::Council,
+                                               out.source);
+                        break;
                 }
-                ++it;
-                continue;
-            }
-            if (!creature || !group)
-            {
-                CharacterDatabase.Execute(
-                    "UPDATE overseer_loot_council SET status = 'failed', outcome = '{}' "
-                    "WHERE council_key = '{}'",
-                    Esc("the corpse was gone before the master looter handed it over"),
-                    EscLong(it->first));
-                LOG_WARN("module.overseer",
-                         "overseer: loot council could not hand over {} - the corpse was gone",
-                         it->first);
-                it = _councilDrops.erase(it);
-                continue;
-            }
-
-            Player* master = ObjectAccessor::FindPlayer(group->GetMasterLooterGuid());
-            if (!master || !master->IsAtLootRewardDistance(creature))
-            {
-                if (!drop.masterAwaySaid)
-                {
-                    drop.masterAwaySaid = true;
-                    LOG_INFO("module.overseer",
-                             "overseer: loot council - {} waits for the master looter to "
-                             "reach {}", it->first, creature->GetName());
-                }
-                ++it;
-                continue;
-            }
-
-            OverseerLootCouncil::HandOver const hand = OverseerLootCouncil::HandOverDrop(
-                drop.recipient, drop.ranked, master ? master->GetName() : std::string(),
-                [&](std::string const& name, std::string& why)
-                {
-                    Player* target = ObjectAccessor::FindPlayerByName(name);
-                    if (MasterLootGive(group, creature, drop.slot, target, why))
-                        return OverseerLootCouncil::GiveResult::Given;
-                    return why == "the drop is gone" ? OverseerLootCouncil::GiveResult::DropGone
-                                                     : OverseerLootCouncil::GiveResult::Refused;
-                });
-            std::string const& given = hand.given;
-            uint32 const itemGuid =
-                static_cast<uint32>(std::strtoul(hand.itemGuid.c_str(), nullptr, 10));
-            std::string const& refusals = hand.refusals;
-
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(drop.itemId);
-            std::string const itemName = proto ? proto->Name1 : std::to_string(drop.itemId);
-            if (given.empty())
-            {
-                std::string outcome = refusals.empty() ? "the drop was already gone" : refusals;
-                OverseerDecisions::FitItemStoryColumn(outcome);
-                CharacterDatabase.Execute(
-                    "UPDATE overseer_loot_council SET status = 'failed', outcome = '{}' "
-                    "WHERE council_key = '{}'",
-                    Esc(outcome), EscLong(it->first));
-                LOG_WARN("module.overseer",
-                         "overseer: loot council could not hand {} to anybody - {}", itemName,
-                         outcome);
-                it = _councilDrops.erase(it);
-                continue;
-            }
-
-            std::string outcome = given == drop.recipient
-                                      ? std::string("handed over by the master looter")
-                                      : (drop.recipient.empty()
-                                             ? "nobody it upgrades; the master looter holds it"
-                                             : "handed to " + given + " instead - " + refusals);
-            OverseerDecisions::FitItemStoryColumn(outcome);
-            CharacterDatabase.Execute(
-                "UPDATE overseer_loot_council SET status = 'given', given_to = '{}', "
-                "item_guid = {}, outcome = '{}', given_at = NOW() WHERE council_key = '{}'",
-                Esc(given), itemGuid, Esc(outcome), EscLong(it->first));
-            LOG_INFO("module.overseer",
-                     "overseer: loot council gave {} from {} to '{}' by master loot ({}: {})",
-                     itemName, drop.source, given,
-                     drop.decidedBy.empty() ? std::string("heuristic") : drop.decidedBy,
-                     drop.reason);
-            if (Player* receiver = ObjectAccessor::FindPlayerByName(given))
-                if (Item* item = receiver->GetItemByGuid(
-                        ObjectGuid::Create<HighGuid::Item>(itemGuid)))
-                    RecordItemLoot(receiver, item, OverseerDecisions::ItemVia::Council,
-                                   drop.source);
-            it = _councilDrops.erase(it);
-        }
+            });
     }
 
     void DriveLootCouncil()
@@ -24213,15 +24277,13 @@ private:
                 ++it;
             }
         }
+        SqlCouncilStore store;
         for (auto it = _councilOpenRolls.begin(); it != _councilOpenRolls.end();)
         {
             if (now - it->second.openedAt >= COUNCIL_ROLL_FORGET_SECONDS)
             {
-                CharacterDatabase.Execute(
-                    "UPDATE overseer_loot_council SET status = 'lapsed', "
-                    "outcome = 'the roll ended without a winner the council could see' "
-                    "WHERE council_key = '{}' AND status IN ('open', 'decided')",
-                    EscLong(OverseerDecisions::LootCouncilRollKey(it->first)));
+                store.MarkLapsed(OverseerDecisions::LootCouncilRollKey(it->first),
+                                 "the roll ended without a winner the council could see");
                 it = _councilOpenRolls.erase(it);
             }
             else
@@ -24249,12 +24311,8 @@ private:
 
         for (CouncilRollWon const& roll : won)
         {
-            CharacterDatabase.Execute(
-                "UPDATE overseer_loot_council SET status = 'given', given_to = '{}', "
-                "item_guid = {}, outcome = 'won on the roll', given_at = NOW() "
-                "WHERE council_key = '{}'",
-                Esc(roll.winner), roll.itemGuid,
-                EscLong(OverseerDecisions::LootCouncilRollKey(roll.rollGuid)));
+            store.MarkGiven(OverseerDecisions::LootCouncilRollKey(roll.rollGuid),
+                            roll.winner, roll.itemGuid, "won on the roll");
             LOG_INFO("module.overseer", "overseer: loot council roll {} was won by '{}'",
                      roll.rollGuid, roll.winner);
             _councilOpenRolls.erase(roll.rollGuid);

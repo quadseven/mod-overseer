@@ -96,33 +96,55 @@ void TestWiring()
     std::string const source = Read("src/mod_overseer.cpp");
     Expect(!source.empty(), "src/mod_overseer.cpp is readable");
 
-    std::string const reach = Between(source, "    Creature* ReachCouncilCorpse(",
-                                      "    void GiveCouncilDrops(time_t now)");
-    Expect(!reach.empty(), "ReachCouncilCorpse sits just before GiveCouncilDrops(time_t now)");
-    Expect(InOrder(reach, {"ObjectAccessor::FindPlayer(drop.anchor)", "drop.recipient",
-                           "drop.ranked", "ObjectAccessor::GetCreature(*reacher, drop.creature)",
-                           "group = reacher->GetGroup()"}),
+    std::string const reach = Between(source, "    static Creature* ReachCouncilCorpse(",
+                                      "    struct CoreMasterLootPort");
+    Expect(!reach.empty(), "ReachCouncilCorpse sits just before the master-loot port");
+    Expect(InOrder(reach, {"ObjectAccessor::FindPlayer(ObjectGuid(drop.anchor))",
+                           "drop.recipient", "drop.ranked",
+                           "ObjectAccessor::GetCreature(*through, ObjectGuid(drop.creature))",
+                           "group = through->GetGroup()", "reacher = through"}),
            "the corpse is reached through the anchor, then the recipient and the ranking");
-    Expect(reach.find("reacher->IsInWorld()") != std::string::npos,
+    Expect(reach.find("through->IsInWorld()") != std::string::npos,
            "a member out of the world is skipped, not used to look the corpse up");
 
+    // The port is the production MasterLootPort: it sees the corpse through
+    // the reach above, checks the master looter at it, and gives through the
+    // core's own master-loot give, mapping the give's why to the three
+    // outcomes the hand-over walks.
+    std::string const port = Between(source, "    struct CoreMasterLootPort",
+                                     "    void GiveCouncilDrops(time_t now)");
+    Expect(!port.empty(), "the master-loot port sits just before GiveCouncilDrops(time_t now)");
+    Expect(InOrder(port, {"ReachCouncilCorpse(view, group, reacher)", "sight.reacher = reacher->GetName()",
+                          "GetMasterLooterGuid()", "IsAtLootRewardDistance(creature)"}),
+           "the port sees the corpse and its master looter the way the handoff always did");
+    Expect(InOrder(port, {"MasterLootGive(group, creature, drop.slot, target, why)",
+                          "why == \"the drop is gone\"", "GiveResult::DropGone",
+                          "GiveResult::Refused"}),
+           "the port maps the give's why to Given, DropGone or Refused");
+    Expect(port.find("ObjectAccessor::FindPlayer(drop.anchor)") == std::string::npos &&
+               port.find("ObjectAccessor::FindPlayer(ObjectGuid(drop.anchor))") == std::string::npos,
+           "the handoff no longer reaches the corpse through the anchor alone");
+
+    // The handoff itself is the header's delivery step; the module hands it
+    // the drop book, the store and the port and keeps only the logs.
     std::string const give =
         Between(source, "    void GiveCouncilDrops(time_t now)", "    void DriveLootCouncil()");
     Expect(!give.empty(), "GiveCouncilDrops(time_t now) sits just before DriveLootCouncil");
-    Expect(give.find("ObjectAccessor::FindPlayer(drop.anchor)") == std::string::npos,
-           "the handoff no longer reaches the corpse through the anchor alone");
-    Expect(InOrder(give, {"ReachCouncilCorpse(drop, group)",
-                          "OverseerDecisions::LootCouncilCorpseLost(", "corpseAwaySaid",
-                          "++it;", "continue;",
-                          "the corpse was gone before the master looter handed it over"}),
+    Expect(give.find("OverseerLootCouncil::DeliverDecidedDrops(") != std::string::npos &&
+               InOrder(give, {"_councilDrops", "store", "port"}),
+           "the handoff is the header's delivery through the store and the port");
+
+    // The rule the corpse waits by now lives where the delivery step is, and
+    // the multi-poll behaviour is driven by test_lootcouncil_lifecycle.cpp's
+    // corpse-retry scenario; the source pin here is the wiring only.
+    std::string const header = Read("src/overseer_loot_council.h");
+    Expect(!header.empty(), "src/overseer_loot_council.h is readable");
+    Expect(InOrder(header, {"void DeliverDecidedDrops", "OverseerDecisions::LootCouncilCorpseLost(",
+                            "corpseAwaySaid",
+                            "the corpse was gone before the master looter handed it over",
+                            "MarkFailed(", "masterAwaySaid", "HandOverDrop(", "port.TryGive(",
+                            "MarkFailed(", "MarkGiven("}),
            "an unreached corpse waits while the rule says so, and only then is marked failed");
-    // The ordinary handoff and the fallback down the ranking (a recipient
-    // whose bags are full is refused, and the next name is tried) still run.
-    Expect(InOrder(give, {"GetMasterLooterGuid()", "IsAtLootRewardDistance(creature)",
-                          "OverseerLootCouncil::HandOverDrop(", "drop.recipient", "drop.ranked",
-                          "MasterLootGive(group, creature, drop.slot, target, why)",
-                          "status = 'given'"}),
-           "the ordinary handoff and its ranked fallback run through the shared helper");
 
     std::string const drive = Between(source, "    void DriveLootCouncil()",
                                       "for (CouncilRollWon const& roll : won)");

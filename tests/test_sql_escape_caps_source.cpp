@@ -205,16 +205,19 @@ int main()
     for (auto const& call : inserts)
         Check("the council INSERT keys through EscLong", Has(call.second, "EscLong(key)"));
 
-    // The council key, in the decided-rows IN list.
-    std::string const readBack = Body(src, "    void ReadCouncilDecisions(");
-    Check("ReadCouncilDecisions found", !readBack.empty());
+    // The council key, in the decided-rows IN list, which now lives in the
+    // SQL store's ReadDecided.
+    std::string const readBack =
+        Body(src, "std::map<std::string, OverseerLootCouncil::DecidedVerdict> ReadDecided(");
+    Check("ReadDecided found", !readBack.empty());
     Check("the council IN list keys through EscLong", Has(readBack, "EscLong(key)"));
     Check("the council IN list no longer keys through Esc", !Has(readBack, "Esc(key)"));
 
     // The council key, at every UPDATE ... WHERE council_key = '{}': the
-    // argument feeding that placeholder starts with EscLong(.
+    // argument feeding that placeholder starts with EscLong(. The four
+    // shapes are the SQL store's, and they are the only status writers.
     auto updates = CallsWith(src, "council_key = '{}'");
-    Check("the council key UPDATEs are found", updates.size() >= 5);
+    Check("the council key UPDATEs are found", updates.size() == 4);
     for (auto const& call : updates)
     {
         size_t argsAt = 0;
