@@ -32,6 +32,8 @@
 using OverseerDecisions::EXPLORATION_KNOCK_SLACK_YARDS;
 using OverseerDecisions::ExplorationKnockDue;
 using OverseerDecisions::ExplorationKnockFacts;
+using OverseerDecisions::ExplorationWalkSightingDue;
+using OverseerDecisions::ExplorationWalkSightingLine;
 using OverseerDecisions::TriggerReachYards;
 
 namespace
@@ -68,6 +70,21 @@ ExplorationKnockFacts AtNightlash()
     float const dy = 1543.4f - 1554.68f;
     float const dz = 28.7f - (-15.f);
     facts.yardsFromTrigger = std::sqrt(dx * dx + dy * dy + dz * dz);
+    return facts;
+}
+
+// The ticket's own case, at a chosen distance: The Forgotten Pools (870),
+// trigger 216, a nine-yard sphere (the ticket measures the radius), on the
+// bot's own map, walked by a headless bot holding the quest incomplete.
+ExplorationKnockFacts AtForgottenPools(float yards)
+{
+    ExplorationKnockFacts facts;
+    facts.headless = true;
+    facts.alive = true;
+    facts.incomplete = true;
+    facts.sameMap = true;
+    facts.reachYards = 9.f;
+    facts.yardsFromTrigger = yards;
     return facts;
 }
 
@@ -153,6 +170,64 @@ int main()
         Check("a trigger with no size is never knocked", ExplorationKnockDue(f), false);
     }
 
+    // THE WALK'S SIGHTING (#1856). The knock speaks only at the moment of
+    // credit, so the character still on the way is the log's blind spot: a
+    // directed quester's walk to The Forgotten Pools is twenty minutes and
+    // more of silence. The same facts answer a second question - the knock's
+    // gates all holding, with only the distance missing - and the sighting is
+    // that character, named once.
+    Check("a lone quester far from its trigger is a sighting",
+          ExplorationWalkSightingDue(AtForgottenPools(5231.f)), true);
+    Check("the slack's far edge is still the knock's moment, not a sighting",
+          ExplorationWalkSightingDue(AtForgottenPools(9.f + EXPLORATION_KNOCK_SLACK_YARDS)),
+          false);
+    Check("past the slack the sighting is due",
+          ExplorationWalkSightingDue(AtForgottenPools(9.f + EXPLORATION_KNOCK_SLACK_YARDS + 0.5f)),
+          true);
+    Check("a sighting is never a person",
+          ExplorationWalkSightingDue([] { auto f = AtForgottenPools(5231.f); f.headless = false;
+                                         return f; }()),
+          false);
+    Check("an explored quest is not sighted",
+          ExplorationWalkSightingDue([] { auto f = AtForgottenPools(5231.f); f.explored = true;
+                                         return f; }()),
+          false);
+    Check("a dead character is not sighted",
+          ExplorationWalkSightingDue([] { auto f = AtForgottenPools(5231.f); f.alive = false;
+                                         return f; }()),
+          false);
+    Check("a quest not incomplete is not sighted",
+          ExplorationWalkSightingDue([] { auto f = AtForgottenPools(5231.f); f.incomplete = false;
+                                         return f; }()),
+          false);
+    Check("a character on another map is not sighted",
+          ExplorationWalkSightingDue([] { auto f = AtForgottenPools(5231.f); f.sameMap = false;
+                                         return f; }()),
+          false);
+    Check("a teleport trigger is never sighted",
+          ExplorationWalkSightingDue([] { auto f = AtForgottenPools(5231.f); f.teleport = true;
+                                         return f; }()),
+          false);
+    Check("a trigger with no size is never sighted: no walk pays off there",
+          ExplorationWalkSightingDue([] { auto f = AtForgottenPools(5231.f); f.reachYards = 0.f;
+                                         return f; }()),
+          false);
+
+    // THE LINE. Hand-worked against the ticket's numbers (quest 870, trigger
+    // 216) and the measured Nightlash distance; the sentence names the
+    // character, the quest, the trigger and the yards, and claims no walk.
+    {
+        std::string const line = ExplorationWalkSightingLine("Catil", 870, 216, 48.0f);
+        Check("the sighting names the character", Has(line, "'Catil'"), true);
+        Check("the sighting names the quest", Has(line, "quest 870"), true);
+        Check("the sighting names the trigger", Has(line, "exploration trigger 216"), true);
+        Check("the sighting names the yards", Has(line, "48.0 yards"), true);
+        Check("the sighting says which end of the reach it is on",
+              Has(line, "outside knock reach"), true);
+        Check("the sighting claims no walk happening",
+              Has(line, "is walking") || Has(line, "is being walked"), false);
+    }
+
     // THE ADAPTER, READ AS TEXT.
     std::ifstream source("src/mod_overseer.cpp");
     if (!source)
@@ -189,6 +264,82 @@ int main()
           true);
     Check("the drive never moves a character itself", Has(body, "MovePoint("), false);
     Check("the drive never uses the roster travel column", Has(body, "travel_npc"), false);
+
+    // THE WALK'S SIGHTING, WIRED (#1856). The refusal the drive does not keep
+    // silent is the out-of-reach one: the shared decision says when it is a
+    // sighting, the shared turn says it once per state and retires it, and
+    // the adapter only feeds facts and keeps the book.
+    Check("the drive asks the shared sighting decision",
+          Has(body, "OverseerDecisions::ExplorationWalkSightingDue(facts)"), true);
+    Check("the drive asks the shared turn, not an inline book",
+          Has(body, "OverseerDecisions::ExplorationWalkSightingSays(") &&
+              Has(body, "_explorationWalkSaid = turn.bookAfter;"),
+          true);
+    Check("the sighting keeps a once-per-state book",
+          Has(text, "std::map<std::string, std::string> _explorationWalkSaid;"), true);
+    Check("a credit is handed to the turn, not erased inline",
+          Has(body, "walkCredited.insert(bot->GetName()"), true);
+
+    // THE TURN, DRIVEN (#1856). The once-per-state promise is behavior, not a
+    // string: two polls of the same state say one line; a state the poll no
+    // longer sees is retired and says again only when it is held afresh; a
+    // credit this poll says nothing and closes the story.
+    {
+        std::map<std::string, OverseerDecisions::ExplorationWalkSighting> seen;
+        OverseerDecisions::ExplorationWalkSighting s;
+        s.name = "Catil";
+        s.questId = 870;
+        s.triggerId = 216;
+        s.yardsFromTrigger = 48.f;
+        seen.emplace("Catil/870", s);
+
+        auto const first = OverseerDecisions::ExplorationWalkSightingSays(
+            seen, {}, std::set<std::string>());
+        Check("a first sighting says one line", first.lines.size() == 1, true);
+        Check("the book takes the said trigger",
+              first.bookAfter.count("Catil/870") &&
+                  first.bookAfter.at("Catil/870") == "216",
+              true);
+
+        auto const second = OverseerDecisions::ExplorationWalkSightingSays(
+            seen, first.bookAfter, std::set<std::string>());
+        Check("the same state next poll says nothing", second.lines.empty(), true);
+        Check("the unchanged book is kept",
+              second.bookAfter.count("Catil/870") &&
+                  second.bookAfter.at("Catil/870") == "216",
+              true);
+
+        auto const gone = OverseerDecisions::ExplorationWalkSightingSays(
+            {}, first.bookAfter, std::set<std::string>());
+        Check("a state the poll no longer sees is retired", gone.bookAfter.empty(), true);
+        Check("a retired state says nothing on the way out", gone.lines.empty(), true);
+
+        auto const afresh = OverseerDecisions::ExplorationWalkSightingSays(
+            seen, gone.bookAfter, std::set<std::string>());
+        Check("a state held afresh is named again", afresh.lines.size() == 1, true);
+
+        auto const credited = OverseerDecisions::ExplorationWalkSightingSays(
+            seen, first.bookAfter, std::set<std::string>{"Catil/870"});
+        Check("a credit this poll says nothing", credited.lines.empty(), true);
+        Check("a credit closes the story in the book too", credited.bookAfter.empty(), true);
+
+        // A quest with two triggers: the nearest one the walk could land in
+        // is the one the line names, and the farther one says nothing.
+        std::map<std::string, OverseerDecisions::ExplorationWalkSighting> two;
+        two.emplace("Catil/870", s);
+        OverseerDecisions::ExplorationWalkSighting nearer = s;
+        nearer.triggerId = 217;
+        nearer.yardsFromTrigger = 30.f;
+        auto const moved = OverseerDecisions::ExplorationWalkSightingSays(
+            {{"Catil/870", nearer}}, first.bookAfter, std::set<std::string>());
+        Check("a changed nearest trigger is named once", moved.lines.size() == 1, true);
+        Check("the line names the nearer trigger",
+              !moved.lines.empty() && Has(moved.lines.front(), "trigger 217"), true);
+        Check("the book takes the new trigger",
+              moved.bookAfter.count("Catil/870") &&
+                  moved.bookAfter.at("Catil/870") == "217",
+              true);
+    }
 
     // THE PLANNER PATCH, READ AS TEXT (#1856). The walk a lone quester takes
     // is the patch's to prove: it sets the planner's ordinary walk target and
