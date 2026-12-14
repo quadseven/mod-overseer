@@ -58641,13 +58641,17 @@ private:
             return;
         for (std::string const& name : members)
         {
-            // EVERY MEMBER GETS EXACTLY ONE READING PER TRIP, INCLUDING THE ONES
-            // THE TRIP FAILED. A member settled at the counter already has its
-            // row; one still walking, still following, or standing when the bound
-            // fired has none, and "the family went to town and this character
-            // came back with nothing changed" is precisely the fact seventeen
-            // thousand refusals never put in a table.
-            if (!trip.settled.count(name))
+            // A ROW ONLY FOR A MEMBER THAT STOOD AT THE COUNTER. A member that
+            // never reached it has no visit the bridge may count as a visit, so
+            // its bags never get a sale it never took part in
+            // (quadseven/mod-overseer#1913). A member settled at the counter
+            // already has its row; one still walking, still following, or
+            // standing when the bound fired has none, and "the family went to
+            // town and this character came back with nothing changed" is
+            // precisely the fact seventeen thousand refusals never put in a
+            // table. trip.stoodSince is set by VisitTheCounter exactly for the
+            // members that stood within counter range.
+            if (!trip.settled.count(name) && trip.stoodSince.count(name) > 0)
                 ProveAndRecordTownTrip(trip, name, ObjectAccessor::FindPlayerByName(name));
             if (HasCounterHold(name))
                 ReleaseCounterHold(name, why);
