@@ -43222,6 +43222,46 @@ public:
         return FinderWatched().count(name) > 0;
     }
 
+    // WHAT THE CORE SAID TO A CHARACTER ABOUT A TRADE (mod-overseer#1495).
+    // WorldSession::SendPacket hands every packet to this hook before it
+    // reaches the socket and CanPacketSend, so a bot's packets and a client's
+    // packets both reach it. OverseerFinderPackets reads SMSG_TRADE_STATUS off
+    // the wire as it is sent and records the status here, so the module can
+    // say whether a completed status was emitted to the watched session -
+    // separate from whether the socket or the client actually received it.
+    // Only watched recipients are recorded, only the completed status from
+    // the trade status enum is kept, and entries are forgotten after
+    // TRADE_STATUS_FORGET_SECONDS so the book stays bounded.
+    // A read rejects an expired entry even when no later packet arrives.
+    struct TradeBookEntry
+    {
+        uint32 status{0};
+        std::time_t at{0};
+    };
+
+    static void NoteTradeStatus(std::string const& name, uint32 status)
+    {
+        std::lock_guard<std::mutex> guard(TradeBookLock());
+        ForgetExpiredTradeBook(std::time(nullptr));
+        TradeBookEntry& entry = TradeBook()[name];
+        entry.status = status;
+        entry.at = std::time(nullptr);
+    }
+
+    static bool IsTradeWatched(std::string const& name)
+    {
+        std::lock_guard<std::mutex> guard(TradeBookLock());
+        return TradeWatched().count(name) > 0;
+    }
+
+    static TradeBookEntry TradeBookFor(std::string const& name)
+    {
+        std::lock_guard<std::mutex> guard(TradeBookLock());
+        ForgetExpiredTradeBook(std::time(nullptr));
+        auto const it = TradeBook().find(name);
+        return it == TradeBook().end() ? TradeBookEntry() : it->second;
+    }
+
 private:
     static std::mutex& FinderBookLock()
     {
@@ -43243,6 +43283,54 @@ private:
         std::lock_guard<std::mutex> guard(FinderBookLock());
         auto const it = FinderBook().find(name);
         return it == FinderBook().end() ? FinderBookEntry() : it->second;
+    }
+
+    // HOW LONG A TRADE-STATUS ENTRY IS KEPT BEFORE IT IS FORGOTTEN. A trade
+    // completes in seconds, so the witness only needs to remember the last
+    // emitted status per watched recipient for a bounded window; an entry that
+    // outlives it is stale and is swept on the next write.
+    static constexpr std::time_t TRADE_STATUS_FORGET_SECONDS = 600;
+
+    // Sweep entries older than the bound, so the book stays bounded instead of
+    // growing without bound. Called under TradeBookLock by NoteTradeStatus and
+    // TradeBookFor.
+    static void ForgetExpiredTradeBook(std::time_t now)
+    {
+        for (auto it = TradeBook().begin(); it != TradeBook().end();)
+        {
+            if (it->second.at && now - it->second.at >= TRADE_STATUS_FORGET_SECONDS)
+                it = TradeBook().erase(it);
+            else
+                ++it;
+        }
+    }
+
+    static std::mutex& TradeBookLock()
+    {
+        static std::mutex lock;
+        return lock;
+    }
+    static std::map<std::string, TradeBookEntry>& TradeBook()
+    {
+        static std::map<std::string, TradeBookEntry> book;
+        return book;
+    }
+    static std::set<std::string>& TradeWatched()
+    {
+        static std::set<std::string> watched;
+        return watched;
+    }
+
+    // Forget what the trade said to these characters, and watch them from now.
+    // Mirrors ClearFinderBook so the watched set is armed for the trade flow.
+    static void ClearTradeBook(std::vector<std::string> const& names)
+    {
+        std::lock_guard<std::mutex> guard(TradeBookLock());
+        for (std::string const& name : names)
+        {
+            TradeBook().erase(name);
+            TradeWatched().insert(name);
+        }
     }
     // Forget what the finder said to these characters, and watch them from now.
     static void ClearFinderBook(std::vector<std::string> const& names)
@@ -95735,17 +95823,37 @@ struct OverseerFinderPackets
         if (!player)
             return;
         uint16 const opcode = packet.GetOpcode();
-        if (opcode != SMSG_LFG_PROPOSAL_UPDATE && opcode != SMSG_LFG_JOIN_RESULT)
+        if (opcode != SMSG_LFG_PROPOSAL_UPDATE && opcode != SMSG_LFG_JOIN_RESULT &&
+            opcode != SMSG_TRADE_STATUS)
             return;
         std::string const name = player->GetName();
-        if (!OverseerWorldScript::IsFinderWatched(name))
-            return;
         if (opcode == SMSG_LFG_PROPOSAL_UPDATE && packet.size() >= 9)
+        {
+            if (!OverseerWorldScript::IsFinderWatched(name))
+                return;
             OverseerWorldScript::NoteFinderProposal(name, packet.read<uint32>(5),
                                                     packet.read<uint8>(4));
+        }
         else if (opcode == SMSG_LFG_JOIN_RESULT && packet.size() >= 8)
+        {
+            if (!OverseerWorldScript::IsFinderWatched(name))
+                return;
             OverseerWorldScript::NoteFinderJoinResult(name, packet.read<uint32>(0),
                                                       packet.read<uint32>(4));
+        }
+        else if (opcode == SMSG_TRADE_STATUS && packet.size() >= 4)
+        {
+            // THE TRADE-STATUS WITNESS (mod-overseer#1495). WorldSession::SendPacket
+            // dispatches to this hook before it checks the socket and
+            // CanPacketSend, so this records whether the server emitted
+            // TRADE_STATUS_TRADE_COMPLETE to the watched session - the
+            // attempted send, distinct from socket or client receipt.
+            if (!OverseerWorldScript::IsTradeWatched(name))
+                return;
+            uint32 const status = packet.read<uint32>(0);
+            if (status == TRADE_STATUS_TRADE_COMPLETE)
+                OverseerWorldScript::NoteTradeStatus(name, status);
+        }
     }
 };
 
