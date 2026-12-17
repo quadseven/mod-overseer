@@ -13913,8 +13913,9 @@ private:
                 // next tick. The travel drive's own grant gives the wheel back
                 // the moment a step is proved, with the aim written in the
                 // same breath, so waiting here costs nothing but the refusal's
-                // own bound (eight refused polls release the errand and the
-                // record with it).
+                // own bound: eight refused polls give the errand up, and the
+                // give-up itself ends the episode (#1932) even when the
+                // release is declined by a newer aim.
                 !_travelAims.FootingRefusalHoldsTheWheel(leaderName))
             {
                 LOG_WARN("module.overseer",
@@ -34517,6 +34518,14 @@ private:
                                  static_cast<uint32>(distance));
                         WrongLevelAims()[name] = target;
                     }
+                    // AND THE GIVE-UP ITSELF ENDS THE REFUSAL EPISODE (#1932).
+                    // The release below can be declined by a newer aim's owner,
+                    // in which case no poll of this errand ever proves a step
+                    // and the episode's anchor would outlive the refusal it
+                    // describes - holding the leadership grant with nothing
+                    // left to end it. The refusal is over either way: from
+                    // here the bounded recovery rungs own this character.
+                    OverseerDecisions::FootingHeld(_travelAims.StateFor(name).footing);
                     _travelAims.Release(name, OverseerDecisions::TravelGroundGiveUpReleaseReason);
                     // A stranded member whose walk to its berth gives up here
                     // may hearth out of it instead (DecideStrandedWay, rule 6b).

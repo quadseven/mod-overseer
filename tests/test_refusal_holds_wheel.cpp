@@ -10,8 +10,10 @@
  * ground no bearing had proved and onto the death table within seconds of the
  * first refused poll. The rule this
  * test pins, from that ticket: from the first refused poll until a step is
- * proved, the character's wheel is held, and a leader standing in an episode
- * must not be re-armed.
+ * proved or the errand is given up, the character's wheel is held, and a
+ * leader standing in an episode must not be re-armed. The give-up ends the
+ * episode even when the release it runs is declined by a newer aim - the
+ * bound cannot leave the wheel held with nothing left to free it.
  *
  * The numbers below are the ones the refusal itself is logged with: every
  * bearing refused before eight yards of ground could be proved, the errand
@@ -92,6 +94,22 @@ int main()
         RefusedPoll(state);
         Check("a new episode holds the wheel from its first refused poll",
               FootingRefusalHoldsTheWheel(state));
+    }
+    {
+        // THE BOUND DOES NOT LEAVE THE WHEEL HELD. At the give-up poll the
+        // drive ends the episode itself - the give-up runs FootingHeld before
+        // it releases, because the release can be declined by a newer aim and
+        // then no poll of this errand would ever run again to free the wheel.
+        // Whatever the release decides, the episode is over at the bound.
+        FootingRefusalState state;
+        FootingRefusalVerdict verdict;
+        for (unsigned poll = 0; poll < 8; ++poll)
+            verdict = RefusedPoll(state);
+        Check("the bound is the give-up poll", verdict.giveUp);
+        Check("still held up to the bound", FootingRefusalHoldsTheWheel(state));
+        FootingHeld(state);  // what the drive's give-up block runs
+        Check("the give-up frees the wheel",
+              !FootingRefusalHoldsTheWheel(state));
     }
     if (failures == 0)
         std::printf("ok\n");
