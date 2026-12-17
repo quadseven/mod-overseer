@@ -7724,6 +7724,22 @@ public:
         return it != _state.end() && it->second.inertFollowerAim;
     }
 
+    // WHETHER A REFUSED WALK CURRENTLY HOLDS THIS CHARACTER'S WHEEL (#1932).
+    // True from the travel drive's first refused poll until a step is proved or
+    // the errand record dies with the release - see
+    // OverseerDecisions::FootingRefusalHoldsTheWheel. The leadership poll asks
+    // this before re-granting `new rpg` to a leader, so a fresh grant cannot
+    // hand upstream's own status update the wheel at a spot no bearing could
+    // prove ground under. Read without creating a record, for the reason
+    // TargetFor gives: this is asked about every leader on every leadership
+    // poll.
+    bool FootingRefusalHoldsTheWheel(std::string const& name) const
+    {
+        TravelState const* const state = FindState(name);
+        return state &&
+               OverseerDecisions::FootingRefusalHoldsTheWheel(state->footing);
+    }
+
     // HOW FAR ALONG ITS SURVEYED ROUTE THIS CHARACTER IS, as a point index, or
     // -1 when it walks no route. Read without creating a record, for the reason
     // TargetFor gives. See OverseerDecisions::RouteCursorAdvanced.
@@ -13887,7 +13903,19 @@ private:
             if (mayCarry && !leaderAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT) &&
                 leadership.grantNewRpg &&
                 !HeldAfterRevival(leader->GetName()) &&
-                !HeldStill(leader->GetName()))
+                !HeldStill(leader->GetName()) &&
+                // AND NOT WHILE A REFUSED WALK HOLDS THE WHEEL (#1932). A
+                // refusal takes `new rpg` off a leader on every refused poll,
+                // and this grant is the next writer to touch the strategy:
+                // re-arming it here hands upstream's own status update the
+                // wheel at a spot no bearing could prove ground under, and an
+                // idle status becomes a randomly chosen destination on its
+                // next tick. The travel drive's own grant gives the wheel back
+                // the moment a step is proved, with the aim written in the
+                // same breath, so waiting here costs nothing but the refusal's
+                // own bound (eight refused polls release the errand and the
+                // record with it).
+                !_travelAims.FootingRefusalHoldsTheWheel(leaderName))
             {
                 LOG_WARN("module.overseer",
                          "overseer: '{}' leads but did not carry `new rpg` - granting it, "
