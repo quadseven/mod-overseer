@@ -34525,7 +34525,7 @@ private:
                     // describes - holding the leadership grant with nothing
                     // left to end it. The refusal is over either way: from
                     // here the bounded recovery rungs own this character.
-                    OverseerDecisions::FootingHeld(_travelAims.StateFor(name).footing);
+                    OverseerDecisions::FootingHeld(state.footing);
                     _travelAims.Release(name, OverseerDecisions::TravelGroundGiveUpReleaseReason);
                     // A stranded member whose walk to its berth gives up here
                     // may hearth out of it instead (DecideStrandedWay, rule 6b).
