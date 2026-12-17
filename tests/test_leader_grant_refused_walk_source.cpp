@@ -61,14 +61,17 @@ int main()
     if (guard == std::string::npos)
         return Fail("the leader grant must be conditioned on the refused-walk "
                     "query");
-    std::size_t const warn = roster.find("leads but did not carry");
+    // Anchored after the guard: the function body quotes the grant warning in
+    // a comment block long before the grant itself, and an unanchored find
+    // lands on the quote.
+    std::size_t const warn = roster.find("leads but did not carry", guard);
     if (warn == std::string::npos)
         return Fail("cannot find the leader grant warning");
     std::size_t const grant =
         roster.find("ChangeStrategy(\"+new rpg\"", warn);
     if (grant == std::string::npos)
         return Fail("cannot find the leader grant");
-    if (guard > warn)
+    if (guard > warn || warn > grant)
         return Fail("the refused-walk query must sit in the guard, before the "
                     "grant it gates");
 
