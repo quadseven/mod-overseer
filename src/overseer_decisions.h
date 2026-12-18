@@ -2555,6 +2555,26 @@ FootingRefusalVerdict FootingRefused(FootingRefusalState& state, uint32_t mapId,
 // place.
 void FootingHeld(FootingRefusalState& state);
 
+// WHETHER A REFUSED WALK STILL HOLDS THIS CHARACTER'S WHEEL (#1932).
+//
+// The travel drive's refusal branch stops the walk, drops `new rpg` and idles
+// the rpg status on every refused poll, precisely so that nothing moves the
+// character from ground no bearing could prove. The next writer to touch that
+// character is the leadership poll: a leader whose walking intent carries
+// `new rpg` and whose strategy the refusal just took off reads as "missing
+// grant", and re-arming the strategy with an idle status hands the wheel to
+// upstream's own status update, which turns idle into a randomly chosen
+// destination on its very next tick - two of the choices pick a position out
+// of the world and walk to it. Measured under a layered floor: refused on one
+// poll and walking again seconds later, off a ledge no bearing had proved,
+// down to the death table. So from the FIRST refused poll until a step is
+// proved (FootingHeld) or the
+// errand record dies, the wheel stays held: anything that would hand `new rpg`
+// back waits. The errand's own grant is not blocked by this - it runs after a
+// step was proved this poll and writes the aim in the same breath, so the
+// status is never idle for a tick.
+bool FootingRefusalHoldsTheWheel(FootingRefusalState const& footing);
+
 // A VERTICAL GAP AT SHORT RANGE MEANS "ABOVE IT", NOT "NEAR IT" (#217).
 //
 // WHAT WAS MEASURED. Every distance this module has ever taken against a PLACE
