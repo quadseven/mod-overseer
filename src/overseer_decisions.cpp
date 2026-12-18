@@ -1565,7 +1565,35 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
     hearth.currentMap = facts.currentMap;
     hearth.alreadyHearthedThisWindow = facts.hearthPending;
     PlaneHearthVerdict const hearthVerdict = DecidePlaneHearth(hearth);
-    if (hearthVerdict.action == PlaneHearthAction::Hearth)
+    // TWO REFUSALS OF THIS LADDER'S OWN MAKING (#1936), asked only once the
+    // stone itself is otherwise available. A bind farther from the family
+    // leader than the walker stands cannot end a split, it can only restart
+    // one - the test the bridge's strand-hearth decision already applies to
+    // its own stone, and the one this ladder never applied to its. And an
+    // episode that began with the airborne guard's set-down is a landing
+    // this module made: the stone is not how it is answered. Either refusal
+    // leaves the escalation unspent, so the streak stays armed and the walk
+    // rung stays available on a later reading.
+    char const* ownRefusal = nullptr;
+    bool const stoneAvailable = hearthVerdict.action == PlaneHearthAction::Hearth;
+    if (stoneAvailable)
+    {
+        if (facts.hasFamilyLeader)
+        {
+            float const bindDx = facts.bindX - facts.leaderX;
+            float const bindDy = facts.bindY - facts.leaderY;
+            float const hereDx = facts.x - facts.leaderX;
+            float const hereDy = facts.y - facts.leaderY;
+            if (bindDx * bindDx + bindDy * bindDy > hereDx * hereDx + hereDy * hereDy)
+                ownRefusal = "its hearthstone bind is farther from its family leader "
+                             "than where it stands, so the stone would restart the "
+                             "family's split rather than end the stall";
+        }
+        if (!ownRefusal && facts.offMeshFromAirborneSetDown)
+            ownRefusal = "it is off the mesh where the airborne guard set it down, "
+                         "and a landing this module made does not start the stone";
+    }
+    if (stoneAvailable && !ownRefusal)
     {
         state.escalated = true;
         verdict.action = StallRecoveryAction::Hearth;
@@ -1578,7 +1606,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
         state.refusalSaidAt = facts.now;
         verdict.action = StallRecoveryAction::SayNoRecovery;
         verdict.reason = std::string("no safe polygon within reach to walk to, and ") +
-                         hearthVerdict.reason;
+                         (ownRefusal ? std::string(ownRefusal) : hearthVerdict.reason);
     }
     return verdict;
 }
