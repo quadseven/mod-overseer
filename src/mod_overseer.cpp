@@ -36315,6 +36315,10 @@ private:
             _travelAims.Refuse(name, travelTarget,
                                "it carried the character through the air");
         _travelAims.Release(name, "the airborne guard (carried through the air)");
+        // Remember where this landing was made (#1936): if the character
+        // reads off the mesh here, its episode began with this module's own
+        // set-down, and the stall recovery's hearth rung must not answer it.
+        _airborneSetDowns[LowerName(name)] = {bot->GetPositionX(), bot->GetPositionY()};
         return true;
     }
 
@@ -43936,6 +43940,56 @@ private:
         facts.currentMap = bot->GetMapId();
         facts.hearthPending = HearthPendingFor(bot->GetName());
         facts.stillRule = true;
+        facts.bindX = bot->m_homebindX;
+        facts.bindY = bot->m_homebindY;
+        {
+            // THE BIND_FARTHER AND SET-DOWN READINGS (#1936). The leader is
+            // this walker's own family's marked lead, read from the roster;
+            // the walker itself as lead, an ungrouped walker, a leader not
+            // in the world or one on another map all leave the fact unset
+            // and the ladder's old behaviour standing. A set-down recorded
+            // by the airborne guard counts only while the walker is still
+            // where the landing put it; a reading back on the mesh clears
+            // the record, because that episode is over.
+            std::string const lowered = LowerName(name);
+            for (OverseerDecisions::FamilyRoster const& roster : LoadFamilyRosters())
+            {
+                bool member = false;
+                for (OverseerDecisions::FamilyMember const& m : roster.members)
+                    if (LowerName(m.name) == lowered)
+                    {
+                        member = true;
+                        break;
+                    }
+                if (!member)
+                    continue;
+                if (!roster.leader.empty() && LowerName(roster.leader) != lowered)
+                {
+                    Player* const leader = ObjectAccessor::FindPlayerByName(roster.leader);
+                    if (leader && leader->IsInWorld() &&
+                        leader->GetMapId() == bot->GetMapId())
+                    {
+                        facts.hasFamilyLeader = true;
+                        facts.leaderX = leader->GetPositionX();
+                        facts.leaderY = leader->GetPositionY();
+                    }
+                }
+                break;
+            }
+            auto const setDown = _airborneSetDowns.find(lowered);
+            if (setDown != _airborneSetDowns.end())
+            {
+                if (footing != OverseerDecisions::StallFooting::OffMesh)
+                    _airborneSetDowns.erase(setDown);
+                else
+                {
+                    float const dx = bot->GetPositionX() - setDown->second.first;
+                    float const dy = bot->GetPositionY() - setDown->second.second;
+                    facts.offMeshFromAirborneSetDown =
+                        dx * dx + dy * dy <= limits.movedResetYards * limits.movedResetYards;
+                }
+            }
+        }
         OverseerDecisions::StallRecoveryState& state = _stallRecovery[LowerName(name)];
         OverseerDecisions::StallRecoveryVerdict const verdict =
             OverseerDecisions::StallRecoveryStep(state, facts, limits);
@@ -95293,6 +95347,12 @@ private:
     // World thread only, like the rest of this loop; a restart forgets it,
     // which costs one fresh five-second window.
     std::map<std::string, OverseerDecisions::AirborneGuardState> _airborne;
+    // Where the airborne guard last set a character down (#1936), per lowered
+    // name. The stall recovery reads it to know an off-mesh episode began
+    // with a landing this module made; a footing reading back on the mesh
+    // clears it. World thread only, and a restart forgets it, which costs
+    // the guard for one episode and no correctness.
+    std::map<std::string, std::pair<float, float>> _airborneSetDowns;
 
     // Names currently proven below the world. This is a world-thread-only
     // publication between terrain recovery and the travel/quest/dungeon

@@ -1731,6 +1731,27 @@ struct StallRecoveryFacts
     std::uint32_t bindMap{0};
     std::uint32_t currentMap{0};
     bool hearthPending{false};
+    // THE BIND_FARTHER TEST (#1936). The adapter always fills the walker's
+    // own bind point, and fills the leader's position when the walker is a
+    // grouped family member whose leader stands on the same map. The hearth rung is
+    // refused when the bind is farther from the leader than the walker
+    // stands: that stone restarts the family's split instead of ending the
+    // stall, which is the test the bridge's strand-hearth decision already
+    // applies to its own stone. hasFamilyLeader false (ungrouped, the walker
+    // is the leader itself, the leader not found or on another map) keeps
+    // the old behaviour exactly.
+    bool hasFamilyLeader{false};
+    float leaderX{0.f};
+    float leaderY{0.f};
+    float bindX{0.f};
+    float bindY{0.f};
+    // THE EPISODE BEGAN WITH THIS MODULE'S OWN AIRBORNE SET-DOWN (#1936).
+    // The guard's remedy set is closed and writes no coordinate (#188), so a
+    // landing it made can be off the mesh through no fault of the walker.
+    // While this stands, the hearth rung is refused for the episode: a
+    // landing the module made never starts the stone. The walk rung is not
+    // refused: it moves the walker the few yards back onto the mesh.
+    bool offMeshFromAirborneSetDown{false};
     // Ask for the quick rule (StallRecoveryLimits::stillSeconds). Off by
     // default so a caller that does not track a standing walker keeps the
     // hour-long bound alone.
