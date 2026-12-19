@@ -45555,14 +45555,6 @@ private:
         facts.busyCeilingSeconds = DUNGEON_CLEAR_BUSY_CEILING_SECONDS;
         OverseerDecisions::FamilyClearingVerdict verdict =
             OverseerDecisions::FamilyClearingNext(facts);
-        // The last-boss fact is read only when a skip is due, as it always was.
-        if (verdict.step == OverseerDecisions::FamilyClearingStep::Skip)
-        {
-            facts.skipWouldSpendLastBoss = OverseerDecisions::StallSkipWouldSpendLastBoss(
-                insideMapId, ExpectedEncounterMask(insideMapId, leader),
-                CompletedEncounters(leader));
-            verdict = OverseerDecisions::FamilyClearingNext(facts);
-        }
 
         if (verdict.step == OverseerDecisions::FamilyClearingStep::Rearm)
         {
@@ -45692,6 +45684,17 @@ private:
         // STALLED. The clock restarts on every rung, so whatever is tried here
         // gets a whole patience window to work in before the next thing is.
         coord.clearProgress.since = now;
+
+        // THE LAST BOSS OF BLACKROCK DEPTHS IS READ ONLY WHEN A SKIP IS DUE, as it
+        // always was: the fact goes back into the same verdict, which then says
+        // whether the rung is spent unsent.
+        if (verdict.step == OverseerDecisions::FamilyClearingStep::Skip)
+        {
+            facts.skipWouldSpendLastBoss = OverseerDecisions::StallSkipWouldSpendLastBoss(
+                insideMapId, ExpectedEncounterMask(insideMapId, leader),
+                CompletedEncounters(leader));
+            verdict = OverseerDecisions::FamilyClearingNext(facts);
+        }
 
         if (verdict.step == OverseerDecisions::FamilyClearingStep::SpendRung)
         {

@@ -35,9 +35,8 @@ int main()
     std::string const ending = text.substr(start, end - start);
 
     std::size_t const cleared = ending.find(
-        "coord.clearSkipRefused &&\n"
-        "            OverseerDecisions::DungeonModuleStopProvesComplete(\n"
-        "                endStopReason,");
+        "OverseerDecisions::FamilyClearingEndNext(\n"
+        "                endStopReason, coord.clearSkipRefused,");
     if (cleared == std::string::npos)
         return Fail("the stall path must ask whether a refused skip followed a cleared stop");
 
