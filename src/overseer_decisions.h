@@ -5342,6 +5342,95 @@ bool FailedExitKeepsRunOver(bool provedComplete, std::string const& stalledReaso
 // contradict it, so the module's count stands.
 bool DungeonModuleStopProvesComplete(std::string const& stopReason, DungeonCompletion completion);
 
+// ------------------- the family CLEARING ladder as one verdict (#1939) --
+//
+// THE FAMILY RUN'S CLEARING WATCHDOG, AS A DECISION OVER FACTS. The guild finder
+// run's stall ladder is a pure function (GuildRunStallNext, GuildRunRearmNext,
+// GuildRunArmAfterModuleStop); the family's was inline in the coordinator's
+// adapter, so the same defect was fixed on one side and later on the other
+// (#1328 then #1331, #1514 then #1587) and the skip budget differs (3 here, 2
+// there). The adapter measures the facts and applies the verdict, in the order
+// it always has; this function owns only what the facts mean. No behavior
+// change: it composes DungeonClearWaitStopRearms, DungeonClearStoppedRunRearmsNow,
+// DungeonClearStopIsInGrace, DungeonClearWatchdogYards, Ratchet,
+// DungeonClearBusyStillHolds and DungeonClearStallDecision, as the adapter
+// called them one by one.
+//
+// The family's budgets, in one place a test can read. The adapter's
+// DUNGEON_CLEAR_* constants are these values under their old names.
+constexpr unsigned FAMILY_CLEAR_MAX_SKIPS = 3;
+constexpr unsigned FAMILY_CLEAR_WAIT_REARMS = 3;
+constexpr time_t FAMILY_CLEAR_STOPPED_REARM_SECONDS = 30;
+constexpr time_t FAMILY_CLEAR_STALL_SECONDS = 5 * 60;
+constexpr time_t FAMILY_CLEAR_BUSY_CEILING_SECONDS = 15 * 60;
+
+struct FamilyClearingFacts
+{
+    // The module's last stop text, read from whoever it ran on (#1483).
+    std::string stopReason;
+    // Party-wait re-arms spent in this stretch, and when this stop was first
+    // seen (0 = not stamped), the caller's clock reading `now`.
+    unsigned rearms{0};
+    time_t stopSeenAt{0};
+    time_t now{0};
+    // The leader's ratchet, its mark, and the yards the leader stands from it.
+    // `marked` false is the first poll of a stretch: it is moved, not stalled.
+    RatchetState progress{};
+    RatchetLimits ratchet{};
+    bool marked{false};
+    float yardsFromMark{0.f};
+    // A member is in combat, dead, sitting, looting or awaiting a resurrect, and
+    // when the run last credited a boss or covered the yards (0 = unrecorded).
+    bool anyBusy{false};
+    time_t advancedAt{0};
+    // The skips sent since the run last moved, and whether the last was refused.
+    unsigned skips{0};
+    bool skipRefused{false};
+    // The one boss left is the last of Blackrock Depths: a skip would lose it.
+    bool skipWouldSpendLastBoss{false};
+    // The family's budgets (the FAMILY_CLEAR_* constants unless a test says so).
+    unsigned maximumSkips{FAMILY_CLEAR_MAX_SKIPS};
+    unsigned maximumRearms{FAMILY_CLEAR_WAIT_REARMS};
+    time_t rearmGraceSeconds{FAMILY_CLEAR_STOPPED_REARM_SECONDS};
+    time_t busyCeilingSeconds{FAMILY_CLEAR_BUSY_CEILING_SECONDS};
+};
+
+enum class FamilyClearingStep : uint8_t
+{
+    Rearm,      // the module stopped on a party wait: arm it again (`dc on`), restart the clock
+    Grace,      // a re-armable stop is younger than the grace: do nothing yet
+    Moved,      // first poll or progress: re-mark the leader, pay back the skips
+    Nothing,    // busy-held, or not stalled long enough
+    SpendRung,  // stalled with a skip due, but it would skip the last boss: spend the rung unsent
+    Skip,       // stalled: send `dc skip`
+    Extract,    // the skips did not move it, or one was refused: end the run stalled
+};
+
+struct FamilyClearingVerdict
+{
+    FamilyClearingStep step{FamilyClearingStep::Nothing};
+    // The ratchet after this poll: unchanged on Rearm and Grace, which never
+    // read it. The adapter writes it back.
+    RatchetState progress{};
+    // The bounded busy hold is still believed this poll (false when nobody is busy).
+    bool busyHolds{false};
+};
+
+FamilyClearingVerdict FamilyClearingNext(FamilyClearingFacts const& facts);
+
+enum class FamilyClearingEnd : uint8_t
+{
+    Stalled,   // book the run stalled, with its reason
+    Complete,  // the module's own count finished it and the mask does not contradict it (#1322, #1514)
+};
+
+// How a run the ladder is ending is booked. Only after a refused skip can the
+// module's "All bosses cleared!" stop finish the run (DungeonModuleStopProvesComplete);
+// every other ending is stalled. The guild ladder books the same stop at once
+// (GuildRunArmAfterModuleStop), which the characterization test records.
+FamilyClearingEnd FamilyClearingEndNext(std::string const& stopReason, bool skipRefused,
+                                        DungeonCompletion completion);
+
 // Select the encounters this run must credit. Independent-wing maps require a
 // non-empty, verified wing mask; otherwise completion remains unknowable.
 // The encounter bits a run cannot be expected to credit, because the boss
