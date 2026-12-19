@@ -12,7 +12,7 @@ Status: accepted, 2026-12-19 (#1315, under the module deepening epic #1311).
 |---|---|---|
 | State | `DungeonRunCoordinatorState`, ten `DungeonRunPhase` values (Idle, Resetting, Gathering, Barrier, Enter, StagedInside, Clearing, Exiting, Repairing, Recovering) | `GuildRun`, three `GuildRunPhase` values (Queue, Inside, Leaving) |
 | Members | roster rows of one family, a leader, one run per campaign | five seats (`GuildSeat`: tank, healer, three damage), picked per request, some lent from families (`lent`, `LendBoundDue`) |
-| Entry | the party walks to a staging point, a barrier waits for the roster, then all cross the door together | the character-side finder queue takes the group in; this module moves nobody |
+| Entry | the party walks to a staging point, a barrier waits for the roster, then all cross the door together | the dungeon finder takes the queued group in; this module moves nobody |
 | Group owner | this module's coordinator | the finder, which also saves the group |
 | End | `DungeonRunExitOutcome`, then Exiting walks the party out, Repairing, then the next run of the campaign | `GuildRunVerdict` (Running, Cleared, Wiped, Abandoned, TimedOut, Stalled), then Leaving takes the living out and the group is disbanded |
 | Death | a lost member is a failed attempt: `RunRecovery` picks a campaign-level recovery (reset, hearth regroup, summon, finder) | a wipe is a corpse run inside the run: `GuildRunRecoveryNext`, `GUILD_RUN_RECOVERY_SECONDS`, `GUILD_RUN_WIPE_LIMIT` |
@@ -28,7 +28,7 @@ Both runs supervise the same thing: the dungeon module (`dc on`, `dc ensure`, `d
 - What a module stop means: cleared, resumable (wipe, death, corpse run), a party wait to arm again, or a stop to end on. Shared already in `DungeonModuleStopIsCleared`, `DungeonModuleStopProvesComplete` and `DungeonClearWaitStopRearms`; the guild side wraps them in `GuildRunArmAfterModuleStop`.
 - Whether the instance mask contradicts "All bosses cleared!": `DungeonCompletion`, `DungeonRunExpectedMask` and `GuildRunExpectedMask`.
 - When to ask the module to be on again: the family re-arms inline in the adapter; the guild has `GuildRunRearmNext` with its own `dc ensure` cooldown.
-- When a clearing party counts as stalled and what to do: skip a bounded number of times, then end. The family ladder is inline in `mod_overseer.cpp` (`DUNGEON_CLEAR_STALL_SECONDS` 5 minutes, `DUNGEON_CLEAR_BUSY_CEILING_SECONDS` 15 minutes, `DUNGEON_CLEAR_STALL_YARDS`, `DUNGEON_CLEAR_SKIPS` 3, `DUNGEON_CLEAR_WAIT_REARMS` 3). The guild ladder is a pure decision (`GuildRunStallNext`) whose constants copy the family's by comment: `GUILD_RUN_STALL_SECONDS` 5 minutes ("the family watchdog's own window"), `GUILD_RUN_STALL_BUSY_SECONDS` 15 minutes, `GUILD_RUN_STALL_YARDS` 30 ("the same thirty the family's CLEARING ratchet uses"), `GUILD_RUN_WAIT_REARMS` 3. The copies have already diverged once: `GUILD_RUN_MAX_SKIPS` is 2 and `DUNGEON_CLEAR_SKIPS` is 3, with no recorded reason.
+- When a clearing party counts as stalled and what to do: skip a bounded number of times, then end. The family ladder is inline in `mod_overseer.cpp` (`DUNGEON_CLEAR_STALL_SECONDS` 5 minutes, `DUNGEON_CLEAR_BUSY_CEILING_SECONDS` 15 minutes, `DUNGEON_CLEAR_STALL_YARDS`, `DUNGEON_CLEAR_SKIPS` 3, `DUNGEON_CLEAR_WAIT_REARMS` 3). The guild ladder is a pure decision (`GuildRunStallNext`) whose constants copy the family's by comment: `GUILD_RUN_STALL_SECONDS` 5 minutes ("the family watchdog's own window"), `GUILD_RUN_STALL_BUSY_SECONDS` 15 minutes, `GUILD_RUN_STALL_YARDS` 30 ("the same thirty the family's CLEARING ratchet uses"), `GUILD_RUN_WAIT_REARMS` 3. The copies have already diverged once: `GUILD_RUN_MAX_SKIPS` is 2 and `DUNGEON_CLEAR_SKIPS` is 3, and the comments read record no reason for it.
 
 ## Evidence of drift
 
@@ -36,9 +36,9 @@ The same defect has been found and fixed in the family run first and in the guil
 
 - A run whose module stopped on "All bosses cleared!" was booked stalled: family #1328, guild #1331.
 - The same stop ending a Blackrock Depths run complete with the Emperor alive, as the mask showed: family #1514, guild #1587.
-- A party-wait stop armed again without a budget: family #1308, guild #1205.
+- The re-arm after a module stop: the guild's version looped to the cap (#1205) until it took the family coordinator's party-wait budget (#1308, `GUILD_RUN_WAIT_REARMS`).
 - The CLEARING stall ladder: the family had one, the guild had none until #1086, after runs held their members to the ceiling.
-- The guild side landed its own re-arm (#791), role-absence retreat (#808) and encounter-credit clear (#790) with no family counterpart.
+- The guild side landed its own re-arm while survivors remain (#791), role-absence retreat (#808) and encounter-credit clear (#790); the family side was not read for a counterpart to each, and the first step of the follow-up checks that.
 
 ## Decision
 
