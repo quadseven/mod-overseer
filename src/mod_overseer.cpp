@@ -7172,7 +7172,7 @@ public:
                               uint32(OverseerDecisions::Utf8CharCount(target)),
                               uint32(TRAVEL_AIM_COLUMN_CHARS));
                 }
-                _claimRefusalSaid[name] = "an aim too long for the travel column";
+                _refusals.NoteClaimRefused(name, "an aim too long for the travel column");
                 return false;
             }
             case OverseerMovement::ClaimAnswer::Fenced:
@@ -7188,10 +7188,8 @@ public:
                     claim.verdict == OverseerDecisions::TravelClaim::RefusedProfession
                         ? "a profession errand (skill " + std::to_string(claim.learnSkill) + ")"
                         : "errand '" + claim.column + "'";
-                auto const said = _claimRefusalSaid.find(name);
-                if (said == _claimRefusalSaid.end() || said->second != why)
+                if (_refusals.NoteClaimRefused(name, why))
                 {
-                    _claimRefusalSaid[name] = why;
                     LOG_INFO("module.overseer",
                              "overseer: travel aim '{}' for '{}' refused - {} is outstanding "
                              "and this book did not issue it (cached drive: {}). Said once until the fence "
@@ -7201,12 +7199,12 @@ public:
                 return false;
             }
             case OverseerMovement::ClaimAnswer::LeaderBusy:
-                _claimRefusalSaid[name] = "another intent that holds the leader";
+                _refusals.NoteClaimRefused(name, "another intent that holds the leader");
                 return false;
             case OverseerMovement::ClaimAnswer::Written:
                 break;
         }
-        _claimRefusalSaid.erase(name);
+        _refusals.NoteClaimWritten(name);
         _aimTooLongSaid.erase(name);
         // A LIVE RUN TAKING THE COLUMN OVER SOMEBODY'S WALK IS SAID, ONCE PER
         // TAKEOVER (#656). The next claim finds the aim is the book's own and
@@ -7268,11 +7266,8 @@ public:
             static_cast<std::int64_t>(std::time(nullptr)));
         if (!verdict.refuse)
             return false;
-        std::string const why = "the drive's refusal of '" + target + "'";
-        auto const said = _claimRefusalSaid.find(name);
-        if (said == _claimRefusalSaid.end() || said->second != why)
+        if (verdict.shouldLog)
         {
-            _claimRefusalSaid[name] = why;
             LOG_INFO("module.overseer", "{}",
                      OverseerDecisions::RefusedAimClaimLine(name, target, verdict.reason,
                                                             verdict.coolOffRemaining));
@@ -7329,8 +7324,7 @@ public:
     // claim wrote (#560). The same memory that rations the refusal line.
     std::string ClaimRefusal(std::string const& name) const
     {
-        auto const it = _claimRefusalSaid.find(name);
-        return it == _claimRefusalSaid.end() ? std::string() : it->second + " is outstanding";
+        return _refusals.ClaimRefusal(name);
     }
 
     // GIVE THE ERRAND BACK. THE ONE TERMINAL PATH - every release, in either
@@ -7980,10 +7974,6 @@ private:
         time_t at{0};
     };
     std::map<std::string, LastWrite> _lastWrite;
-    // The fence that refused each character's last claim, as said in the log,
-    // so a refusal is said once per state rather than every poll (#560).
-    // Erased when a claim writes. World thread only.
-    std::map<std::string, std::string> _claimRefusalSaid;
     // The last over-long aim refused for each character (wow-overseer#1517),
     // so the width refusal is said once per name and target, not per poll.
     std::map<std::string, std::string> _aimTooLongSaid;

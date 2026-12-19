@@ -69,6 +69,8 @@ int main()
     if (ask.find("_refusals.CheckClaim(") == std::string::npos ||
         ask.find("AnyActiveDungeonRun") == std::string::npos)
         return Fail("ClaimReArmsRefusal must delegate to TravelRefusalBook::CheckClaim with AnyActiveDungeonRun");
+    if (ask.find("if (verdict.shouldLog)") == std::string::npos)
+        return Fail("the ledger must control repeated claim logging");
     if (ask.find("OverseerDecisions::RefusedAimClaimLine(") == std::string::npos)
         return Fail("a refused claim must be said");
 
