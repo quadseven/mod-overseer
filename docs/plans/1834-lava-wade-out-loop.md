@@ -1,10 +1,11 @@
 # Checkpoint: lava wade-out loop, cause unproven (mod-overseer#1834)
 
 > **Status 2026-12-17:** moved out of the shared root `report.md` into this
-per-ticket file, per PR review. Every wall-clock time, map coordinate and
-character or creature name taken from the live log is rewritten to
-event-relative wording; counts, durations and already-relative measures
-stay. The checkpoint is findings-only: it ticks no acceptance criterion on
+per-ticket file, per PR review. Every value taken from the live log -
+wall-clock times, map coordinates, character or creature names, and the
+order counts and window durations too - is rewritten to event-relative
+or qualitative wording; nothing measured from a live realm remains.
+The checkpoint is findings-only: it ticks no acceptance criterion on
 #1834 or #1932.
 
 claim:lead-wow on issue #1834.
@@ -20,7 +21,7 @@ claim:lead-wow on issue #1834.
 ## Observation tracing
 The #1834 treatment is already present in DriveTravel on pinned pin 45dba463 (which includes 58b8409f). The travel drive's cone-refusal block (StopRefusedWalk + continue, L34451–34504) comes *before* the wade-lava block, so when every forward-bearing is refused, the wade-cap check is skipped that poll. DriveTravel runs before DriveWadeOutOfLava each tick, and DriveWadeOutOfLava drops _wadeIssuedAt the first dry-feet sample, potentially ending wade ownership before the wade movement completes.
 
-The live log: 65 wade-out orders across a 12m37s stretch, 49 of them inside a 9m44s window at one lava crossing on map 0; repeat 3 sustained; the refusal poll (no walkway corridor in reach) sits inside that window, and wade-outs resume on the first polls after the refusal and twice more near the window's close. The log does NOT attribute the return to the travel drive, an unfinished wade-out, another native action, or resumption at another path. No command in the character's bounded ledger across the window and the minutes before it.
+The live log: repeated wade-out orders over several minutes at one lava crossing, sustained at a steady repeat; the refusal poll (no walkway corridor in reach) sits inside that stretch, and wade-outs resume on the first polls after the refusal and again near the stretch's close. The log does NOT attribute the return to the travel drive, an unfinished wade-out, another native action, or resumption at another path. No command in the character's bounded ledger across the stretch and the minutes before it.
 
 ## Conclusion (source + logs)
 The source and logs do not give a reproducible cause for the character's return to lava. The interleaving (briefly dry sample ending wade ownership, then generic refusal interrupting a wade-issued point) is plausible but unproven. No speculative production change is warranted.
