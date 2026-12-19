@@ -3362,6 +3362,69 @@ bool DungeonModuleStopProvesComplete(std::string const& stopReason, DungeonCompl
     return DungeonModuleStopIsCleared(stopReason) && completion != DungeonCompletion::NotYet;
 }
 
+FamilyClearingVerdict FamilyClearingNext(FamilyClearingFacts const& facts)
+{
+    FamilyClearingVerdict verdict;
+    verdict.progress = facts.progress;
+
+    // A PARTY-WAIT STOP IS ARMED AGAIN BEFORE ANY SKIP, AND BEFORE THE BUSY HOLD
+    // (#1308, #1483): a run the module has switched off cannot make progress, so
+    // a member still reporting "looting" protects nothing.
+    if (DungeonClearStoppedRunRearmsNow(facts.stopReason, facts.rearms, facts.maximumRearms,
+                                        facts.stopSeenAt, facts.now, facts.rearmGraceSeconds))
+    {
+        verdict.step = FamilyClearingStep::Rearm;
+        return verdict;
+    }
+    // THE LADDER WAITS OUT THE GRACE (#1483): an expired stall clock would skip
+    // or end the run in this same poll, before the re-arm is due.
+    if (DungeonClearStopIsInGrace(facts.stopReason, facts.rearms, facts.maximumRearms,
+                                  facts.stopSeenAt, facts.now, facts.rearmGraceSeconds))
+    {
+        verdict.step = FamilyClearingStep::Grace;
+        return verdict;
+    }
+
+    // MOVEMENT IS MEASURED BEFORE THE BUSY HOLD (#382), and a stopped module's
+    // yards are not progress (#1483, DungeonClearWatchdogYards).
+    RatchetVerdict const ratchet =
+        Ratchet(verdict.progress, DungeonClearWatchdogYards(facts.yardsFromMark, facts.stopReason),
+                facts.now, facts.ratchet);
+    if (!facts.marked || ratchet.progressed)
+    {
+        verdict.step = FamilyClearingStep::Moved;
+        return verdict;
+    }
+
+    verdict.busyHolds = DungeonClearBusyStillHolds(facts.anyBusy, facts.advancedAt, facts.now,
+                                                   facts.busyCeilingSeconds);
+    DungeonClearStallAction const action =
+        DungeonClearStallDecision(false, verdict.busyHolds, false, ratchet.stalled, facts.skips,
+                                  facts.maximumSkips, facts.skipRefused);
+    switch (action)
+    {
+        case DungeonClearStallAction::Nothing:
+            verdict.step = FamilyClearingStep::Nothing;
+            break;
+        case DungeonClearStallAction::Skip:
+            verdict.step = facts.skipWouldSpendLastBoss ? FamilyClearingStep::SpendRung
+                                                        : FamilyClearingStep::Skip;
+            break;
+        case DungeonClearStallAction::Extract:
+            verdict.step = FamilyClearingStep::Extract;
+            break;
+    }
+    return verdict;
+}
+
+FamilyClearingEnd FamilyClearingEndNext(std::string const& stopReason, bool skipRefused,
+                                        DungeonCompletion completion)
+{
+    return skipRefused && DungeonModuleStopProvesComplete(stopReason, completion)
+               ? FamilyClearingEnd::Complete
+               : FamilyClearingEnd::Stalled;
+}
+
 bool DungeonClearBusyStillHolds(bool anyBusy, time_t advancedAt, time_t now,
                                 time_t ceilingSeconds)
 {
