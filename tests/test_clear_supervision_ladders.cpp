@@ -319,6 +319,7 @@ void TheClearedStop()
 void TheVerdictComposesTheHelpers()
 {
     // The verdict is the adapter's old calls in one place: pin it to them over a sweep of readings.
+    int differing = 0;
     unsigned const stills[] = {0, 299, 300, 301, 899, 900, 901, 2000};
     for (unsigned still : stills)
         for (unsigned skips = 0; skips <= 4; ++skips)
@@ -345,9 +346,10 @@ void TheVerdictComposesTheHelpers()
                         std::printf("FAIL  verdict differs from the helpers at still=%u skips=%u busy=%d refused=%d\n",
                                     still, skips, busy, refused);
                         ++failures;
+                        ++differing;
                     }
                 }
-    Check("the verdict matches DungeonClearStallDecision over the swept readings", failures == 0);
+    Check("the verdict matches DungeonClearStallDecision over the swept readings", differing == 0);
 }
 }  // namespace
 
