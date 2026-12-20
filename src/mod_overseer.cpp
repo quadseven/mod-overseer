@@ -842,6 +842,11 @@ constexpr int64 STUCK_REVIVAL_HEALER_SECONDS = 90 + 30;
 // what GetClosestGraveyard itself walks at GameGraveyard.cpp:145-160), nearest
 // first; when none qualifies the nearest stands.
 constexpr float GRAVEYARD_THREAT_RADIUS = 60.0f;
+// An ELITE (rank 1 or 2) is counted out to this far from the graveyard
+// (wow-overseer#3501). The Verdantine elites of Seradane stand 97 to 118 yards
+// from graveyard 1453, and the revived members it fed them died 94 to 123
+// yards from it, so 60 yards read the graveyard safe.
+constexpr float GRAVEYARD_ELITE_RADIUS = 120.0f;
 constexpr std::size_t GRAVEYARD_CANDIDATES = 6;
 // How far beyond its corpse zone a ghost is walked for a graveyard it can stand
 // at, and how many of them are judged (SafeGraveyardOnMap, wow-overseer#1093).
@@ -1035,7 +1040,8 @@ static std::vector<OverseerDecisions::PlaceHostile> HostileSpawnListNear(
             continue;
         float const dx = data.posX - x;
         float const dy = data.posY - y;
-        if (dx * dx + dy * dy > r2)
+        float const d2 = dx * dx + dy * dy;
+        if (d2 > r2)
             continue;
         CreatureTemplate const* tmpl = sObjectMgr->GetCreatureTemplate(data.id);
         if (!tmpl || !CanBeFought(data, tmpl))
@@ -1043,7 +1049,12 @@ static std::vector<OverseerDecisions::PlaceHostile> HostileSpawnListNear(
         FactionTemplateEntry const* theirs = sFactionTemplateStore.LookupEntry(tmpl->faction);
         if (!theirs || !theirs->IsHostileTo(*mine))
             continue;
-        out.push_back({tmpl->maxlevel, data.id});
+        OverseerDecisions::PlaceHostile hostile;
+        hostile.level = tmpl->maxlevel;
+        hostile.entry = data.id;
+        hostile.rank = tmpl->rank;
+        hostile.yards = std::sqrt(d2);
+        out.push_back(hostile);
         if (templates)
             templates->push_back(tmpl);
     }
@@ -1329,7 +1340,11 @@ static std::string GraveyardRefusal(Player* bot, GraveyardStruct const& g,
     // are commonly level 27-31, so the killer-kind test alone misses them on
     // the first resurrection.
     facts.threatLevelGap = 5;
-    facts.hostiles = HostileSpawnListNear(bot, g.Map, g.x, g.y, GRAVEYARD_THREAT_RADIUS, &templates);
+    // Elites out to GRAVEYARD_ELITE_RADIUS, everything else within
+    // GRAVEYARD_THREAT_RADIUS (wow-overseer#3501).
+    facts.hostiles = HostileSpawnListNear(bot, g.Map, g.x, g.y, GRAVEYARD_ELITE_RADIUS,
+                                          &templates);
+    facts.nearYards = GRAVEYARD_THREAT_RADIUS;
     facts.deathsNear = OverseerDecisions::CountGuildDeathsNear(
         evidence.deaths, time(nullptr), g.Map, g.x, g.y, GHOST_REPEAT_RADIUS, GHOST_REPEAT_MINUTES);
     facts.repeatDeaths = GHOST_RECOVERY_LIMITS.repeatDeaths;
@@ -1356,7 +1371,8 @@ static std::string GraveyardRefusal(Player* bot, GraveyardStruct const& g,
            std::to_string(level) + ", within " + std::to_string(facts.threatLevelGap) +
            " levels below it, or of its killer's kind (entry " +
            std::to_string(evidence.killerEntry) + ") within " +
-           std::to_string(uint32(GRAVEYARD_THREAT_RADIUS)) + " yards, up to '" +
+           std::to_string(uint32(GRAVEYARD_THREAT_RADIUS)) + " yards (elites within " +
+           std::to_string(uint32(GRAVEYARD_ELITE_RADIUS)) + "), up to '" +
            templates[danger.strongestAt]->Name + "' (level " + std::to_string(danger.strongest) +
            "); " + deaths;
 }
