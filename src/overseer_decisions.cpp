@@ -23709,6 +23709,9 @@ PlaceDanger JudgePlaceDanger(PlaceDangerFacts const& facts)
     for (std::size_t i = 0; i < facts.hostiles.size(); ++i)
     {
         PlaceHostile const& h = facts.hostiles[i];
+        bool const elite = h.rank == 1 || h.rank == 2;
+        if (facts.nearYards > 0.0f && !elite && h.yards > facts.nearYards)
+            continue;
         bool const withinThreatLevelGap =
             facts.threatLevelGap && h.level < facts.memberLevel &&
             facts.memberLevel - h.level <= facts.threatLevelGap;

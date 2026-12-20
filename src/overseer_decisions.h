@@ -26921,10 +26921,24 @@ uint32_t KillerAtCorpse(CreatureKillMark const& mark, uint32_t mapId, float corp
 // the place (live grid or spawn table, the caller's choice). One counts when
 // CorpseThreat counts it. `deathsNear` is the member's own deaths within the
 // repeat radius of the place inside the repeat window.
+//
+// AN ELITE CAMP REACHES FURTHER THAN A SPAWN (wow-overseer#3501). Over the 14
+// days to 2026-12-20, level 60 guild members died 267 times to the Verdantine
+// elites of Seradane (levels 60 to 62, rank 1). The nearest stands 97 yards
+// from graveyard 1453, outside the graveyard's 60-yard list, so the graveyard
+// read safe, the ghost took the healer there, and new rpg walked the revived
+// member back into the camp every 12 to 17 minutes. So a caller may list
+// hostiles further out and set `nearYards`: an elite (rank 1 or 2) then counts
+// wherever the list reaches, an ordinary hostile only within `nearYards`.
 struct PlaceHostile
 {
     uint32_t level{0};
     uint32_t entry{0};
+    // `creature_template.rank`: 0 normal, 1 elite, 2 rare elite, 3 boss,
+    // 4 rare. 1 and 2 are the elites that reach past `nearYards`.
+    uint32_t rank{0};
+    // Yards from the place, flat. Read only when the caller sets `nearYards`.
+    float yards{0.0f};
 };
 
 struct PlaceDangerFacts
@@ -26935,6 +26949,10 @@ struct PlaceDangerFacts
     unsigned deathsNear{0};
     unsigned repeatDeaths{2};  // the ghost recovery's own death loop count
     uint32_t threatLevelGap{0}; // count hostiles this many levels below the member
+    // When above 0, an ordinary hostile further than this from the place does
+    // not count; an elite counts at any distance the caller listed. 0 counts
+    // every listed hostile by level alone, as before (wow-overseer#3501).
+    float nearYards{0.0f};
 };
 
 enum class PlaceDangerReason : uint8_t
