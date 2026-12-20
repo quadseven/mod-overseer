@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -175,6 +176,9 @@ class MasterLootPort
 public:
     virtual ~MasterLootPort() = default;
     virtual CorpseSight SeeCorpse(DropRef const& drop) = 0;
+    // Take custody of an actual slot while the corpse is still present.
+    virtual bool Reserve(DropRef const& drop, CorpseSight const& sight) = 0;
+    virtual bool Reserved(DropRef const& drop) const = 0;
     // The master-loot give for one named member, reached through the raid
     // member the sight named. `why` carries the item guid on Given and the
     // refusal's reason otherwise.
@@ -191,9 +195,16 @@ public:
     std::map<std::string, std::pair<GiveResult, std::string>> gives;
     std::vector<std::string> tried;
 
+    std::set<std::string> reservedKeys;
+    bool Reserve(DropRef const& drop, CorpseSight const&) override
+    {
+        return reservedKeys.insert(drop.key).second;
+    }
+    bool Reserved(DropRef const& drop) const override { return reservedKeys.count(drop.key) != 0; }
+
     CorpseSight SeeCorpse(DropRef const&) override { return sight; }
 
-    GiveResult TryGive(DropRef const&, std::string const&, std::string const& name,
+    GiveResult TryGive(DropRef const& drop, std::string const&, std::string const& name,
                        std::string& why) override
     {
         tried.push_back(name);
@@ -203,6 +214,8 @@ public:
             why = "unexpected target";
             return GiveResult::Refused;
         }
+        if (answer->second.first == GiveResult::Given)
+            reservedKeys.erase(drop.key);
         why = answer->second.second;
         return answer->second.first;
     }
@@ -299,13 +312,9 @@ struct DropOutcome
     std::string reason;
 };
 
-// The master looter hands each decided drop over: the recipient, then the
-// rest of the ranking, then the master looter himself. A drop whose corpse
-// nobody can reach waits for it until the corpse is surely gone, a drop
-// whose master looter is not at the corpse yet waits for him, and a drop
-// nobody can take is written off. Every finished drop is marked through the
-// store and erased from the map, and the sink hears once per event, in the
-// same words the world adapter has always logged.
+// Reserve a real slot while the master is away. A held item can be
+// delivered when the master returns or the reach window ends, even if
+// the corpse has decayed. Without a reservation expiry is still final.
 template <class Drops, class Sink>
 void DeliverDecidedDrops(std::time_t now, Drops& drops, CouncilStore& store,
                          MasterLootPort& port, Sink&& sink)
@@ -329,9 +338,11 @@ void DeliverDecidedDrops(std::time_t now, Drops& drops, CouncilStore& store,
         ref.openedAt = drop.openedAt;
 
         CorpseSight const sight = port.SeeCorpse(ref);
-        if ((!sight.reachable) &&
-            !OverseerDecisions::LootCouncilCorpseLost(
-                static_cast<long>(now - drop.openedAt)))
+        bool const held = port.Reserved(ref) ||
+                          (sight.reachable && !sight.masterAtCorpse && port.Reserve(ref, sight));
+        bool const expired = OverseerDecisions::LootCouncilCorpseLost(
+            static_cast<long>(now - drop.openedAt));
+        if (!sight.reachable && !expired)
         {
             if (!drop.corpseAwaySaid)
             {
@@ -343,7 +354,7 @@ void DeliverDecidedDrops(std::time_t now, Drops& drops, CouncilStore& store,
             ++it;
             continue;
         }
-        if (!sight.reachable)
+        if (!sight.reachable && !held)
         {
             std::string const outcome =
                 "the corpse was gone before the master looter handed it over";
@@ -354,7 +365,7 @@ void DeliverDecidedDrops(std::time_t now, Drops& drops, CouncilStore& store,
             it = drops.erase(it);
             continue;
         }
-        if (!sight.masterAtCorpse)
+        if (sight.reachable && !sight.masterAtCorpse && !(held && expired))
         {
             if (!drop.masterAwaySaid)
             {
@@ -376,6 +387,12 @@ void DeliverDecidedDrops(std::time_t now, Drops& drops, CouncilStore& store,
 
         if (hand.given.empty())
         {
+            if (held)
+            {
+                // Full bags or absent raiders do not destroy a reserved item.
+                ++it;
+                continue;
+            }
             std::string outcome = hand.refusals.empty() ? "the drop was already gone"
                                                         : hand.refusals;
             OverseerDecisions::FitItemStoryColumn(outcome);
@@ -393,6 +410,8 @@ void DeliverDecidedDrops(std::time_t now, Drops& drops, CouncilStore& store,
                                              ? "nobody it upgrades; the master looter holds it"
                                              : "handed to " + hand.given + " instead - " +
                                                    hand.refusals);
+            if (held)
+                outcome = "reserved before corpse decay, delivered to " + hand.given;
             OverseerDecisions::FitItemStoryColumn(outcome);
             store.MarkGiven(it->first, hand.given, itemGuid, outcome);
             DropOutcome out{DropOutcome::Kind::Given, it->first, hand.given, itemGuid,

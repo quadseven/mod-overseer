@@ -117,6 +117,18 @@ void TestWiring()
     Expect(InOrder(port, {"ReachCouncilCorpse(view, group, reacher)", "sight.reacher = reacher->GetName()",
                           "GetMasterLooterGuid()", "IsAtLootRewardDistance(creature)"}),
            "the port sees the corpse and its master looter the way the handoff always did");
+    Expect(InOrder(port, {"bool Reserve(", "group->GetLootMethod() != MASTER_LOOT",
+                          "creature->GetLootRecipientGroup() != group",
+                          "drop.slot >= creature->loot.items.size()", "item.is_looted",
+                          "item.itemid != drop.itemId", "HeldSlot slot{item",
+                          "target->GetGroup() == group", "HasAllowedLooter(",
+                          "item.AllowedForPlayer(", "slot.eligible.insert(",
+                          "held.emplace(", "ConsumeCouncilSlot(loot, drop.slot)"}),
+           "only a matching live slot with an eligible raider is consumed for recovery");
+    Expect(InOrder(port, {"GiveResult TryGive(", "held.find(drop.key)",
+                          "eligible.count(receiver->GetGUID())", "StoreCouncilLoot(",
+                          "held.erase(reserved)", "GiveResult::Given"}),
+           "only an eligible receiver can consume the reservation and only after storage");
     Expect(InOrder(port, {"MasterLootGive(group, creature, drop.slot, target, why)",
                           "why == \"the drop is gone\"", "GiveResult::DropGone",
                           "GiveResult::Refused"}),
@@ -130,6 +142,9 @@ void TestWiring()
     std::string const give =
         Between(source, "    void GiveCouncilDrops(time_t now)", "    void DriveLootCouncil()");
     Expect(!give.empty(), "GiveCouncilDrops(time_t now) sits just before DriveLootCouncil");
+    Expect(port.find("CoreMasterLootPort _councilLoot;") != std::string::npos &&
+               give.find("port = _councilLoot;") != std::string::npos,
+           "the master-loot port keeps its reservations between polls");
     Expect(give.find("OverseerLootCouncil::DeliverDecidedDrops(") != std::string::npos &&
                InOrder(give, {"_councilDrops", "store", "port"}),
            "the handoff is the header's delivery through the store and the port");
@@ -140,11 +155,11 @@ void TestWiring()
     std::string const header = Read("src/overseer_loot_council.h");
     Expect(!header.empty(), "src/overseer_loot_council.h is readable");
     Expect(InOrder(header, {"void DeliverDecidedDrops", "OverseerDecisions::LootCouncilCorpseLost(",
-                            "corpseAwaySaid",
+                            "corpseAwaySaid", "!sight.reachable && !held",
                             "the corpse was gone before the master looter handed it over",
                             "MarkFailed(", "masterAwaySaid", "HandOverDrop(", "port.TryGive(",
                             "MarkFailed(", "MarkGiven("}),
-           "an unreached corpse waits while the rule says so, and only then is marked failed");
+           "only an unreserved drop can fail when the reach window expires");
 
     std::string const drive = Between(source, "    void DriveLootCouncil()",
                                       "for (CouncilRollWon const& roll : won)");

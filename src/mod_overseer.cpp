@@ -23938,11 +23938,31 @@ private:
             why = "the recipient is too far from the corpse";
             return false;
         }
+        if (!drop.AllowedForPlayer(target, loot.sourceWorldObjectGUID))
+        {
+            why = "the recipient cannot take it";
+            return false;
+        }
+        if (!StoreCouncilLoot(target, drop, loot, why))
+            return false;
+        ConsumeCouncilSlot(loot, slot);
+        return true;
+    }
+
+    static void ConsumeCouncilSlot(Loot& loot, unsigned slot)
+    {
+        LootItem& drop = loot.items[slot];
+        drop.count = 0;
+        drop.is_looted = true;
+        loot.NotifyItemRemoved(static_cast<uint8>(slot));
+        --loot.unlootedCount;
+    }
+
+    static bool StoreCouncilLoot(Player* target, LootItem& drop, Loot& loot, std::string& why)
+    {
         ItemPosCountVec dest;
         InventoryResult msg =
             target->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, drop.itemid, drop.count);
-        if (!drop.AllowedForPlayer(target, loot.sourceWorldObjectGUID))
-            msg = EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
         if (msg != EQUIP_ERR_OK)
         {
             why = msg == EQUIP_ERR_INVENTORY_FULL      ? "the recipient's bags are full"
@@ -23951,7 +23971,7 @@ private:
             return false;
         }
         AllowedLooterSet looters = drop.GetAllowedLooters();
-        // natural-only: master loot of a real drop off the corpse, which is marked looted below,
+        // natural-only: the live or reserved slot is consumed exactly once,
         // as HandleLootMasterGiveOpcode does.
         Item* newitem = target->StoreNewItem(dest, drop.itemid, true, drop.randomPropertyId, looters);
         if (!newitem)
@@ -23963,10 +23983,6 @@ private:
         // natural-only: the notice for the looted drop above.
         target->SendNewItem(newitem, uint32(drop.count), false, false, true);
         target->UpdateLootAchievements(&drop, &loot);
-        drop.count = 0;
-        drop.is_looted = true;
-        loot.NotifyItemRemoved(static_cast<uint8>(slot));
-        --loot.unlootedCount;
         why = std::to_string(itemGuid);
         return true;
     }
@@ -24125,10 +24141,67 @@ private:
     // on every ask. The only code that calls MasterLootGive.
     struct CoreMasterLootPort final : OverseerLootCouncil::MasterLootPort
     {
+        // The corpse can decay before the reach deadline. Move its actual
+        // slot into custody and freeze eligibility while the source exists.
+        struct HeldSlot
+        {
+            LootItem item;
+            LootType type;
+            std::set<ObjectGuid> eligible;
+            std::string master;
+        };
+        std::map<std::string, HeldSlot> held;
+
+        bool Reserved(OverseerLootCouncil::DropRef const& drop) const override
+        {
+            return held.count(drop.key) != 0;
+        }
+
+        bool Reserve(OverseerLootCouncil::DropRef const& drop,
+                     OverseerLootCouncil::CorpseSight const& sight) override
+        {
+            Player* through = ObjectAccessor::FindPlayerByName(sight.reacher);
+            Group* group = through ? through->GetGroup() : nullptr;
+            if (!group || group->GetLootMethod() != MASTER_LOOT)
+                return false;
+            Creature* creature = ObjectAccessor::GetCreature(*through, ObjectGuid(drop.creature));
+            if (!creature || creature->GetLootRecipientGroup() != group ||
+                drop.slot >= creature->loot.items.size())
+                return false;
+            Loot& loot = creature->loot;
+            LootItem const& item = loot.items[drop.slot];
+            if (item.is_looted || !item.count || item.itemid != drop.itemId ||
+                item.freeforall || item.is_underthreshold)
+                return false;
+            HeldSlot slot{item, loot.loot_type, {}, {}};
+            // Never retain condition pointers across world updates.
+            slot.item.conditions.clear();
+            if (Player* master = ObjectAccessor::FindPlayer(group->GetMasterLooterGuid()))
+                slot.master = master->GetName();
+            auto const order = OverseerLootCouncil::HandOverOrder(
+                drop.recipient, drop.ranked, slot.master);
+            for (std::string const& name : order)
+            {
+                Player* target = ObjectAccessor::FindPlayerByName(name);
+                if (target && target->IsInWorld() && target->GetGroup() == group &&
+                    (target->IsAtLootRewardDistance(creature) ||
+                     creature->HasAllowedLooter(target->GetGUID())) &&
+                    item.AllowedForPlayer(target, loot.sourceWorldObjectGUID))
+                    slot.eligible.insert(target->GetGUID());
+            }
+            if (slot.eligible.empty() || !held.emplace(drop.key, std::move(slot)).second)
+                return false;
+            ConsumeCouncilSlot(loot, drop.slot);
+            return true;
+        }
+
         OverseerLootCouncil::CorpseSight SeeCorpse(
             OverseerLootCouncil::DropRef const& drop) override
         {
             OverseerLootCouncil::CorpseSight sight;
+            auto const reserved = held.find(drop.key);
+            if (reserved != held.end())
+                sight.master = reserved->second.master;
             CouncilDrop view;
             view.creature = drop.creature;
             view.anchor = drop.anchor;
@@ -24156,6 +24229,24 @@ private:
                                                 std::string const& name,
                                                 std::string& why) override
         {
+            auto const reserved = held.find(drop.key);
+            if (reserved != held.end())
+            {
+                Player* receiver = ObjectAccessor::FindPlayerByName(name);
+                if (!receiver || !receiver->IsInWorld() ||
+                    !reserved->second.eligible.count(receiver->GetGUID()))
+                {
+                    why = "the recipient was unavailable or ineligible at the kill";
+                    return OverseerLootCouncil::GiveResult::Refused;
+                }
+                // UpdateLootAchievements reads the original loot type.
+                Loot source;
+                source.loot_type = reserved->second.type;
+                if (!StoreCouncilLoot(receiver, reserved->second.item, source, why))
+                    return OverseerLootCouncil::GiveResult::Refused;
+                held.erase(reserved);
+                return OverseerLootCouncil::GiveResult::Given;
+            }
             Player* through = ObjectAccessor::FindPlayerByName(reacher);
             Creature* creature =
                 through ? ObjectAccessor::GetCreature(*through, ObjectGuid(drop.creature))
@@ -24174,16 +24265,13 @@ private:
         }
     };
 
-    // The master looter hands each decided drop over: the recipient, then the
-    // rest of the ranking, then the master looter himself. A drop whose master
-    // looter is not at the corpse yet waits for him, and a drop whose corpse
-    // nobody can reach right now waits for it until the corpse is surely gone.
-    // The walk itself is the header's DeliverDecidedDrops; this adapter keeps
-    // the log lines, the item record and nothing else.
+    // Keep reserved loot across polls, independent of the creature's lifetime.
+    CoreMasterLootPort _councilLoot;
+
     void GiveCouncilDrops(time_t now)
     {
         SqlCouncilStore store;
-        CoreMasterLootPort port;
+        CoreMasterLootPort& port = _councilLoot;
         OverseerLootCouncil::DeliverDecidedDrops(
             now, _councilDrops, store, port,
             [&](OverseerLootCouncil::DropOutcome const& out)

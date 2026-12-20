@@ -324,7 +324,9 @@ void TestCorpseUnavailableRetry()
     away["drop:2"] = TestDrop{};
     away["drop:2"].openedAt = 100;
     away["drop:2"].decided = true;
-    awayStore.rows["drop:2"] = RowAt(RowStatus::Open);
+    away["drop:2"].recipient = "Grug";
+    away["drop:2"].itemId = 18875;
+    awayStore.rows["drop:2"] = RowAt(RowStatus::Decided);
     port.sight.reachable = true;
     port.sight.corpse = "Magmadar";
     port.sight.masterAtCorpse = false;
@@ -343,6 +345,26 @@ void TestCorpseUnavailableRetry()
            "the master-away drop tells the sink once, with the corpse's name");
     Expect(sunk.front().corpse == "Magmadar", "the sink hears which corpse is being waited for");
     Expect(away.count("drop:2") == 1, "a master-away drop stays in the book");
+
+    // The world corpse decays at one minute. The master never returns.
+    port.sight.reachable = false;
+    port.gives = {{"Grug", {GiveResult::Refused, "bags full"}}};
+    for (std::time_t poll : {160, 399})
+        DeliverDecidedDrops(poll, away, awayStore, port, [](DropOutcome const&) {});
+    Expect(port.tried.empty() && port.reservedKeys.count("drop:2"),
+           "the real slot stays reserved through the reach window");
+    DeliverDecidedDrops(401, away, awayStore, port, [](DropOutcome const&) {});
+    Expect(awayStore.failures.empty() && away.size() == 1 && port.reservedKeys.count("drop:2"),
+           "a reserved drop survives despawn and full bags past the reach deadline");
+    Expect(port.tried == std::vector<std::string>{"Grug"},
+           "recovery waits for expiry and tries the selected recipient");
+    port.gives["Grug"] = {GiveResult::Given, "44"};
+    for (std::time_t poll : {410, 420})
+        DeliverDecidedDrops(poll, away, awayStore, port, [](DropOutcome const&) {});
+    Expect(away.empty() && port.reservedKeys.empty() && awayStore.givens.size() == 1 &&
+               awayStore.givens.front().given == "Grug" && awayStore.failures.empty(),
+           "the selected recipient can take the reserved drop exactly once after despawn");
+    port.sight.reachable = true;
 
     // A gone drop aborts the hand-over cleanly: one failed write, no give.
     InMemoryCouncilStore goneStore;
