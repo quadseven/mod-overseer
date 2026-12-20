@@ -105,16 +105,24 @@ void Rows()
         agree = picker[i].text == rows[i].text;
     Check("the Professions rows agree with the Recipes picker", agree);
 
+    // The expected cut is written out by hand from the menu's width contract,
+    // never read from the cutter: a row is 48 characters, the suffix
+    // " 300 / 300, 41 recipes" takes 22, so the name keeps 26, which is 23
+    // letters and the three-dot marker.
     std::string const longName(80, 'a');
+    std::string const expectedCut = std::string(23, 'a') + "..." + " 300 / 300, 41 recipes";
     std::vector<FamilyMenuRow> const cut =
         FamilyMenuProfessionsRows({Profession(333, longName, PROFESSION, 300, 300, 41)});
-    Check("a long name is cut and its values kept",
-          cut.size() == 1 && cut[0].text.size() <= FAMILY_MENU_ROW_WIDTH &&
-              cut[0].text.find(" 300 / 300, 41 recipes") != std::string::npos);
+    Check("the hand-written cut fills the 48-character row", expectedCut.size() == 48);
+    Check("a long name is cut to the row width and its values kept",
+          cut.size() == 1 && cut[0].text == expectedCut);
 }
 
 void Title()
 {
+    // Counted by hand from the fixture: Blacksmithing and Mining are primary;
+    // Cooking, First Aid and Fishing are secondary; the unnamed primary is
+    // not listed, so it is not counted.
     Check("the header counts the primary and secondary professions",
           FamilyMenuProfessionsTitle("Alpha", Professions()) == "Alpha's professions: 2 primary, 3 secondary");
     Check("a member with none reads none",
