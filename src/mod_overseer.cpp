@@ -96740,6 +96740,15 @@ void Open(Player* viewer, D::FamilyMenuChoice const& choice)
             ShowPage(viewer, page, choice, sections, D::FamilyMenuColour::Plain, [&choice](D::FamilyMenuRow const&) { return choice; });
             return;
         }
+        case D::FamilyMenuSection::Professions:
+        {
+            std::vector<D::FamilyProfession> const professions = Professions(target);
+            D::FamilyMenuPage const page =
+                D::FamilyMenuBuildPage(D::FamilyMenuProfessionsTitle(target->GetName(), professions),
+                                       D::FamilyMenuProfessionsRows(professions), choice.page, true);
+            ShowPage(viewer, page, choice, sections, D::FamilyMenuColour::Plain, [&choice](D::FamilyMenuRow const&) { return choice; });
+            return;
+        }
         case D::FamilyMenuSection::Recipes:
         {
             std::vector<D::FamilyProfession> const professions = Professions(target);
