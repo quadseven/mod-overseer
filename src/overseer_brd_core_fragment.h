@@ -10,8 +10,8 @@
 // quest. Nothing in the module walked to it or opened it, so no member of a
 // Blackrock Depths run could finish the attunement.
 //
-// So a Blackrock Depths family run with a member alive inside whose log holds
-// 7848 or 7487 and who carries no Core Fragment walks the party to the chest,
+// So a Blackrock Depths run with a member alive inside whose log holds 7848 or
+// 7487 and who carries no Core Fragment walks the party to the chest,
 // and each such member in turn opens it the way a client does. A member
 // without the quest, or already holding the fragment, is skipped. A run with
 // no such member adds no detour: this module answers Nothing.
@@ -24,12 +24,29 @@
 // to ask, the run goes back to clearing. Every member gets one logged line
 // (BrdCoreFragmentLine).
 //
+// THE WAY THERE OPENS LATE. The chest stands past the Tomb of the Seven, whose
+// exit door (gameobject 170577) the core opens only once the tomb is DONE
+// (instance data 4), and the tomb is in the Upper City, behind the lock-680
+// doors (overseer_brd_wing.h). A navmesh knows none of those doors, so the visit
+// is not begun before the tomb is done.
+//
+// A GUILD FINDER RUN ASKS TOO. It used to ask nothing: a quest holder was in two
+// guild runs that ended "cleared, 8 of 8" (8520 on 2026-12-15 and 9230 on
+// 2026-12-20), on the Detention Block alone, and came out with no fragment and no
+// log line. So a guild run that has cleared the Detention Block with a wanter
+// inside goes on into the Upper City when a member opens its doors
+// (BrdCoreFragmentGuildNext), and leaves as before when nobody does.
+//
+// EVERY HOLDER'S MISS IS NAMED. A run that ends with a holder still without a
+// fragment logs one line per member saying why (BrdCoreFragmentEndLines).
+//
 // The module grants nothing and turns nothing in: the item is the chest's own
 // loot, and the hand-in is the attunement step's (#678).
 //
 // No AzerothCore include: tests/test_brd_core_fragment.cpp compiles this alone.
 
 #include "overseer_brd_shrine.h"
+#include "overseer_brd_wing.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -56,6 +73,10 @@ constexpr std::time_t BRD_CORE_FRAGMENT_WALK_SECONDS = 10 * 60;
 constexpr unsigned BRD_CORE_FRAGMENT_LOOT_TRIES = 3;
 // The brain is asked again to stay paused this often while the visit runs.
 constexpr std::time_t BRD_CORE_FRAGMENT_PAUSE_RETRY_SECONDS = 30;
+// The core's instance data for the Tomb of the Seven, and its DONE
+// (blackrock_depths.h TYPE_TOMB_OF_SEVEN, EncounterState DONE).
+constexpr std::uint32_t BRD_DATA_TOMB_OF_SEVEN = 4;
+constexpr std::uint32_t BRD_DATA_DONE = 3;
 
 // One party member as the pickup reads it.
 struct BrdCoreFragmentMember
@@ -156,6 +177,7 @@ struct BrdCoreFragmentFacts
 {
     std::vector<std::string> wanters;  // BrdCoreFragmentWanters
     bool chestFound{false};            // the world holds a chest spawn on the map
+    bool tombDone{false};              // the Tomb of the Seven is done: its exit is open
     bool inCombat{false};              // the member whose turn it is is fighting
     float yards{-1.f};                 // that member to the chest; negative unread
     std::time_t now{0};
@@ -180,15 +202,16 @@ inline bool Has(std::vector<std::string> const& names, std::string const& name)
 }
 }  // namespace brd_core_fragment_detail
 
-// SIX RULES, IN THIS ORDER:
+// SEVEN RULES, IN THIS ORDER:
 //   1. Over for this run: Nothing.
 //   2. The member whose turn it was no longer wants the fragment: ended.
 //   3. Pick the first wanter not given up. None: Done if begun, else Nothing.
-//   4. No chest spawn: GiveUp if begun, else Nothing. Not begun and the member
-//      fights, or the distance is unread: Nothing (Walk if begun).
-//   5. At the chest: Loot, and the opening after BRD_CORE_FRAGMENT_LOOT_TRIES
+//   4. No chest spawn: GiveUp if begun, else Nothing.
+//   5. Not begun and the Tomb of the Seven is not done, or the member fights:
+//      Nothing. The distance is unread: Nothing (Walk if begun).
+//   6. At the chest: Loot, and the opening after BRD_CORE_FRAGMENT_LOOT_TRIES
 //      gives that member up (Skip).
-//   6. Otherwise Walk, and a walk no nearer for the bound gives that member up.
+//   7. Otherwise Walk, and a walk no nearer for the bound gives that member up.
 inline BrdCoreFragmentVerdict BrdCoreFragmentNext(BrdCoreFragmentFacts const& f,
                                                   BrdCoreFragmentClock const& clock)
 {
@@ -278,6 +301,72 @@ inline BrdCoreFragmentVerdict BrdCoreFragmentNext(BrdCoreFragmentFacts const& f,
     }
     v.step = BrdCoreFragmentStep::Walk;
     return v;
+}
+
+// A GUILD FINDER RUN THAT HAS CLEARED ITS WING.
+enum class BrdCoreFragmentGuildStep : std::uint8_t
+{
+    Leave,           // the run ends, as every cleared run does
+    ChainUpperCity,  // send `dc on brd-uc` this poll and stay
+    WaitChain,       // a chain was sent: stay until the brain takes it or the retry
+};
+
+struct BrdCoreFragmentGuildFacts
+{
+    std::vector<std::string> wanters;  // BrdCoreFragmentWanters
+    bool visitOver{false};             // the chest was visited or given up this run
+    // As StepBrdUpperCity reads it for a family run.
+    BrdWingFacts wing;
+};
+
+// Asked only of a run that reads cleared. A brain still on the Detention Block
+// has then finished it: its roster names 8 bosses, because the Ring of Law's
+// credit is an event and not a roster boss, so "8 of 8" is the whole wing and the
+// ninth bit is not asked for again. The wing's own rules decide the rest: the
+// doors, the tries and the retry.
+inline BrdCoreFragmentGuildStep BrdCoreFragmentGuildNext(BrdCoreFragmentGuildFacts const& f)
+{
+    // TODAY'S BEHAVIOR, pinned red by the test: a cleared guild run leaves.
+    (void)f;
+    return BrdCoreFragmentGuildStep::Leave;
+}
+
+// How far toward the chest a run got, as its last poll inside read it.
+struct BrdCoreFragmentReach
+{
+    bool detentionDone{false};  // the Detention Block is cleared
+    bool doorsOpen{false};      // a member opens the Upper City's lock-680 doors
+    bool tombDone{false};       // the Tomb of the Seven is done
+};
+
+// Why a run ended with a holder's fragment still in the chest. The doors are named
+// before the Detention Block, as a party that cannot open them does not reach the
+// chest however much of the wing it clears.
+inline char const* BrdCoreFragmentUnreachedWhy(BrdCoreFragmentReach const& reach)
+{
+    if (reach.tombDone)
+        return "the run ended before the chest was opened";
+    if (!reach.doorsOpen)
+        return "nobody in the party opens the Shadowforge doors";
+    if (!reach.detentionDone)
+        return "the run ended before the Detention Block was cleared";
+    return "the run ended before the Tomb of the Seven was done";
+}
+
+// The lines a run's end owes. None when nobody who holds the quest is without a
+// fragment. Before a visit, one per member; after one began, only the holders
+// whose turn never ended, as every other member has its line already. Read
+// without asking who is alive inside: at the end the party may be out.
+inline std::vector<std::string> BrdCoreFragmentEndLines(
+    std::vector<BrdCoreFragmentMember> const& party, BrdCoreFragmentClock const& clock,
+    BrdCoreFragmentReach const& reach)
+{
+    // TODAY'S BEHAVIOR, pinned red by the test: a run's end says nothing.
+    (void)party;
+    (void)clock;
+    (void)reach;
+    std::vector<std::string> lines;
+    return lines;
 }
 
 }  // namespace OverseerDecisions
