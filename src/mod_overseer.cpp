@@ -35147,9 +35147,22 @@ private:
             Player* bot = entry.second;
             if (!bot || !bot->IsInWorld() || !bot->GetSession() || !GET_PLAYERBOT_AI(bot))
                 continue;
-            if (!bot->IsInCombat())
-                continue;
             uint32 const key = bot->GetGUID().GetCounter();
+            if (!bot->IsInCombat())
+            {
+                // A FLAG THAT BLINKS (#1944): a member read out of combat for
+                // less than the blink grace keeps its books, so its stretch
+                // counts on through the gap; from the grace on, the sweep
+                // below forgets it.
+                if (_staleCombatSince.count(key) || _combatSeenSince.count(key))
+                {
+                    auto const out = _staleCombatOutSince.emplace(key, now).first;
+                    if (!OverseerDecisions::ForgetStaleCombat(out->second, now))
+                        seen.insert(key);
+                }
+                continue;
+            }
+            _staleCombatOutSince.erase(key);
             seen.insert(key);
 
             Map* map = bot->GetMap();
@@ -35299,14 +35312,54 @@ private:
                 std::size_t const refs = bot->GetCombatManager().GetPvECombatRefs().size() +
                                          bot->GetCombatManager().GetPvPCombatRefs().size();
                 std::size_t const attackers = bot->getAttackers().size();
+                // Each creature still aimed at the member goes home first, the
+                // way the standoff release sends its own (#1944): out of reach
+                // is not out of the fight, and an attacker or reference holder
+                // left with the member as its victim puts it straight back in
+                // combat (21 releases in three hours for one member, each
+                // followed by combat again by the next snapshot). Gathered
+                // before any is sent home, since evading changes the lists
+                // being read, and asked before the stop, which would clear
+                // the victim it is matched on.
+                std::vector<Creature*> sendHome;
+                auto gather = [&](Unit* other)
+                {
+                    Creature* const creature = other ? other->ToCreature() : nullptr;
+                    if (!creature || !creature->IsInWorld() || !creature->IsAlive() ||
+                        creature->IsControlledByPlayer() || !creature->AI() ||
+                        creature->GetVictim() != bot)
+                        return;
+                    if (std::find(sendHome.begin(), sendHome.end(), creature) == sendHome.end())
+                        sendHome.push_back(creature);
+                };
+                for (Unit* attacker : bot->getAttackers())
+                    gather(attacker);
+                for (auto const& ref : bot->GetCombatManager().GetPvECombatRefs())
+                    gather(ref.second->GetOther(bot));
+                for (auto const& ref : bot->GetCombatManager().GetPvPCombatRefs())
+                    gather(ref.second->GetOther(bot));
+                std::string sentHome;
+                for (Creature* creature : sendHome)
+                {
+                    if (!sentHome.empty())
+                        sentHome += ", ";
+                    sentHome += "'" + creature->GetName() + "' (entry " +
+                                std::to_string(creature->GetEntry()) + ")";
+                }
+                if (sentHome.empty())
+                    sentHome = "none";
+                for (Creature* creature : sendHome)
+                    if (creature->IsInWorld() && creature->IsAlive() && creature->AI() &&
+                        creature->GetVictim() == bot)
+                        creature->AI()->EnterEvadeMode();
                 bot->CombatStop(true);
                 LOG_INFO("module.overseer",
                          "overseer: '{}' was in combat with no hostile within {:.0f} yards for "
                          "{} seconds ({} combat reference(s), {} attacker(s) out of reach) - "
-                         "combat stopped so its errands can run; in combat after the stop: {} "
-                         "(#1390)",
+                         "combat stopped so its errands can run; sent home: {}; in combat "
+                         "after the stop: {} (#1390, #1944)",
                          bot->GetName(), OverseerDecisions::STALE_COMBAT_REACH_YARDS,
-                         uint64(step.heldSeconds), refs, attackers,
+                         uint64(step.heldSeconds), refs, attackers, sentHome,
                          bot->IsInCombat() ? "yes" : "no");
                 _combatSeenSince.erase(key);
                 _staleCombatSaid.erase(key);
@@ -35340,6 +35393,8 @@ private:
              {&_staleCombatSince, &_combatSeenSince, &_staleCombatSaid, &_staleCombatStandoffSince})
             for (auto it = book->begin(); it != book->end();)
                 it = seen.count(it->first) ? std::next(it) : book->erase(it);
+        for (auto it = _staleCombatOutSince.begin(); it != _staleCombatOutSince.end();)
+            it = seen.count(it->first) ? std::next(it) : _staleCombatOutSince.erase(it);
         for (auto it = _staleCombatAnchor.begin(); it != _staleCombatAnchor.end();)
             it = seen.count(it->first) ? std::next(it) : _staleCombatAnchor.erase(it);
         for (auto it = _staleCombatSelfHealth.begin(); it != _staleCombatSelfHealth.end();)
@@ -95132,6 +95187,10 @@ private:
     // When each character's current standoff began (#1411), so the standoff
     // bound counts standoff minutes only, not empty combat before it.
     std::map<uint32, time_t> _staleCombatStandoffSince;
+    // When each member in the books was first read out of combat in its
+    // current gap (#1944), so a blink shorter than the grace keeps its
+    // stretch. Pruned with the books above.
+    std::map<uint32, time_t> _staleCombatOutSince;
     // Where each character stood when its no-fight stretch began, so a
     // standoff can tell a character that never moved from one that did
     // (#1411). Pruned with the books above.
