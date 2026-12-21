@@ -53072,10 +53072,10 @@ private:
         // THE BRAIN TOOK THE CHAIN: the count of chains starts over, and the next
         // wing's kills are counted from its own first boss. Not when the chain is
         // sent, as a poll before the brain moves still reads the last wing's.
-        uint32 const brainMask = DungeonBrainExpectedEncounterMask(tank);
+        uint32 const armedWing = DungeonBrainExpectedEncounterMask(tank);
         run.brdUpperCityTries =
-            OverseerDecisions::BrdTriesAfterPoll(run.brdUpperCityTries, brainMask);
-        if (run.brdUpperCityAwaited && OverseerDecisions::BrdBrainOnUpperCity(brainMask))
+            OverseerDecisions::BrdTriesAfterPoll(run.brdUpperCityTries, armedWing);
+        if (run.brdUpperCityAwaited && OverseerDecisions::BrdBrainOnUpperCity(armedWing))
         {
             run.brdUpperCityAwaited = false;
             run.bossesBest = run.bossesDone;
