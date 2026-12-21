@@ -129,6 +129,47 @@ int main()
               Has(drive, "_staleCombatStandoffSince[key] = step.standoffSince;") &&
               Has(drive, "&_staleCombatStandoffSince})"));
 
+    // #1944: the plain release sends home each creature still aimed at the
+    // member before it stops combat, the way the standoff release does, and
+    // names them; otherwise the out-of-reach attackers put the member straight
+    // back in combat (21 releases in three hours for one member, each followed
+    // by combat again by the next snapshot).
+    std::size_t const release = drive.find("if (step.verdict == StaleCombatVerdict::Release)\n");
+    std::size_t const releaseEvade =
+        release == std::string::npos ? std::string::npos
+                                     : drive.find("creature->AI()->EnterEvadeMode();", release);
+    std::size_t const releaseStop =
+        releaseEvade == std::string::npos ? std::string::npos
+                                          : drive.find("bot->CombatStop(true);", releaseEvade);
+    std::size_t const releaseLine =
+        releaseStop == std::string::npos
+            ? std::string::npos
+            : drive.find("combat stopped so its errands can run", releaseStop);
+    Check("the plain release sends its creatures home, then stops combat, then says so",
+          release != std::string::npos && releaseEvade != std::string::npos &&
+              releaseStop != std::string::npos && releaseLine != std::string::npos);
+    std::string const releaseBranch =
+        release == std::string::npos || releaseLine == std::string::npos
+            ? std::string()
+            : drive.substr(release, releaseLine - release + 200);
+    Check("the plain release reads attackers and both kinds of combat reference",
+          Has(releaseBranch, "bot->getAttackers()") && Has(releaseBranch, "GetPvECombatRefs()") &&
+              Has(releaseBranch, "GetPvPCombatRefs()"));
+    Check("only a live creature in the world, not a player's, aimed at this member",
+          Has(releaseBranch, "creature->IsControlledByPlayer()") &&
+              Has(releaseBranch, "creature->GetVictim() != bot") &&
+              Has(releaseBranch, "!creature->IsAlive()") &&
+              Has(releaseBranch, "!creature->IsInWorld()"));
+    Check("the release line names the creatures sent home",
+          Has(releaseBranch, "sent home: {}"));
+
+    // #1944: a member read out of combat for less than the blink grace keeps
+    // its books, so a five second blink does not restart the stretch.
+    Check("a member out of combat is kept through the blink grace",
+          Has(drive, "OverseerDecisions::ForgetStaleCombat(out->second, now)") &&
+              Has(drive, "_staleCombatOutSince.erase(key);") &&
+              Has(drive, "_staleCombatOutSince.erase(it)"));
+
     if (failures)
     {
         std::printf("%d failure(s)\n", failures);
