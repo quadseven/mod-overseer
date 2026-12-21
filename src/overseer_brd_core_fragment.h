@@ -254,7 +254,7 @@ inline BrdCoreFragmentVerdict BrdCoreFragmentNext(BrdCoreFragmentFacts const& f,
         }
         return v;
     }
-    if (!clock.started && f.inCombat)
+    if (!clock.started && (!f.tombDone || f.inCombat))
         return v;
     if (f.yards < 0.f)
     {
@@ -326,8 +326,18 @@ struct BrdCoreFragmentGuildFacts
 // doors, the tries and the retry.
 inline BrdCoreFragmentGuildStep BrdCoreFragmentGuildNext(BrdCoreFragmentGuildFacts const& f)
 {
-    // TODAY'S BEHAVIOR, pinned red by the test: a cleared guild run leaves.
-    (void)f;
+    if (f.wanters.empty() || f.visitOver)
+        return BrdCoreFragmentGuildStep::Leave;
+    BrdWingFacts wing = f.wing;
+    if (BrdBrainOnDetentionBlock(wing.brainMask))
+        wing.credited |= BRD_DETENTION_BLOCK_MASK;
+    switch (BrdWingNext(wing))
+    {
+        case BrdWingStep::ChainUpperCity:       return BrdCoreFragmentGuildStep::ChainUpperCity;
+        case BrdWingStep::WaitChain:            return BrdCoreFragmentGuildStep::WaitChain;
+        case BrdWingStep::FinishDetentionBlock:
+        case BrdWingStep::Nothing:              break;
+    }
     return BrdCoreFragmentGuildStep::Leave;
 }
 
@@ -361,11 +371,25 @@ inline std::vector<std::string> BrdCoreFragmentEndLines(
     std::vector<BrdCoreFragmentMember> const& party, BrdCoreFragmentClock const& clock,
     BrdCoreFragmentReach const& reach)
 {
-    // TODAY'S BEHAVIOR, pinned red by the test: a run's end says nothing.
-    (void)party;
-    (void)clock;
-    (void)reach;
+    using brd_core_fragment_detail::Has;
     std::vector<std::string> lines;
+    bool owed = false;
+    for (BrdCoreFragmentMember const& member : party)
+    {
+        BrdCoreFragmentSkip skip = BrdCoreFragmentSkip::None;
+        if (!member.holdsQuest)
+            skip = BrdCoreFragmentSkip::NoQuest;
+        else if (member.fragments > 0)
+            skip = BrdCoreFragmentSkip::HoldsFragment;
+        bool const wants = skip == BrdCoreFragmentSkip::None;
+        if (clock.started && (!wants || Has(clock.settled, member.name)))
+            continue;
+        owed = owed || wants;
+        lines.push_back(BrdCoreFragmentLine(
+            member.name, wants ? BrdCoreFragmentUnreachedWhy(reach) : BrdCoreFragmentSkipWord(skip)));
+    }
+    if (!owed)
+        lines.clear();
     return lines;
 }
 
