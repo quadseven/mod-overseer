@@ -42485,6 +42485,20 @@ private:
         Recovering
     };
 
+    // ONE RUN'S VISIT TO THE CORE FRAGMENT CHEST (overseer_brd_core_fragment.h,
+    // #1456), held by a family run's coordinator and by a guild finder run: the
+    // walk's clock, whether this run has the dungeon brain paused for it and
+    // when that was last asked, and what the run's end needs to name a miss (the
+    // members as the last poll inside read them, and how far that poll had got).
+    struct BrdCoreFragmentVisit
+    {
+        OverseerDecisions::BrdCoreFragmentClock clock;
+        bool paused{false};
+        time_t pausedAt{0};
+        std::vector<OverseerDecisions::BrdCoreFragmentMember> party;
+        OverseerDecisions::BrdCoreFragmentReach reach;
+    };
+
     // World-thread-only, unguarded, lost on restart - same discipline as
     // TravelAimBook's errand memory and _awaitingRelease (see their comments):
     // OnUpdate is the only caller of DriveDungeonRun, and a restart costs one
@@ -42519,10 +42533,8 @@ private:
         bool brdIronfelPaused{false};
         time_t brdIronfelPausedAt{0};
         // BLACKROCK DEPTHS' CORE FRAGMENT CHEST (overseer_brd_core_fragment.h,
-        // #1456): the same three fields for the visit to the chest.
-        OverseerDecisions::BrdCoreFragmentClock brdCoreFragment;
-        bool brdCoreFragmentPaused{false};
-        time_t brdCoreFragmentPausedAt{0};
+        // #1456): the visit to the chest.
+        BrdCoreFragmentVisit brdCoreFragment;
         // BLACKROCK DEPTHS' UPPER CITY (overseer_brd_wing.h, #1410): how many
         // times this run has sent `dc on brd-uc`, and when it last did.
         unsigned brdUpperCityTries{0};
@@ -51212,6 +51224,15 @@ private:
         // THE CARRY LEASE THE ROW KEPT (#1363): set on adoption and cleared
         // once SeedGuildCarryLease has given it to the in-memory lease.
         OverseerDecisions::GuildCarrySaved carrySaved;
+        // BLACKROCK DEPTHS' CORE FRAGMENT CHEST (#1456): the visit, whether the
+        // last poll was held for a rest or a regroup, and how many times this run
+        // has sent `dc on brd-uc` for it and when it last did.
+        BrdCoreFragmentVisit coreFragment;
+        bool coreFragmentHeld{false};
+        unsigned brdUpperCityTries{0};
+        std::time_t brdUpperCityTriedAt{0};
+        // ...and whether a chain is out that the brain has not been seen to take.
+        bool brdUpperCityAwaited{false};
     };
     std::vector<GuildRun> _guildRuns;
 
@@ -51995,6 +52016,8 @@ private:
         if (carry != _guildCarryLeases.end() && carry->second.runId == run.id)
             carry->second.returning = true;
         ReturnGuildCarryLeases();
+        // Who leaves Blackrock Depths without a Core Fragment, and why (#1456).
+        SayBrdCoreFragmentEnd(run.coreFragment, "guild finder run", run.id);
         run.outcome = outcome;
         run.why = why;
         run.phase = GuildRunPhase::Leaving;
@@ -53021,6 +53044,139 @@ private:
         return true;
     }
 
+    // The run's five less any lent member it has released.
+    static std::vector<std::string> GuildRunKeptNames(GuildRun const& run)
+    {
+        std::vector<std::string> names;
+        for (std::string const& name : run.names)
+            if (!run.released.count(name))
+                names.push_back(name);
+        return names;
+    }
+
+    // A GUILD RUN'S VISIT TO THE CORE FRAGMENT CHEST (overseer_brd_core_fragment.h,
+    // #1456), one poll of a run still running on map 230. True while the visit
+    // owns the poll, so the stall ladder does not read a walk the run asked for
+    // as a stall. Guild members carry no roster aim, so each is walked by grounded
+    // steps, as the walk to Ukorz is. A rest or a regroup has the poll first, and
+    // its release resumes the brain, so the pause is asked again at once after it.
+    bool StepGuildRunCoreFragment(GuildRun& run, bool regrouping, std::time_t now)
+    {
+        if (run.mapId != OverseerDecisions::BRD_MAP_ID)
+            return false;
+        Player* const tank = ObjectAccessor::FindPlayerByName(run.tank);
+        if (!GuildRunAliveInside(run, tank))
+            return false;
+        BrdCoreFragmentVisit& visit = run.coreFragment;
+        ReadBrdCoreFragmentVisit(visit, tank, GuildRunKeptNames(run), run.instanceId);
+        // THE BRAIN TOOK THE CHAIN: the count of chains starts over, and the next
+        // wing's kills are counted from its own first boss. Not when the chain is
+        // sent, as a poll before the brain moves still reads the last wing's.
+        uint32 const armedWing = DungeonBrainExpectedEncounterMask(tank);
+        run.brdUpperCityTries =
+            OverseerDecisions::BrdTriesAfterPoll(run.brdUpperCityTries, armedWing);
+        if (run.brdUpperCityAwaited && OverseerDecisions::BrdBrainOnUpperCity(armedWing))
+        {
+            run.brdUpperCityAwaited = false;
+            run.bossesBest = run.bossesDone;
+            run.clearedAt = 0;
+        }
+        if (run.brainHeld || regrouping)
+        {
+            run.coreFragmentHeld = true;
+            return false;
+        }
+        if (run.coreFragmentHeld)
+        {
+            run.coreFragmentHeld = false;
+            visit.pausedAt = 0;
+        }
+        // A resume the brain refused is asked again until it is taken.
+        if (visit.clock.over)
+        {
+            if (visit.paused && IssueGuildRunHold(run, false, now))
+                visit.paused = false;
+            return false;
+        }
+        auto pause = [&](std::vector<Player*> const&, bool hold)
+        { return IssueGuildRunHold(run, hold, now); };
+        // Nobody walks on while a member fights.
+        bool fighting = false;
+        for (std::string const& name : run.names)
+        {
+            Player* const p = ObjectAccessor::FindPlayerByName(name);
+            if (GuildRunAliveInside(run, p) && p->IsInCombat())
+                fighting = true;
+        }
+        auto walk = [&](Player* member, BrdShrineSpot const& spot)
+        {
+            if (fighting || member->isMoving())
+                return;
+            WorldPosition step;
+            if (GroundedStep(member, WorldPosition(run.mapId, spot.x, spot.y, spot.z), step))
+                member->GetMotionMaster()->MovePoint(0, step.GetPositionX(), step.GetPositionY(),
+                                                     step.GetPositionZ());
+        };
+        return StepBrdCoreFragmentVisit(visit, "guild finder run", run.id, now, pause, walk);
+    }
+
+    // A CLEARED GUILD RUN WITH A CORE FRAGMENT STILL TO FETCH GOES ON INTO THE
+    // UPPER CITY (BrdCoreFragmentGuildNext, #1456), when a member opens its doors:
+    // `dc on brd-uc` from the tank to every member inside, as the run's own `dc on`
+    // is sent. The run then expects the bosses the brain is armed for, so it is
+    // running again on the next poll. False when the run ends as it always did.
+    bool StepGuildRunUpperCity(GuildRun& run, std::time_t now)
+    {
+        namespace D = OverseerDecisions;
+        Player* const tank = ObjectAccessor::FindPlayerByName(run.tank);
+        if (run.mapId != D::BRD_MAP_ID || !GuildRunAliveInside(run, tank))
+            return false;
+        BrdCoreFragmentVisit& visit = run.coreFragment;
+        std::vector<std::string> const names = GuildRunKeptNames(run);
+        ReadBrdCoreFragmentVisit(visit, tank, names, run.instanceId);
+        visit.reach.detentionDone = true;
+
+        D::BrdCoreFragmentGuildFacts facts;
+        facts.wanters = D::BrdCoreFragmentWanters(run.mapId, visit.party);
+        facts.visitOver = visit.clock.over;
+        facts.wing.mapId = run.mapId;
+        facts.wing.brainMask = DungeonBrainExpectedEncounterMask(tank);
+        facts.wing.credited = CompletedEncounters(tank);
+        facts.wing.doorsOpen = visit.reach.doorsOpen;
+        facts.wing.tries = run.brdUpperCityTries;
+        facts.wing.lastTryAt = run.brdUpperCityTriedAt;
+        facts.wing.now = now;
+        D::BrdCoreFragmentGuildStep const step = D::BrdCoreFragmentGuildNext(facts);
+        if (step == D::BrdCoreFragmentGuildStep::Leave)
+            return false;
+        // A stop the module ended the last wing on is not the next one's.
+        run.moduleStop.clear();
+        run.moduleCleared = false;
+        if (step == D::BrdCoreFragmentGuildStep::WaitChain)
+            return true;
+
+        bool all = true;
+        for (std::string const& name : names)
+        {
+            Player* const p = ObjectAccessor::FindPlayerByName(name);
+            PlayerbotAI* const ai = GuildRunAliveInside(run, p) ? GET_PLAYERBOT_AI(p) : nullptr;
+            if (ai && !ai->DoSpecificAction("dc on", Event("dc", D::BRD_UPPER_CITY_WING, tank), true))
+                all = false;
+        }
+        ++run.brdUpperCityTries;
+        run.brdUpperCityTriedAt = now;
+        run.brdUpperCityAwaited = true;
+        run.dcTriedAt = now;
+        LOG_INFO("module.overseer",
+                 "overseer: guild finder run {} - the Detention Block is cleared and '{}' still "
+                 "needs a Core Fragment, so the run goes on: sent 'dc on {}', try {} of {}: {} "
+                 "(#1456)",
+                 run.id, facts.wanters.front(), D::BRD_UPPER_CITY_WING, run.brdUpperCityTries,
+                 D::BRD_UPPER_CITY_TRIES,
+                 all ? "accepted" : "refused (see playerbots.dungeonclear)");
+        return true;
+    }
+
     // ONE POLL OF THE STALL LADDER (OverseerDecisions::GuildRunStallNext,
     // #1086), on a run the verdict left running. Sends `dc skip` from the tank
     // on Skip; true on End, when the caller ends the run as stalled and `why`
@@ -53581,6 +53737,9 @@ private:
                 }
                 if (OverseerDecisions::GuildRunClearedLootWaits(loot))
                     return true;
+                // ...AND A CORE FRAGMENT STILL TO FETCH IS FETCHED (#1456).
+                if (StepGuildRunUpperCity(run, now))
+                    return true;
             }
             if (verdict != OverseerDecisions::GuildRunVerdict::Running)
             {
@@ -53658,8 +53817,19 @@ private:
                     return true;
                 }
             }
+            // BLACKROCK DEPTHS' CORE FRAGMENT CHEST (#1456): the poll is the
+            // visit's while a holder is walked to it, and the ladder's clocks
+            // start again after it.
+            bool const visiting = StepGuildRunCoreFragment(run, regrouping, now);
+            if (visiting)
+            {
+                run.stallMarked = false;
+                run.stillSince = now;
+                run.creditSince = now;
+            }
             // THE STALL LADDER (#1086): `dc skip` what the brain cannot reach,
             // and end the run as stalled when skipping does not move it.
+            else
             {
                 std::string why;
                 if (StepGuildRunStall(run, poll, regrouping, now, why))
@@ -54225,6 +54395,8 @@ private:
                                             portal, outcome, reason)
                       : OverseerDecisions::RunFailureFacts();
         AlignRunLeader(runId, leaderName);
+        // Who leaves Blackrock Depths without a Core Fragment, and why (#1456).
+        SayBrdCoreFragmentEnd(coord.brdCoreFragment, "dungeon run", runId);
         if (runId && std::string(outcome) == "complete" && RunAccountingPresent() &&
             SchemaHasColumns("overseer_dungeon_run", "'portal_keyword'", 1))
             CharacterDatabase.Execute(
@@ -64086,66 +64258,63 @@ private:
         return found ? &spot : nullptr;
     }
 
-    void PauseBrainForBrdCoreFragment(DungeonRunCoordinatorState& coord,
-                                      std::vector<Player*> const& inside, Player* leader,
-                                      bool pause, time_t now)
-    {
-        for (Player* const member : inside)
-            if (PlayerbotAI* const ai = GET_PLAYERBOT_AI(member))
-                ai->DoSpecificAction("dc pause", Event("dc", pause ? "pause" : "resume", leader),
-                                     true);
-        coord.brdCoreFragmentPaused = pause;
-        coord.brdCoreFragmentPausedAt = now;
-    }
-
     // BLACKROCK DEPTHS' CORE FRAGMENT CHEST (overseer_brd_core_fragment.h,
-    // #1456), one CLEARING poll on map 230, asked after the Shrine step. Reads
-    // each member's attunement quest (7848 or 7487) and Core Fragment (18412)
-    // and the chest's spawn from the world database, and asks
-    // BrdCoreFragmentNext. True while the visit owns the poll: the brain is
-    // paused, every member alive inside is escorted to the chest, and the
-    // member whose turn it is opens it the way a client does (the chest's
-    // opening spell, else a click; the opener takes the loot as the window
-    // opens, TakeChestLoot). The item is the chest's own loot; nothing is
-    // granted here and no quest is handed in.
+    // #1456), one CLEARING poll of a family run on map 230, asked after the
+    // Shrine step. The members walk by the run's escort.
     bool StepBrdCoreFragment(DungeonRunCoordinatorState& coord,
                              std::vector<std::string> const& members, Player* leader, time_t now)
     {
-        namespace D = OverseerDecisions;
-        if (coord.brdCoreFragment.over)
-            return false;
-        std::vector<D::BrdCoreFragmentMember> party;
-        std::vector<Player*> inside;
-        for (std::string const& name : members)
+        ReadBrdCoreFragmentVisit(coord.brdCoreFragment, leader, members, 0);
+        auto pause = [&](std::vector<Player*> const& inside, bool hold)
         {
-            Player* const p = ObjectAccessor::FindPlayerByName(name);
-            D::BrdCoreFragmentMember member;
-            member.name = name;
-            if (p && p->IsInWorld() && p->GetMapId() == D::BRD_MAP_ID)
-            {
-                member.aliveInside = p->IsAlive();
-                if (member.aliveInside)
-                    inside.push_back(p);
-                for (uint32 const questId :
-                     {D::BRD_ATTUNE_CORE_ALLIANCE, D::BRD_ATTUNE_CORE_HORDE})
-                {
-                    QuestStatus const status = p->GetQuestStatus(questId);
-                    if ((status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE) &&
-                        !p->GetQuestRewardStatus(questId))
-                        member.holdsQuest = true;
-                }
-                member.fragments = p->GetItemCount(D::BRD_CORE_FRAGMENT);
-            }
-            party.push_back(member);
-        }
+            for (Player* const member : inside)
+                if (PlayerbotAI* const ai = GET_PLAYERBOT_AI(member))
+                    ai->DoSpecificAction("dc pause",
+                                         Event("dc", hold ? "pause" : "resume", leader), true);
+            return true;
+        };
+        auto walk = [&](Player* member, BrdShrineSpot const& spot)
+        {
+            std::ostringstream aim;
+            aim << "at:" << OverseerDecisions::BRD_MAP_ID << ':' << spot.x << ',' << spot.y << ','
+                << spot.z;
+            EscortToward(member->GetName(), aim.str(), "THE CORE FRAGMENT CHEST",
+                         EscortPurpose::Assemble);
+        };
+        return StepBrdCoreFragmentVisit(coord.brdCoreFragment, "dungeon run", coord.runId, now,
+                                        pause, walk);
+    }
+
+    // THE VISIT ITSELF, for either kind of run, on the party this poll read
+    // (ReadBrdCoreFragmentVisit). Takes the chest's spawn from the world database
+    // and asks BrdCoreFragmentNext. True while the visit
+    // owns the poll: the brain is paused (`pause`), every member alive inside is
+    // walked to the chest (`walk`), and the member whose turn it is opens it the
+    // way a client does (the chest's opening spell, else a click; the opener
+    // takes the loot as the window opens, TakeChestLoot). The item is the
+    // chest's own loot; nothing is granted here and no quest is handed in.
+    template <typename Pause, typename Walk>
+    bool StepBrdCoreFragmentVisit(BrdCoreFragmentVisit& visit, char const* runWord, uint32 runId,
+                                  time_t now, Pause const& pause, Walk const& walk)
+    {
+        namespace D = OverseerDecisions;
+        if (visit.clock.over)
+            return false;
+        std::vector<D::BrdCoreFragmentMember> const& party = visit.party;
+        std::vector<Player*> inside;
+        for (D::BrdCoreFragmentMember const& member : party)
+            if (Player* const p =
+                    member.aliveInside ? ObjectAccessor::FindPlayerByName(member.name) : nullptr)
+                inside.push_back(p);
 
         D::BrdCoreFragmentFacts facts;
         facts.wanters = D::BrdCoreFragmentWanters(D::BRD_MAP_ID, party);
         facts.now = now;
+        facts.tombDone = visit.reach.tombDone;
         BrdShrineSpot const* const spot = BrdCoreFragmentSpawn();
         facts.chestFound = spot != nullptr;
 
-        D::BrdCoreFragmentClock const before = coord.brdCoreFragment;
+        D::BrdCoreFragmentClock const before = visit.clock;
         // Whose turn it is, as BrdCoreFragmentNext picks it: the first wanter not
         // given up.
         std::string turn;
@@ -64164,7 +64333,7 @@ private:
         }
 
         D::BrdCoreFragmentVerdict const verdict = D::BrdCoreFragmentNext(facts, before);
-        coord.brdCoreFragment = verdict.clock;
+        visit.clock = verdict.clock;
 
         // One line per member: the ones skipped from the start, then each one
         // as its turn ends.
@@ -64173,8 +64342,7 @@ private:
             {
                 D::BrdCoreFragmentSkip const skip = D::BrdCoreFragmentSkipFor(member);
                 if (skip != D::BrdCoreFragmentSkip::None)
-                    LOG_INFO("module.overseer", "overseer: dungeon run {} - {} (#1456)",
-                             coord.runId,
+                    LOG_INFO("module.overseer", "overseer: {} {} - {} (#1456)", runWord, runId,
                              D::BrdCoreFragmentLine(member.name, D::BrdCoreFragmentSkipWord(skip)));
             }
         if (!verdict.ended.empty())
@@ -64182,27 +64350,27 @@ private:
             ForgetChestOpen(verdict.ended);
             Player* const ended = ObjectAccessor::FindPlayerByName(verdict.ended);
             bool const holds = ended && ended->GetItemCount(D::BRD_CORE_FRAGMENT) > 0;
-            LOG_INFO("module.overseer", "overseer: dungeon run {} - {} (#1456)", coord.runId,
+            LOG_INFO("module.overseer", "overseer: {} {} - {} (#1456)", runWord, runId,
                      D::BrdCoreFragmentLine(verdict.ended,
                                             holds ? std::string() : std::string("not alive inside")));
         }
         if (!verdict.gaveUp.empty())
         {
             ForgetChestOpen(verdict.gaveUp);
-            LOG_WARN("module.overseer", "overseer: dungeon run {} - {} (#1456)", coord.runId,
+            LOG_WARN("module.overseer", "overseer: {} {} - {} (#1456)", runWord, runId,
                      D::BrdCoreFragmentLine(verdict.gaveUp, verdict.reason));
         }
 
         if (verdict.step == D::BrdCoreFragmentStep::Done ||
             verdict.step == D::BrdCoreFragmentStep::GiveUp)
         {
-            if (coord.brdCoreFragmentPaused)
-                PauseBrainForBrdCoreFragment(coord, inside, leader, false, now);
+            if (visit.paused && pause(inside, false))
+                visit.paused = false;
             if (verdict.step == D::BrdCoreFragmentStep::GiveUp)
                 LOG_WARN("module.overseer",
-                         "overseer: dungeon run {} - the Core Fragment chest left the world "
+                         "overseer: {} {} - the Core Fragment chest left the world "
                          "mid-visit; the clear resumes (#1456)",
-                         coord.runId);
+                         runWord, runId);
             return false;
         }
         if (verdict.step == D::BrdCoreFragmentStep::Nothing || !spot)
@@ -64211,9 +64379,12 @@ private:
         if (verdict.step == D::BrdCoreFragmentStep::Skip || !wanter)
             return true;
 
-        if (!coord.brdCoreFragmentPaused ||
-            now - coord.brdCoreFragmentPausedAt >= D::BRD_CORE_FRAGMENT_PAUSE_RETRY_SECONDS)
-            PauseBrainForBrdCoreFragment(coord, inside, leader, true, now);
+        if ((!visit.paused || now - visit.pausedAt >= D::BRD_CORE_FRAGMENT_PAUSE_RETRY_SECONDS) &&
+            pause(inside, true))
+        {
+            visit.paused = true;
+            visit.pausedAt = now;
+        }
 
         if (verdict.step == D::BrdCoreFragmentStep::Loot)
         {
@@ -64235,15 +64406,13 @@ private:
                     DriveGameObjectUse(session, chest->GetGUID());
             }
             LOG_INFO("module.overseer",
-                     "overseer: dungeon run {} - '{}' opened the Core Fragment chest ({}, opening "
+                     "overseer: {} {} - '{}' opened the Core Fragment chest ({}, opening "
                      "spell {}, {} free bag slot(s), attempt {}) (#1456)",
-                     coord.runId, turn, chest ? "found" : "not found near the member", opener,
-                     wanter->GetFreeInventorySpace(), coord.brdCoreFragment.lootTries);
+                     runWord, runId, turn, chest ? "found" : "not found near the member", opener,
+                     wanter->GetFreeInventorySpace(), visit.clock.lootTries);
             return true;
         }
 
-        std::ostringstream aim;
-        aim << "at:" << D::BRD_MAP_ID << ':' << spot->x << ',' << spot->y << ',' << spot->z;
         for (Player* const member : inside)
         {
             // The last stretch is the member's own: an escort ends within its
@@ -64255,10 +64424,91 @@ private:
                     member->GetMotionMaster()->MovePoint(0, spot->x, spot->y, spot->z);
                 continue;
             }
-            EscortToward(member->GetName(), aim.str(), "THE CORE FRAGMENT CHEST",
-                         EscortPurpose::Assemble);
+            walk(member, *spot);
         }
         return true;
+    }
+
+    // One member as the visit reads it. The quest and the fragment are the
+    // character's wherever it stands, and a member out of the world keeps what
+    // was last read of them; alive inside is asked of the run's copy.
+    static void ReadBrdCoreFragmentMember(OverseerDecisions::BrdCoreFragmentMember& member,
+                                          uint32 instanceId)
+    {
+        namespace D = OverseerDecisions;
+        member.aliveInside = false;
+        Player* const p = ObjectAccessor::FindPlayerByName(member.name);
+        if (!p || !p->IsInWorld())
+            return;
+        member.aliveInside = p->IsAlive() && p->GetMapId() == D::BRD_MAP_ID &&
+                             (!instanceId || p->GetInstanceId() == instanceId);
+        member.holdsQuest = false;
+        for (uint32 const questId : {D::BRD_ATTUNE_CORE_ALLIANCE, D::BRD_ATTUNE_CORE_HORDE})
+        {
+            QuestStatus const status = p->GetQuestStatus(questId);
+            if ((status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE) &&
+                !p->GetQuestRewardStatus(questId))
+                member.holdsQuest = true;
+        }
+        member.fragments = p->GetItemCount(D::BRD_CORE_FRAGMENT);
+    }
+
+    // This poll's party and reach, read off `head`, a member standing in the
+    // run's copy. A member already in the visit's party keeps its last read.
+    static void ReadBrdCoreFragmentVisit(BrdCoreFragmentVisit& visit, Player* head,
+                                         std::vector<std::string> const& names, uint32 instanceId)
+    {
+        std::vector<OverseerDecisions::BrdCoreFragmentMember> party;
+        for (std::string const& name : names)
+        {
+            OverseerDecisions::BrdCoreFragmentMember member;
+            for (OverseerDecisions::BrdCoreFragmentMember const& last : visit.party)
+                if (last.name == name)
+                    member = last;
+            member.name = name;
+            ReadBrdCoreFragmentMember(member, instanceId);
+            party.push_back(member);
+        }
+        visit.party.swap(party);
+        visit.reach = ReadBrdCoreFragmentReach(head, names);
+    }
+
+    // What this poll knows of the way to the chest, read off a member standing in
+    // the run's copy: the instance's tomb state, the wing's credit, and whether a
+    // member in it opens the lock-680 doors, as StepBrdUpperCity asks.
+    static OverseerDecisions::BrdCoreFragmentReach ReadBrdCoreFragmentReach(
+        Player* head, std::vector<std::string> const& names)
+    {
+        namespace D = OverseerDecisions;
+        D::BrdCoreFragmentReach reach;
+        if (InstanceScript* const script = head->GetInstanceScript())
+            reach.tombDone = script->GetData(D::BRD_DATA_TOMB_OF_SEVEN) == D::BRD_DATA_DONE;
+        reach.detentionDone = D::BrdDetentionBlockDone(CompletedEncounters(head));
+        for (std::string const& name : names)
+        {
+            Player* const p = ObjectAccessor::FindPlayerByName(name);
+            if (!p || !p->IsInWorld() || p->GetMapId() != D::BRD_MAP_ID ||
+                p->GetInstanceId() != head->GetInstanceId())
+                continue;
+            uint32 const lockpicking =
+                p->HasSkill(SKILL_LOCKPICKING) ? p->GetSkillValue(SKILL_LOCKPICKING) : 0;
+            if (D::BrdOpensUpperCity(p->GetItemCount(D::BRD_SHADOWFORGE_KEY), lockpicking))
+                reach.doorsOpen = true;
+        }
+        return reach;
+    }
+
+    // THE RUN IS OVER: one line per member when a holder leaves without a
+    // fragment (BrdCoreFragmentEndLines). Said once: the party goes with it.
+    static void SayBrdCoreFragmentEnd(BrdCoreFragmentVisit& visit, char const* runWord,
+                                      uint32 runId)
+    {
+        for (OverseerDecisions::BrdCoreFragmentMember& member : visit.party)
+            ReadBrdCoreFragmentMember(member, 0);
+        for (std::string const& line :
+             OverseerDecisions::BrdCoreFragmentEndLines(visit.party, visit.clock, visit.reach))
+            LOG_INFO("module.overseer", "overseer: {} {} - {} (#1456)", runWord, runId, line);
+        visit.party.clear();
     }
 
     // BLACKROCK DEPTHS' UPPER CITY (overseer_brd_wing.h, #1410), one CLEARING
