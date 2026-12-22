@@ -18,6 +18,8 @@
 #include "overseer_decisions.h"
 
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -68,6 +70,11 @@ void CheckBool(char const* what, bool got, bool want)
     std::printf("FAIL %s: got %s, want %s\n", what, got ? "true" : "false",
                 want ? "true" : "false");
     ++failures;
+}
+
+void CheckTrue(char const* what, bool got)
+{
+    CheckBool(what, got, true);
 }
 
 void CheckCount(char const* what, unsigned got, unsigned want)
@@ -214,6 +221,92 @@ void AFloorNoTownPassCanLowerDoesNotHoldTheRunOut()
           DungeonBagPressure::Evacuate);
 }
 
+// Grog on the dev realm, 2026-12-22 15:31:33 UTC: 3 free slots, a white shield
+// kept for a guildmate and Wool Cloth kept for a quest, and a vendor visit that
+// sold nothing. The guids are made up; the slots and the times are the log's.
+void AVendorThatCouldNotHelpDoesNotHoldTheRunOut()
+{
+    using namespace OverseerDecisions;
+    TownTripLimits const limits;
+    time_t const visit = 1000000;
+    TownNeed grog;
+    grog.present = true;
+    grog.freeBagSlots = 3;
+    grog.sellable = {101, 102};
+    FruitlessBagsMark const mark = NoteTownTripBags(
+        grog, grog, 5000, 5000, CounterRole::Vendor, true, limits, visit, FruitlessBagsMark{});
+
+    auto const door = [&](TownNeed const& need, FruitlessBagsMark const& its, time_t now,
+                          bool inside, bool noWalk)
+    {
+        TownReliefFacts facts;
+        facts.carriesSellable = !need.sellable.empty();
+        facts.lastVisitFruitless = TownTripBagsFruitless(need, its, limits, now);
+        facts.noSurvivableWalk = noWalk;
+        return DungeonRunBagPressure({need.freeBagSlots, 20}, FLOOR, inside, false,
+                                     {TownCanMakeRoom(facts), true});
+    };
+
+    Check("a vendor visit made no room: the run opens",
+          door(grog, mark, visit + 60, false, false), DungeonBagPressure::None);
+    Check("no vendor visit yet: the door waits",
+          door(grog, FruitlessBagsMark{}, visit + 60, false, false),
+          DungeonBagPressure::HoldOut);
+    Check("inside, the mark changes nothing", door(grog, mark, visit + 60, true, false),
+          DungeonBagPressure::Evacuate);
+
+    TownNeed looted = grog;
+    looted.freeBagSlots = 2;
+    looted.sellable.push_back(103);
+    Check("a new item with a price: the door waits again",
+          door(looted, mark, visit + 60, false, false), DungeonBagPressure::HoldOut);
+    // The town drive has to agree, or the door waits for a trip nobody makes.
+    CheckTrue("and the town trip is owed again",
+              PlanTownTrip({looted}, limits, limits.cooldownSeconds, false,
+                           {TownTripBagsFruitless(looted, mark, limits, visit + 60)})
+                  .go);
+    CheckTrue("the new item is the one named",
+              FirstStackSinceVisit(looted.sellable, mark) == 2);
+
+    // Tork, the same day: a full bag, a Guild Tabard, and "the walk to every
+    // one of them crosses ground it cannot survive".
+    TownNeed tork = grog;
+    tork.freeBagSlots = 0;
+    tork.sellable = {201};
+    Check("no vendor it can reach alive: the run opens",
+          door(tork, FruitlessBagsMark{}, visit, false, true), DungeonBagPressure::None);
+}
+
+void TheDoorSaysWhoHoldsIt()
+{
+    using namespace OverseerDecisions;
+    CheckTrue("the line names the member, the slots and the item",
+              DoorBagHoldersText({{"Grog", 3, "Wool Cloth"}, {"Bork", 0, "Torn Hide"}}) ==
+                  "'Grog' (3 free, a vendor would buy 'Wool Cloth'), "
+                  "'Bork' (0 free, a vendor would buy 'Torn Hide')");
+    CheckTrue("said at once", DoorBagLineDue(0, 1000000));
+    CheckTrue("not on every poll", !DoorBagLineDue(1000000, 1000599));
+    CheckTrue("said again after ten minutes", DoorBagLineDue(1000000, 1000600));
+}
+
+// The adapter needs a core, so its wiring is read as text.
+void TheAdapterReadsTheMark()
+{
+    std::ifstream source("src/mod_overseer.cpp");
+    std::string const text((std::istreambuf_iterator<char>(source)),
+                           std::istreambuf_iterator<char>());
+    auto const has = [&text](char const* what) { return text.find(what) != std::string::npos; };
+    CheckTrue("the door asks the town trip's own rule",
+              has("facts.lastVisitFruitless = OverseerDecisions::TownTripBagsFruitless("));
+    CheckTrue("a vendor search leaves its answer for the door",
+              has("choice.verdict == OverseerDecisions::TravelTargetVerdict::EveryRouteIsLethal};"));
+    CheckTrue("only a dungeon job searches for a vendor",
+              has("ReadRunBags(FamilyPartyMembers(members, family),\n"
+                  "                                                   IsDungeonJob(leaderJob))"));
+    CheckTrue("the line names who holds the door",
+              has("OverseerDecisions::DoorBagHoldersText(bags.holders)"));
+}
+
 void TheRowSaysEvacuatedRatherThanLeft()
 {
     CheckWord("bags ended it", DungeonRunExitOutcome(false, false, true), "evacuated");
@@ -277,6 +370,9 @@ int main()
     AFloorOfZeroIsStillARealBound();
     TheFloorIsWhateverTheCallerHandsOver();
     AFloorNoTownPassCanLowerDoesNotHoldTheRunOut();
+    AVendorThatCouldNotHelpDoesNotHoldTheRunOut();
+    TheDoorSaysWhoHoldsIt();
+    TheAdapterReadsTheMark();
     TheRowSaysEvacuatedRatherThanLeft();
     AnEvacuatedRunSpendsNoSlotOfTheCampaign();
     EvacuationsStillCountTowardTheFailureStop();

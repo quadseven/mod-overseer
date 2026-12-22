@@ -4653,6 +4653,29 @@ DungeonBagPressure DungeonRunBagPressure(std::vector<unsigned> const& freeBagSlo
     return anyMemberInside ? DungeonBagPressure::Evacuate : DungeonBagPressure::HoldOut;
 }
 
+bool TownCanMakeRoom(TownReliefFacts const& facts)
+{
+    return facts.carriesSellable && !facts.lastVisitFruitless && !facts.noSurvivableWalk;
+}
+
+std::string DoorBagHoldersText(std::vector<DoorBagHolder> const& holders)
+{
+    std::string text;
+    for (DoorBagHolder const& holder : holders)
+    {
+        if (!text.empty())
+            text += ", ";
+        text += "'" + holder.name + "' (" + std::to_string(holder.freeSlots) +
+                " free, a vendor would buy '" + holder.item + "')";
+    }
+    return text;
+}
+
+bool DoorBagLineDue(std::time_t saidAt, std::time_t now)
+{
+    return saidAt == 0 || now - saidAt >= DOOR_BAG_LINE_SECONDS;
+}
+
 DungeonBagPressure DungeonRunBagAnswer(DungeonBagPressure pressure, bool upgradeStranded)
 {
     if (pressure != DungeonBagPressure::Evacuate)
@@ -16784,12 +16807,25 @@ TownTripPlan PlanTownTrip(std::vector<TownNeed> const& members,
     return PlanTownTrip(members, limits, secondsSinceLastTrip, busy, std::vector<bool>{});
 }
 
+std::size_t FirstStackSinceVisit(std::vector<std::uint32_t> const& sellable,
+                                 FruitlessBagsMark const& mark)
+{
+    std::size_t i = 0;
+    while (i < sellable.size() && mark.set &&
+           std::find(mark.leftOver.begin(), mark.leftOver.end(), sellable[i]) !=
+               mark.leftOver.end())
+        ++i;
+    return i;
+}
+
 bool TownTripBagsFruitless(TownNeed const& need, FruitlessBagsMark const& mark,
                            TownTripLimits const& limits, time_t now)
 {
     if (!mark.set || !need.present)
         return false;
     if (now - mark.at >= limits.fruitlessBagsSeconds)
+        return false;
+    if (FirstStackSinceVisit(need.sellable, mark) < need.sellable.size())
         return false;
     return need.freeBagSlots <= mark.freeBagSlots;
 }
@@ -16808,7 +16844,7 @@ FruitlessBagsMark NoteTownTripBags(TownNeed const& before, TownNeed const& after
         after.freeBagSlots > before.freeBagSlots || copperAfter > copperBefore;
     if (madeRoom)
         return FruitlessBagsMark{};
-    return FruitlessBagsMark{true, after.freeBagSlots, now};
+    return FruitlessBagsMark{true, after.freeBagSlots, now, after.sellable};
 }
 
 TownTripPlan PlanTownTrip(std::vector<TownNeed> const& members,
