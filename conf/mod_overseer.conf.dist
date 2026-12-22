@@ -255,6 +255,10 @@
 #                     with a quorum or end when the assemble wait expires.
 #                     Otherwise a raid short of quorum holds for a second
 #                     bounded wait. The log names the shortfall by duty.
+#                     The numbers are for a 40-seat raid. A smaller raid (the
+#                     Upper Spire, ten seats) is asked for at most the seats,
+#                     tanks and healers its own order holds, and always for one
+#                     tank and one healer unless that number is 0 here.
 #        Default:     36, 3, 8
 #
 #Overseer.Raid.QuorumSeats = 36

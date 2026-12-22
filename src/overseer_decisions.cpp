@@ -19183,16 +19183,29 @@ std::string RaidQuorumShortfall(RaidRunFacts const& facts)
 RaidQuorum RaidQuorumForOrder(RaidQuorum configured, RaidDoor const* door,
                               std::map<std::string, std::string> const& roleByName)
 {
-    // TODAY'S BEHAVIOR, pinned red by the test: one quorum for every raid.
-    (void)door;
-    (void)roleByName;
-    return configured;
+    if (!door || door->fullSeats >= RAID_SIZE || roleByName.empty())
+        return configured;
+    unsigned tanks = 0;
+    unsigned healers = 0;
+    for (auto const& [name, role] : roleByName)
+    {
+        (void)name;
+        tanks += role == "tank" ? 1 : 0;
+        healers += role == "healer" ? 1 : 0;
+    }
+    RaidQuorum quorum;
+    quorum.seats = std::min(configured.seats, static_cast<unsigned>(roleByName.size()));
+    quorum.tanks = std::min(configured.tanks, std::max(tanks, 1u));
+    quorum.healers = std::min(configured.healers, std::max(healers, 1u));
+    return quorum;
 }
 
 GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
 {
-    // TODAY'S BEHAVIOR, pinned red by the test: the roster's reading alone.
-    (void)seatRole;
+    if (seatRole == "tank")
+        return GearRole::Tank;
+    if (seatRole == "healer")
+        return GearRole::Healer;
     return byRoster;
 }
 
