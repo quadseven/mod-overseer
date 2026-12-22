@@ -34298,6 +34298,14 @@ private:
                          "{} yards, nor further along any surveyed route, for {} minutes - releasing the errand as unreachable",
                          name, target, static_cast<uint32>(state.progress.best),
                          static_cast<uint32>(backstop / 60));
+                // WHAT IT STANDS ON, AS THE OTHER TWO NO-PROGRESS RELEASES READ IT
+                // (#1958). A walk to a counter is handed whole to upstream's
+                // mover, and one that never starts from off the mesh ends only
+                // here, so no line named the spot and the bounded recovery was
+                // never asked. A dead or fighting character is not read: the
+                // recovery may start a walk or a hearthstone.
+                if (OverseerDecisions::StallRecoveryMayRead(bot->IsAlive(), bot->IsInCombat()))
+                    ReadStalledFooting(bot, name, pos);
                 _travelAims.Release(name, OverseerDecisions::TravelBackstopReleaseReason);
                 continue;
             }
