@@ -51064,6 +51064,30 @@ private:
         return detail;
     }
 
+    // WHAT FORMING TOOK OFF THE LEADER, GIVEN BACK (#1965): at once when nothing
+    // holds it, and by the hold in force when one does, whichever verb placed
+    // it. Called before the party releases its own walk's hold, so that release
+    // is what hands `new rpg` back to a leader standing at the objective.
+    static void GiveLeaderItsMoverBack(QuestParty const& party, PlayerbotAI* leaderAI)
+    {
+        if (!party.leaderTookNewRpgOff)
+            return;
+        if (!HeldStill(party.leader))
+        {
+            leaderAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
+            return;
+        }
+        HoldRecord& record = HoldsInForce().find(party.leader)->second;
+        record.removedNewRpg =
+            OverseerDecisions::HandPartyDebtOn(
+                {record.addedStay, record.removedFollow, record.removedNewRpg}, true)
+                .removedNewRpg;
+        LOG_INFO("module.overseer",
+                 "overseer: QUEST PARTY {} of '{}' ends under its {} hold - that hold now hands "
+                 "back the `new rpg` forming took (#1965)",
+                 party.id, party.leader, record.verb);
+    }
+
     // THE PARTY ENDS. The helpers stop following and the party is disbanded; the
     // leader gets back what forming took and is let go from its hold.
     void EndQuestParty(QuestParty& party, std::string const& why)
@@ -51091,8 +51115,7 @@ private:
             {
                 if (party.leaderHadNoMaster && ai->GetMaster() == leader)
                     ai->SetMaster(nullptr);
-                if (party.leaderTookNewRpgOff && !HeldStill(party.leader))
-                    ai->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
+                GiveLeaderItsMoverBack(party, ai);
             }
             ReleaseHold(party.leader, leader, "the quest party is over", MAIL_WALK_HOLD_VERB);
         }
