@@ -22364,6 +22364,12 @@ HoldDebt HandRevivalDebtOn(HoldDebt inForce, bool revivalLed, bool hasMaster)
     return out;
 }
 
+HoldDebt HandPartyDebtOn(HoldDebt inForce, bool partyTookNewRpg)
+{
+    inForce.removedNewRpg = inForce.removedNewRpg || partyTookNewRpg;
+    return inForce;
+}
+
 bool MailWalkPointAlongPath(std::vector<MailWalkPoint> const& points, float maxYards,
                             MailWalkPoint& out)
 {

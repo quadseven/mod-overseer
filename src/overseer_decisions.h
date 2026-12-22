@@ -25343,6 +25343,13 @@ HoldDebt HandRevivalDebtOn(HoldDebt inForce, bool revivalLed, bool hasMaster);
 // took but that (#1960).
 HoldDebt SettleLoanInHold(HoldDebt inForce);
 
+// A QUEST PARTY THAT ENDS UNDER A HOLD HANDS ITS DEBT ON THE SAME WAY (#1965).
+// Forming took `new rpg` off the leader, so a walk it was sent on after that
+// found it already off and recorded taking nothing. The party left it off while
+// the hold stood, and the hold's end gave nothing back: a leader whose party
+// ended in mid walk on 2026-12-17 was still without it a day later.
+HoldDebt HandPartyDebtOn(HoldDebt inForce, bool partyTookNewRpg);
+
 // May a far walk start on this map? Eastern Kingdoms and Kalimdor only.
 bool FarWalkMapAllowed(uint32_t mapId);
 
