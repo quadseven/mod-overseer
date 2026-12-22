@@ -45,9 +45,9 @@ int main()
                            std::istreambuf_iterator<char>());
 
     std::string const watchdog = Body(text, "    bool RunClearingWatchdog(");
-    std::size_t const rearm = watchdog.find("DungeonClearStoppedRunRearmsNow");
-    std::size_t const busyHold = watchdog.find("DungeonClearBusyStillHolds");
-    std::size_t const skip = watchdog.find("DungeonClearStallAction::Skip)");
+    std::size_t const rearm = watchdog.find("FamilyClearingStep::Rearm)");
+    std::size_t const busyHold = watchdog.find("verdict.busyHolds");
+    std::size_t const skip = watchdog.find("FamilyClearingStep::Skip)");
     if (rearm == std::string::npos || skip == std::string::npos || rearm > skip)
         return Fail("the re-arm is asked before the skip ladder");
     if (busyHold == std::string::npos || rearm > busyHold)
@@ -58,7 +58,7 @@ int main()
     if (watchdog.find("PartyBrainStopReason(leader, states)") > rearm)
         return Fail("the stop text is read from every member, not the leader alone (#1483)");
 
-    std::size_t const grace = watchdog.find("DungeonClearStopIsInGrace");
+    std::size_t const grace = watchdog.find("FamilyClearingStep::Grace)");
     if (grace == std::string::npos || grace < rearm || grace > busyHold)
         return Fail("the grace holds the ladder right after the re-arm, before the busy hold");
 
