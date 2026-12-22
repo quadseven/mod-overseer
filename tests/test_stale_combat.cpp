@@ -22,7 +22,12 @@
 #include <cstdlib>
 
 using OverseerDecisions::DecideStaleCombat;
+using OverseerDecisions::ForgetStaleCombat;
+using OverseerDecisions::PetFightFacts;
+using OverseerDecisions::ReleaseEndsPetFight;
+using OverseerDecisions::ReleaseSendsHome;
 using OverseerDecisions::SayStaleCombatHeld;
+using OverseerDecisions::STALE_COMBAT_BLINK_SECONDS;
 using OverseerDecisions::STALE_COMBAT_REACH_YARDS;
 using OverseerDecisions::STALE_COMBAT_RELEASE_SECONDS;
 using OverseerDecisions::STALE_COMBAT_SAY_HELD_SECONDS;
@@ -387,6 +392,147 @@ void AHurtCharacterThatLosesNothingMoreIsInAStandoff()
                  StaleCombatVerdict::ReleaseStandoff);
 }
 
+// A FLAG THAT BLINKS (#1944). Measured on the dev realm: a member read out of
+// combat for one snapshot (about five seconds) and in combat again on the
+// next, so a drive that forgot it the moment it read it out restarted its
+// stretch every time and never released it. The drive's books for one member
+// across 8 second polls, kept the way DriveStaleCombat keeps them: a poll
+// that reads it out of combat starts (or carries) the gap, and the books are
+// forgotten only once ForgetStaleCombat says the gap has lasted the grace.
+struct Books
+{
+    time_t since = 0;
+    time_t standoffSince = 0;
+    time_t outSince = 0;
+};
+
+StaleCombatVerdict Poll(Books& b, bool inCombat, time_t now)
+{
+    if (!inCombat)
+    {
+        if (b.outSince == 0)
+            b.outSince = now;
+        if (ForgetStaleCombat(b.outSince, now))
+            b = Books();
+        return StaleCombatVerdict::NotInCombat;
+    }
+    b.outSince = 0;
+    StaleCombatStep const step = DecideStaleCombat(Stale(now), b.since, b.standoffSince);
+    b.since = step.emptySince;
+    b.standoffSince = step.standoffSince;
+    return step.verdict;
+}
+
+void TheBlinkGraceIsNamed()
+{
+    Check("the blink grace is one minute", STALE_COMBAT_BLINK_SECONDS == 60);
+    Check("in combat on the last read: nothing to forget", !ForgetStaleCombat(0, T0));
+    Check("five seconds out: kept", !ForgetStaleCombat(T0, T0 + 5));
+    Check("59 seconds out: kept", !ForgetStaleCombat(T0, T0 + 59));
+    Check("a minute out: forgotten", ForgetStaleCombat(T0, T0 + 60));
+    Check("two minutes out: forgotten", ForgetStaleCombat(T0, T0 + 120));
+    Check("a gap that starts in the future: forgotten", ForgetStaleCombat(T0 + 30, T0));
+}
+
+// The ticket's case: 6 minutes in, 5 seconds out (one poll reads it out), 5
+// minutes in. The stretch counts on through the blink, so the member is
+// released on the first poll at or past ten minutes from where it began.
+void AFiveSecondBlinkKeepsTheStretch()
+{
+    Books b;
+    time_t t = T0;
+    for (; t <= T0 + 360; t += 8)
+        CheckVerdict("six minutes in is watched", Poll(b, true, t), StaleCombatVerdict::Watching);
+    CheckVerdict("the blink reads out of combat", Poll(b, false, t),
+                 StaleCombatVerdict::NotInCombat);
+    Check("the blink keeps the stretch", b.since == T0);
+    t += 8;
+    StaleCombatVerdict last = StaleCombatVerdict::NotInCombat;
+    time_t releasedAt = 0;
+    for (time_t const end = t + 300; t <= end && releasedAt == 0; t += 8)
+    {
+        last = Poll(b, true, t);
+        if (last == StaleCombatVerdict::Release)
+            releasedAt = t;
+    }
+    CheckVerdict("6 minutes in, 5 seconds out, 5 minutes in is released", last,
+                 StaleCombatVerdict::Release);
+    Check("on the first poll at or past ten minutes from the start",
+          releasedAt >= T0 + STALE_COMBAT_RELEASE_SECONDS &&
+              releasedAt < T0 + STALE_COMBAT_RELEASE_SECONDS + 8);
+}
+
+// Two minutes out is a real end of combat: the books are forgotten, and the
+// next stretch counts from its own start, so nine minutes after it is still
+// watched and ten minutes after it is released.
+void TwoMinutesOutRestartsTheStretch()
+{
+    Books b;
+    time_t t = T0;
+    for (; t <= T0 + 360; t += 8)
+        Poll(b, true, t);
+    time_t const outEnd = t + 120;
+    for (; t <= outEnd; t += 8)
+        Poll(b, false, t);
+    Check("two minutes out forgets the stretch", b.since == 0);
+    time_t const back = t;
+    for (; t < back + 9 * 60; t += 8)
+        CheckVerdict("nine minutes after two minutes out is watched", Poll(b, true, t),
+                     StaleCombatVerdict::Watching);
+    Check("the new stretch began on return", b.since == back);
+    t = back + STALE_COMBAT_RELEASE_SECONDS;
+    CheckVerdict("ten minutes after the return is released", Poll(b, true, t),
+                 StaleCombatVerdict::Release);
+}
+
+// A member's pet keeps its own fight (#1944): the member's combat stop ends the
+// member's references only, and the next blow between the pet and its foe puts
+// the owner back in combat. Expected values are the ticket's three cases (a
+// pet out of reach of its foes, a pet in a real fight, a pet a player fights),
+// not read from the function.
+PetFightFacts OutOfReachPetFight()
+{
+    PetFightFacts f;
+    f.petAlive = true;
+    f.foes = 2;
+    return f;
+}
+
+void TheReleaseEndsAPetFightOutOfReach()
+{
+    Check("two foes, none in reach, no player: the pet's fight ends",
+          ReleaseEndsPetFight(OutOfReachPetFight()));
+}
+
+void ARealPetFightIsLeftAlone()
+{
+    PetFightFacts f = OutOfReachPetFight();
+    f.foesInReach = 1;
+    Check("one foe in reach: a real fight, left alone", !ReleaseEndsPetFight(f));
+    f = OutOfReachPetFight();
+    f.playerFoes = 1;
+    Check("one foe is a player's: left alone", !ReleaseEndsPetFight(f));
+}
+
+void NoPetFightIsNothingToEnd()
+{
+    Check("no pet: nothing to end", !ReleaseEndsPetFight(PetFightFacts()));
+    PetFightFacts f = OutOfReachPetFight();
+    f.foes = 0;
+    Check("a pet fighting nobody: nothing to end", !ReleaseEndsPetFight(f));
+    f = OutOfReachPetFight();
+    f.petAlive = false;
+    Check("a dead pet: nothing to end", !ReleaseEndsPetFight(f));
+}
+
+void WhoGoesHomeOnARelease()
+{
+    Check("aimed at the member: goes home", ReleaseSendsHome(true, false, false));
+    Check("aimed at the pet whose fight ends: goes home", ReleaseSendsHome(false, true, true));
+    Check("aimed at a pet left fighting: stays", !ReleaseSendsHome(false, true, false));
+    Check("aimed at somebody else: stays", !ReleaseSendsHome(false, false, true));
+}
+
 }  // namespace
 
 int main()
@@ -408,6 +554,13 @@ int main()
     AStandoffAfterEmptyCombatCountsFromItsOwnStart();
     AStandoffSurvivesAOnePollGap();
     AHurtCharacterThatLosesNothingMoreIsInAStandoff();
+    TheBlinkGraceIsNamed();
+    AFiveSecondBlinkKeepsTheStretch();
+    TwoMinutesOutRestartsTheStretch();
+    TheReleaseEndsAPetFightOutOfReach();
+    ARealPetFightIsLeftAlone();
+    NoPetFightIsNothingToEnd();
+    WhoGoesHomeOnARelease();
 
     if (failures)
     {

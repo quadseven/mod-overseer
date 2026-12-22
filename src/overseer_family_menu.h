@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace OverseerDecisions
@@ -63,6 +64,7 @@ enum class FamilyMenuSection : std::uint8_t
     Talents = 8,   // one member's talent trees and learned talents
     Quests = 9,    // one member's quest log
     Recipes = 10,  // one member's professions and their known recipes
+    Professions = 11,  // one member's professions with their skill and recipe counts
     Close = 255,   // dismiss the window
 };
 
@@ -89,6 +91,7 @@ inline bool FamilyMenuSectionKnown(std::uint32_t value)
         case static_cast<std::uint32_t>(FamilyMenuSection::Talents):
         case static_cast<std::uint32_t>(FamilyMenuSection::Quests):
         case static_cast<std::uint32_t>(FamilyMenuSection::Recipes):
+        case static_cast<std::uint32_t>(FamilyMenuSection::Professions):
         case static_cast<std::uint32_t>(FamilyMenuSection::Close):
             return true;
         default:
@@ -286,6 +289,7 @@ inline std::vector<FamilyMenuRow> FamilyMenuSectionRows()
         FamilyMenuRow{"Gear", 0, static_cast<std::uint32_t>(FamilyMenuSection::Gear)},
         FamilyMenuRow{"Talents", 0, static_cast<std::uint32_t>(FamilyMenuSection::Talents)},
         FamilyMenuRow{"Quests", 0, static_cast<std::uint32_t>(FamilyMenuSection::Quests)},
+        FamilyMenuRow{"Professions", 0, static_cast<std::uint32_t>(FamilyMenuSection::Professions)},
         FamilyMenuRow{"Recipes", 0, static_cast<std::uint32_t>(FamilyMenuSection::Recipes)},
     };
 }
@@ -865,6 +869,42 @@ inline std::vector<FamilyMenuRow> FamilyMenuProfessionRows(std::vector<FamilyPro
     for (FamilyProfession const& profession : professions)
         rows.push_back(FamilyMenuProfessionRow(profession));
     return rows;
+}
+
+// THE PROFESSIONS SECTION (spec #1890). Each primary profession, then each
+// secondary one, with its current and maximum skill and the recipes known in
+// it. The rows are the Recipes picker's rows, read from the same professions
+// and the same skill line ability walk, so the two sections can never
+// disagree; here they are plain, so choosing one leaves the viewer on the
+// same page.
+inline std::vector<FamilyMenuRow> FamilyMenuProfessionsRows(std::vector<FamilyProfession> professions)
+{
+    std::vector<FamilyMenuRow> rows = FamilyMenuProfessionRows(std::move(professions));
+    for (FamilyMenuRow& row : rows)
+        row.key = 0;
+    return rows;
+}
+
+// The Professions title: whose, and how many primary and secondary
+// professions are listed. A profession with no name is not listed, so it is
+// not counted either.
+inline std::string FamilyMenuProfessionsTitle(std::string const& member,
+                                              std::vector<FamilyProfession> const& professions)
+{
+    unsigned primary = 0;
+    unsigned secondary = 0;
+    for (FamilyProfession const& profession : professions)
+    {
+        if (profession.name.empty())
+            continue;
+        int const group = FamilyMenuProfessionGroup(profession.category);
+        if (group == 0)
+            ++primary;
+        else if (group == 1)
+            ++secondary;
+    }
+    return member + "'s professions: " + std::to_string(primary) + " primary, " + std::to_string(secondary) +
+           " secondary";
 }
 
 // The recipes the member knows in all, as the picker's title counts them.

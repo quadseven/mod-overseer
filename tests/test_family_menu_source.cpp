@@ -186,7 +186,7 @@ int main()
     // Every page is built in Open, and only after its gate.
     std::string const open = Between(region, "void Open(Player* viewer, D::FamilyMenuChoice const& choice)",
                                      "}  // namespace OverseerFamilyMenu");
-    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 9,
+    Check(Count(region, "FamilyMenuBuildPage(") == Count(open, "FamilyMenuBuildPage(") && Count(open, "FamilyMenuBuildPage(") == 10,
           "every page is built in Open");
     Check(InOrder(open, {"D::FamilyMenuViewerGate(GateReading(viewer, nullptr, 0))",
                          "if (refusal != D::FamilyMenuRefusal::None)", "ShowRefusal(viewer, refusal, choice);",
@@ -373,10 +373,26 @@ int main()
                          "choice.subKey, choice.page);", "D::FamilyMenuRecipesBack(choice.member, choice.subKey)",
                          "D::FamilyMenuColour::Band"}),
           "the Recipes page is gated, then built from the Recipes producers");
+    // THE PROFESSIONS SECTION (spec #1890): listed between Quests and
+    // Recipes, opened after the gate, and built from the same const
+    // Professions producer the Recipes picker reads, so the two sections can
+    // never disagree. Its rows are plain: choosing one stays on the page.
+    Check(InOrder(sectionList, {"FamilyMenuRow{\"Quests\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Quests)},",
+                                "FamilyMenuRow{\"Professions\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Professions)},",
+                                "FamilyMenuRow{\"Recipes\", 0, static_cast<std::uint32_t>(FamilyMenuSection::Recipes)},"}),
+          "Professions is in each member's section list, between Quests and Recipes");
+    Check(InOrder(open, {"D::FamilyMenuTargetGate(GateReading(viewer, target, choice.member))", "ShowRefusal(",
+                         "case D::FamilyMenuSection::Professions:",
+                         "std::vector<D::FamilyProfession> const professions = Professions(target);",
+                         "D::FamilyMenuProfessionsTitle(target->GetName(), professions)",
+                         "D::FamilyMenuProfessionsRows(professions), choice.page, true);",
+                         "ShowPage(viewer, page, choice, sections, D::FamilyMenuColour::Plain, [&choice](D::FamilyMenuRow const&) { return choice; });",
+                         "case D::FamilyMenuSection::Recipes:"}),
+          "the Professions page is gated, then built from the Professions producer with plain rows");
     std::string const professionsProducer =
         Between(region, "std::vector<D::FamilyProfession> Professions(", "// The Bank slots");
     Check(Has(professionsProducer, "Professions(Player const* member)"),
-          "the Recipes producer takes the member as const");
+          "the Professions producer, read by Professions and Recipes, takes the member as const");
     for (char const* read : {"member->GetSkillStatusMap()", "known.second.uState == SKILL_DELETED",
                              "sSkillLineStore.LookupEntry(known.first)",
                              "D::FamilyMenuIsProfession(line->categoryId, known.first)", "line->name[LOCALE_enUS]",

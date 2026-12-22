@@ -5,8 +5,8 @@
  *
  *  - RaidRunOwnsTheParty: from ASSEMBLE on the raid run owns its party, so a
  *    town trip neither opens nor goes on (FORM keeps its own bag gate);
- *  - TownTripMayRelease: a trip gives back only an aim it claimed itself, or
- *    one nobody holds, never a run's.
+ *  - TownTripMayRelease: a trip gives back only an aim it claimed itself, never
+ *    a run's, and never one nobody claimed: that one the overseer wrote (#1958).
  *
  * Compiled against src/overseer_decisions.cpp and nothing else.
  */
@@ -41,7 +41,7 @@ int main()
     Expect("RECOVER owns the party", RaidRunOwnsTheParty(RaidRunPhase::Recover));
 
     Expect("the trip's own claim is given back", TownTripMayRelease(true, TravelOwner::TownTrip));
-    Expect("an unclaimed column is given back as before", TownTripMayRelease(false, TravelOwner::Run));
+    Expect("an aim nobody claimed is the overseer's (#1958)", !TownTripMayRelease(false, TravelOwner::TownTrip));
     Expect("a run's door walk is left alone when the trip ends", !TownTripMayRelease(true, TravelOwner::Run));
     Expect("a catch-up claim is not the trip's", !TownTripMayRelease(true, TravelOwner::CatchUp));
     Expect("an exit evacuation is not the trip's", !TownTripMayRelease(true, TravelOwner::Exit));

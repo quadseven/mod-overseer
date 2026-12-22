@@ -115,6 +115,7 @@ struct ClaimRefusalCheck
     bool refuse{false};
     std::string reason;
     std::int64_t coolOffRemaining{0};
+    bool shouldLog{false};
 };
 
 class TravelRefusalBook
@@ -212,6 +213,30 @@ public:
         return NoteLethal(name, target, now, _config.deathLimits);
     }
 
+    // All claim fences share one diagnostic per character. A new fence
+    // replaces the previous one, even when the movement owner refused it.
+    bool NoteClaimRefused(std::string const& name, std::string const& why)
+    {
+        auto [it, inserted] = _claimRefusalSaid.try_emplace(name, why);
+        if (inserted)
+            return true;
+        if (it->second == why)
+            return false;
+        it->second = why;
+        return true;
+    }
+
+    void NoteClaimWritten(std::string const& name)
+    {
+        _claimRefusalSaid.erase(name);
+    }
+
+    std::string ClaimRefusal(std::string const& name) const
+    {
+        auto const it = _claimRefusalSaid.find(name);
+        return it == _claimRefusalSaid.end() ? std::string() : it->second + " is outstanding";
+    }
+
     // Would claiming `target` for `owner` immediately re-arm an active refusal
     // on the next travel poll? Map-scoped refusals are left to the travel
     // drive, which knows where the character currently stands. `anyActiveRun`
@@ -221,7 +246,7 @@ public:
               std::enable_if_t<std::is_invocable_r_v<bool, ActiveRunFn&>, int> = 0>
     ClaimRefusalCheck CheckClaim(std::string const& name, std::string const& target,
                                  OverseerDecisions::TravelOwner owner, ActiveRunFn&& anyActiveRun,
-                                 std::int64_t now) const
+                                 std::int64_t now)
     {
         auto const refused = _refused.find(name);
         if (refused == _refused.end() || refused->second.target != target ||
@@ -239,12 +264,13 @@ public:
             OverseerDecisions::ReadRefusedAimClaim(toll, _config.deathLimits);
         if (!verdict.refuse)
             return ClaimRefusalCheck{};
-        return ClaimRefusalCheck{true, refused->second.reason, verdict.coolOffRemaining};
+        bool const shouldLog = NoteClaimRefused(name, "the drive's refusal of '" + target + "'");
+        return ClaimRefusalCheck{true, refused->second.reason, verdict.coolOffRemaining, shouldLog};
     }
 
     ClaimRefusalCheck CheckClaim(std::string const& name, std::string const& target,
                                  OverseerDecisions::TravelOwner owner, bool anyActiveRun,
-                                 std::int64_t now) const
+                                 std::int64_t now)
     {
         return CheckClaim(
             name, target, owner, [anyActiveRun]() { return anyActiveRun; }, now);
@@ -413,6 +439,7 @@ private:
 
     RefusalStore& _store;
     Config _config;
+    std::map<std::string, std::string> _claimRefusalSaid;
     std::map<std::string, Refusal> _refused;
     std::unordered_map<std::string, LethalStrike> _lethal;
     std::map<std::string, RouteRatio> _routeRatio;
