@@ -6,7 +6,10 @@
  *    when any member's raid run phase owns the party;
  *  - EndTownTrip and SettleTownTripMember give the column back through
  *    ReleaseTownTripAim, never a bare Release;
- *  - ReleaseTownTripAim asks TownTripMayRelease with the claim's owner.
+ *  - ReleaseTownTripAim asks TownTripMayRelease with the owner of the claim on
+ *    the trip's own counter, and leaves a column that has moved on (#1958);
+ *  - the escort the trip took ends through the same door, not a bare Release
+ *    that drops whatever stands in the column by then (#1958).
  */
 
 #include <cstdlib>
@@ -43,7 +46,8 @@ int main()
     std::string const end = Body(text, "    void EndTownTrip(TownTripState& trip");
     if (end.empty())
         return Fail("EndTownTrip not found");
-    if (end.find("_travelAims.ReleaseTownTripAim(name, \"the town trip ending\")") == std::string::npos)
+    if (end.find("_travelAims.ReleaseTownTripAim(name, TownTripAimFor(trip.role), \"the town trip ending\")") ==
+        std::string::npos)
         return Fail("EndTownTrip must give the column back through ReleaseTownTripAim");
     if (end.find("_travelAims.Release(name") != std::string::npos)
         return Fail("EndTownTrip must not release a member's aim whoever holds it");
@@ -51,14 +55,28 @@ int main()
         return Fail("EndTownTrip must only record a town trip row for a member that stood at the counter");
 
     std::string const settle = Body(text, "    void SettleTownTripMember(TownTripState& trip");
-    if (settle.find("_travelAims.ReleaseTownTripAim(name,") == std::string::npos ||
+    if (settle.find("_travelAims.ReleaseTownTripAim(name, TownTripAimFor(trip.role),") ==
+            std::string::npos ||
         settle.find("_travelAims.Release(name") != std::string::npos)
         return Fail("SettleTownTripMember must release through ReleaseTownTripAim only");
 
     std::string const release = Body(text, "    void ReleaseTownTripAim(std::string const& name");
-    if (release.find("MovementOwner().HeldBy(name, owner)") == std::string::npos ||
+    if (release.find("MovementOwner().ClaimedBy(name, aim, owner)") == std::string::npos ||
         release.find("OverseerDecisions::TownTripMayRelease(held, owner)") == std::string::npos)
-        return Fail("ReleaseTownTripAim must ask TownTripMayRelease with the claim's owner");
+        return Fail("ReleaseTownTripAim must ask TownTripMayRelease about the claim on the trip's aim");
+    if (release.find("if (CurrentTravelNpc(name) != aim)") == std::string::npos ||
+        release.find("MovementOwner().ForgetLeftover(name, aim);") == std::string::npos)
+        return Fail("ReleaseTownTripAim must leave an aim written over the trip's in place");
+
+    std::string const escort = Body(text, "    void EscortTowardWithOwner(std::string const& name");
+    if (escort.find("escort.townTrip = owner == OverseerDecisions::TravelOwner::TownTrip;") ==
+        std::string::npos)
+        return Fail("an escort must remember that a town trip took it");
+    std::string const over = Body(text, "    void EndOneEscort(std::string const& name, bool granted)");
+    std::size_t const asked = over.find("escort->second.townTrip)");
+    std::size_t const own = over.find("_travelAims.ReleaseTownTripAim(name, escort->second.aim,");
+    if (asked == std::string::npos || own == std::string::npos || own < asked)
+        return Fail("a town trip's escort must end through ReleaseTownTripAim");
 
     std::size_t const dungeon = text.find("EndTownTrip(trip, members, \"a dungeon run owns the party now\");");
     std::size_t const raid = text.find("EndTownTrip(trip, members, \"a raid run past FORM owns the party now\");");
