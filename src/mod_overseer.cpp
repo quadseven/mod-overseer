@@ -1176,6 +1176,109 @@ static void HostileSpawnsNearEach(Player* bot, uint32 mapId,
     }
 }
 
+// THE WALKER'S OWN SIDE'S FIGHTERS BY EACH POINT (#1962): the level of every
+// spawn that carries the walker's side in its mask, is not hostile to it, and
+// fights creatures as well as players. A townsperson that is immune to NPCs
+// defends nobody and is left out, as is one below `atLeast`. `out` is in the
+// order of `points`.
+static void OwnSidesFightersNearEach(Player* bot, uint32 mapId,
+                                     std::vector<std::pair<float, float>> const& points,
+                                     float radius, uint32 atLeast,
+                                     std::vector<std::vector<uint32>>& out)
+{
+    static constexpr uint32 PLAYER_SIDES = FACTION_MASK_ALLIANCE | FACTION_MASK_HORDE;
+    out.assign(points.size(), {});
+    FactionTemplateEntry const* mine = bot ? bot->GetFactionTemplateEntry() : nullptr;
+    if (!mine || points.empty())
+        return;
+
+    float const r2 = radius * radius;
+    for (auto const& spawn : sObjectMgr->GetAllCreatureData())
+    {
+        CreatureData const& data = spawn.second;
+        if (data.mapid != mapId || !CreatureSpawnStandsNow(spawn.first))
+            continue;
+        CreatureTemplate const* tmpl = sObjectMgr->GetCreatureTemplate(data.id);
+        if (!tmpl || tmpl->minlevel < atLeast || !CanBeFought(data, tmpl) ||
+            ((data.unit_flags ? data.unit_flags : tmpl->unit_flags) & UNIT_FLAG_IMMUNE_TO_NPC))
+            continue;
+        FactionTemplateEntry const* theirs = sFactionTemplateStore.LookupEntry(tmpl->faction);
+        if (!theirs || !(theirs->ourMask & mine->ourMask & PLAYER_SIDES) ||
+            theirs->IsHostileTo(*mine))
+            continue;
+        for (std::size_t i = 0; i < points.size(); ++i)
+        {
+            float const dx = data.posX - points[i].first;
+            float const dy = data.posY - points[i].second;
+            if (dx * dx + dy * dy <= r2)
+                out[i].push_back(tmpl->minlevel);
+        }
+    }
+}
+
+// WHICH DESTINATIONS ARE THE OTHER SIDE'S GROUND, and who makes each one so: a
+// `count` above zero marks the point, and the name and level are its strongest.
+// The walker's own fighters are read only for points where the other side's
+// people stand, so a map with none of them costs the one sweep it always did.
+static void OtherSidesDestinations(Player* bot, uint32 mapId,
+                                   std::vector<std::pair<float, float>> const& points,
+                                   float radius, std::vector<NearbyThreat>& out)
+{
+    HostileSpawnsNearEach(bot, mapId, points, radius, 0, true, out);
+    std::vector<std::pair<float, float>> marked;
+    std::vector<std::size_t> markedAt;
+    uint32 weakest = 0;
+    for (std::size_t i = 0; i < out.size(); ++i)
+        if (out[i].count)
+        {
+            weakest = marked.empty() ? out[i].level : std::min(weakest, out[i].level);
+            marked.push_back(points[i]);
+            markedAt.push_back(i);
+        }
+    std::vector<std::vector<uint32>> own;
+    OwnSidesFightersNearEach(bot, mapId, marked, radius,
+                             weakest + OverseerDecisions::OWN_TOWN_LEVELS_ABOVE, own);
+    for (std::size_t m = 0; m < own.size(); ++m)
+    {
+        NearbyThreat& threat = out[markedAt[m]];
+        if (!OverseerDecisions::DestinationIsTheOtherSides(threat.count, threat.level, own[m]))
+            threat = NearbyThreat{};
+    }
+}
+
+// WHO CLOSED THE NEAREST CLOSED DESTINATION, for a walk that found none it may
+// take: the refusal alone names no spawn to go and look at (#1962). Says
+// nothing when the other side closed none of them.
+static void SayWhoHoldsTheNearest(Player* who, uint32 id, char const* noun,
+                                  std::vector<std::pair<float, float>> const& points,
+                                  std::vector<NearbyThreat> const& threats)
+{
+    int nearest = -1;
+    float yards = 0.f;
+    for (std::size_t i = 0; i < threats.size(); ++i)
+    {
+        if (!threats[i].count)
+            continue;
+        float const away = who->GetExactDist2d(points[i].first, points[i].second);
+        if (nearest < 0 || away < yards)
+        {
+            nearest = static_cast<int>(i);
+            yards = away;
+        }
+    }
+    if (nearest < 0)
+        return;
+    NearbyThreat const& threat = threats[static_cast<std::size_t>(nearest)];
+    LOG_INFO("module.overseer",
+             "overseer: {} walk {} - the nearest one '{}' may not walk to, {:.0f} yards off at "
+             "({:.0f}, {:.0f}), is the other side's ground: {} of its people stand by "
+             "it, the strongest '{}' (level {}), and the walker's own side does not hold "
+             "the place (#1962)",
+             noun, id, who->GetName(), yards, points[static_cast<std::size_t>(nearest)].first,
+             points[static_cast<std::size_t>(nearest)].second, threat.count,
+             threat.name, threat.level);
+}
+
 // ---------------------------------------------------------------------------
 // WHETHER THIS CHARACTER COULD ACTUALLY DEAL WITH THAT NPC (#234).
 //
@@ -51172,6 +51275,30 @@ private:
         return detail;
     }
 
+    // WHAT FORMING TOOK OFF THE LEADER, GIVEN BACK (#1965): at once when nothing
+    // holds it, and by the hold in force when one does, whichever verb placed
+    // it. Called before the party releases its own walk's hold, so that release
+    // is what hands `new rpg` back to a leader standing at the objective.
+    static void GiveLeaderItsMoverBack(QuestParty const& party, PlayerbotAI* leaderAI)
+    {
+        if (!party.leaderTookNewRpgOff)
+            return;
+        if (!HeldStill(party.leader))
+        {
+            leaderAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
+            return;
+        }
+        HoldRecord& record = HoldsInForce().find(party.leader)->second;
+        record.removedNewRpg =
+            OverseerDecisions::HandPartyDebtOn(
+                {record.addedStay, record.removedFollow, record.removedNewRpg}, true)
+                .removedNewRpg;
+        LOG_INFO("module.overseer",
+                 "overseer: QUEST PARTY {} of '{}' ends under its {} hold - that hold now hands "
+                 "back the `new rpg` forming took (#1965)",
+                 party.id, party.leader, record.verb);
+    }
+
     // THE PARTY ENDS. The helpers stop following and the party is disbanded; the
     // leader gets back what forming took and is let go from its hold.
     void EndQuestParty(QuestParty& party, std::string const& why)
@@ -51199,8 +51326,7 @@ private:
             {
                 if (party.leaderHadNoMaster && ai->GetMaster() == leader)
                     ai->SetMaster(nullptr);
-                if (party.leaderTookNewRpgOff && !HeldStill(party.leader))
-                    ai->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
+                GiveLeaderItsMoverBack(party, ai);
             }
             ReleaseHold(party.leader, leader, "the quest party is over", MAIL_WALK_HOLD_VERB);
         }
@@ -92579,14 +92705,11 @@ private:
                 spotOf.push_back(i);
             }
         }
-        if (!spots.empty())
-        {
-            std::vector<NearbyThreat> threats;
-            HostileSpawnsNearEach(who, ev.mapId, spots, TRAVEL_THREAT_RADIUS, 0, true, threats);
-            for (std::size_t s = 0; s < threats.size(); ++s)
-                if (threats[s].count)
-                    candidates[spotOf[s]].otherSidesGround = true;
-        }
+        std::vector<NearbyThreat> threats;
+        OtherSidesDestinations(who, ev.mapId, spots, TRAVEL_THREAT_RADIUS, threats);
+        for (std::size_t s = 0; s < threats.size(); ++s)
+            if (threats[s].count)
+                candidates[spotOf[s]].otherSidesGround = true;
 
         D::MailboxChoice const choice = D::ChooseNearestMailbox(
             candidates, ev.fromX, ev.fromY, ev.fromZ, ev.capYards);
@@ -92594,6 +92717,7 @@ private:
         if (choice.index < 0)
         {
             ev.startYards = choice.yards;
+            SayWhoHoldsTheNearest(who, id, noun, spots, threats);
             return refuse(choice.error);
         }
 
