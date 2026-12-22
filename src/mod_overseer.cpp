@@ -35190,11 +35190,13 @@ private:
             selfHighest = std::max(selfHighest, bot->GetHealth());
             std::map<ObjectGuid, uint32>& foeHighest = _staleCombatFoeHealth[key];
             std::vector<Creature*> standoffCreatures;
-            auto consider = [&](Unit* other)
+            // One reading of "in reach", for the member's own hostiles and, on
+            // a release, for its pet's foes (#1944).
+            auto fightsInReach = [&](Unit* other)
             {
                 if (!other || other == bot || !other->IsInWorld() || !other->IsAlive() ||
                     other->GetMapId() != bot->GetMapId())
-                    return;
+                    return false;
                 // A creature that is evading or cannot reach its target, or is
                 // fighting nobody, is not a fight: it is the dangling reference
                 // this drive exists for (#1399, a family member frozen in
@@ -35202,10 +35204,14 @@ private:
                 if (Creature* creature = other->ToCreature())
                     if (creature->IsInEvadeMode() || creature->CanNotReachTarget() ||
                         !creature->GetVictim())
-                        return;
-                float const yards = bot->GetDistance(other);
-                if (yards > OverseerDecisions::STALE_COMBAT_REACH_YARDS)
+                        return false;
+                return bot->GetDistance(other) <= OverseerDecisions::STALE_COMBAT_REACH_YARDS;
+            };
+            auto consider = [&](Unit* other)
+            {
+                if (!fightsInReach(other))
                     return;
+                float const yards = bot->GetDistance(other);
                 ++facts.hostilesInReach;
                 // A player, or a pet or guardian a player controls, is never a
                 // standoff: that is PvP, and its owner can act at any moment.
@@ -35321,13 +35327,49 @@ private:
                 // before any is sent home, since evading changes the lists
                 // being read, and asked before the stop, which would clear
                 // the victim it is matched on.
+                //
+                // THE PET'S FIGHT ENDS TOO (#1944): the member's stop leaves
+                // its pet fighting, and the next blow there puts the owner
+                // back in combat. Its foes are read once each: whom it
+                // attacks, who attacks it, who holds a reference to it.
+                Pet* const pet = bot->GetPet();
+                std::set<Unit*> petFoes;
+                OverseerDecisions::PetFightFacts petFight;
+                if (pet && pet->IsInWorld())
+                {
+                    petFight.petAlive = pet->IsAlive();
+                    auto petFoe = [&](Unit* foe)
+                    {
+                        if (!foe || !petFoes.insert(foe).second)
+                            return;
+                        ++petFight.foes;
+                        if (foe->IsPlayer() || foe->IsControlledByPlayer())
+                            ++petFight.playerFoes;
+                        if (fightsInReach(foe))
+                            ++petFight.foesInReach;
+                    };
+                    petFoe(pet->GetVictim());
+                    for (Unit* attacker : pet->getAttackers())
+                        petFoe(attacker);
+                    for (auto const& ref : pet->GetCombatManager().GetPvECombatRefs())
+                        petFoe(ref.second->GetOther(pet));
+                    for (auto const& ref : pet->GetCombatManager().GetPvPCombatRefs())
+                        petFoe(ref.second->GetOther(pet));
+                }
+                bool const endPetFight = OverseerDecisions::ReleaseEndsPetFight(petFight);
+                auto goesHome = [&](Creature const* creature)
+                {
+                    Unit const* const victim = creature->GetVictim();
+                    return victim && OverseerDecisions::ReleaseSendsHome(
+                                         victim == bot, victim == pet, endPetFight);
+                };
                 std::vector<Creature*> sendHome;
                 auto gather = [&](Unit* other)
                 {
                     Creature* const creature = other ? other->ToCreature() : nullptr;
                     if (!creature || !creature->IsInWorld() || !creature->IsAlive() ||
                         creature->IsControlledByPlayer() || !creature->AI() ||
-                        creature->GetVictim() != bot)
+                        !goesHome(creature))
                         return;
                     if (std::find(sendHome.begin(), sendHome.end(), creature) == sendHome.end())
                         sendHome.push_back(creature);
@@ -35338,6 +35380,8 @@ private:
                     gather(ref.second->GetOther(bot));
                 for (auto const& ref : bot->GetCombatManager().GetPvPCombatRefs())
                     gather(ref.second->GetOther(bot));
+                for (Unit* foe : petFoes)
+                    gather(foe);
                 std::string sentHome;
                 for (Creature* creature : sendHome)
                 {
@@ -35350,16 +35394,25 @@ private:
                     sentHome = "none";
                 for (Creature* creature : sendHome)
                     if (creature->IsInWorld() && creature->IsAlive() && creature->AI() &&
-                        creature->GetVictim() == bot)
+                        goesHome(creature))
                         creature->AI()->EnterEvadeMode();
+                // The pet is stopped the way its owner is, then called back
+                // with the bot AI's own follow order, which also drops an
+                // attack order, so it does not turn round on the way.
+                if (endPetFight)
+                {
+                    pet->CombatStop(true);
+                    GET_PLAYERBOT_AI(bot)->PetFollow();
+                }
                 bot->CombatStop(true);
                 LOG_INFO("module.overseer",
                          "overseer: '{}' was in combat with no hostile within {:.0f} yards for "
                          "{} seconds ({} combat reference(s), {} attacker(s) out of reach) - "
-                         "combat stopped so its errands can run; sent home: {}; in combat "
-                         "after the stop: {} (#1390, #1944)",
+                         "combat stopped so its errands can run; sent home: {}; pet: {}, {} "
+                         "foe(s); in combat after the stop: {} (#1390, #1944)",
                          bot->GetName(), OverseerDecisions::STALE_COMBAT_REACH_YARDS,
                          uint64(step.heldSeconds), refs, attackers, sentHome,
+                         endPetFight ? "fight ended" : "left alone", petFight.foes,
                          bot->IsInCombat() ? "yes" : "no");
                 _combatSeenSince.erase(key);
                 _staleCombatSaid.erase(key);
