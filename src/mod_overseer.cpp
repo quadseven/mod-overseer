@@ -7354,15 +7354,26 @@ public:
         ReleaseImpl(name, why, MovementOwner().Release(name, std::time(nullptr)));
     }
 
-    // A TOWN TRIP GIVES BACK ONLY ITS OWN AIM (#1789). When another owner (a
-    // raid run's door walk, a dungeon run) has taken the column since, the trip
-    // leaves it alone; see OverseerDecisions::TownTripMayRelease.
-    void ReleaseTownTripAim(std::string const& name, std::string const& why)
+    // A TOWN TRIP GIVES BACK ONLY ITS OWN AIM (#1789, #1958). `aim` is the
+    // trip's counter. When another owner has taken the column since, or the
+    // overseer wrote what stands there, the trip leaves the aim and its walk
+    // alone; see OverseerDecisions::TownTripMayRelease.
+    void ReleaseTownTripAim(std::string const& name, std::string const& aim,
+                            std::string const& why)
     {
         OverseerDecisions::TravelOwner owner{};
-        bool const held = MovementOwner().HeldBy(name, owner);
-        if (OverseerDecisions::TownTripMayRelease(held, owner))
-            Release(name, why);
+        bool const held = MovementOwner().ClaimedBy(name, aim, owner);
+        if (!OverseerDecisions::TownTripMayRelease(held, owner))
+            return;
+        // WRITTEN OVER WHILE THE TRIP WAS OPEN: what stands is a newer errand,
+        // so only the trip's claim goes. ForgetLeftover clears the column by
+        // compare-and-swap on the trip's aim, which no longer stands there.
+        if (CurrentTravelNpc(name) != aim)
+        {
+            MovementOwner().ForgetLeftover(name, aim);
+            return;
+        }
+        Release(name, why);
     }
 
     bool ReleaseInertFollowerAim(std::string const& name, std::string const& aim)
@@ -27892,6 +27903,9 @@ private:
         // keep in step - which is the whole reason it lives on the escort
         // rather than in a register of its own.
         EscortPurpose purpose{EscortPurpose::Assemble};
+        // Whether a town trip took this escort, so its end gives back only the
+        // trip's own aim (#1958). Re-stated by every EscortTowardWithOwner.
+        bool townTrip{false};
         // WHOSE ESCORT THIS IS (#138). False: a dungeon run's, marked by
         // EscortToward and swept by SweepDungeonEscorts on the coordinator's
         // clock. True: the follow drive's catch-up, marked by CatchUpToward
@@ -28720,6 +28734,7 @@ private:
         // and a walk that stops being an evacuation has to stop reading as one
         // on the very next poll.
         escort.purpose = purpose;
+        escort.townTrip = owner == OverseerDecisions::TravelOwner::TownTrip;
         // The run takes over a catch-up in progress rather than queueing
         // behind it (#138): both walk the member toward the family, the run
         // knows where the family is going, and the lease it inherits -
@@ -30731,7 +30746,15 @@ private:
 
     void EndOneEscort(std::string const& name, bool granted)
     {
-        _travelAims.Release(name, "an escort ending (EndOneEscort)");
+        // A TOWN TRIP'S ESCORT ENDS A POLL OR TWO AFTER THE TRIP, and by then
+        // the column may hold the overseer's errand. It gives back only the
+        // trip's own aim, as the trip did (#1958).
+        auto const escort = _dungeonEscorts.find(name);
+        if (escort != _dungeonEscorts.end() && escort->second.townTrip)
+            _travelAims.ReleaseTownTripAim(name, escort->second.aim,
+                                           "an escort ending (EndOneEscort)");
+        else
+            _travelAims.Release(name, "an escort ending (EndOneEscort)");
         // THE INN HOLD DIES WITH THE WALK THAT TOOK IT (#369), and it is
         // released HERE rather than in the home drive because this is the one
         // statement every end of every escort passes through: the bind
@@ -58051,6 +58074,7 @@ private:
                 // before the split; the escort is what lends it `new rpg`.
                 DungeonEscort& escort = _dungeonEscorts[name];
                 escort.catchUp = false;
+                escort.townTrip = false;
                 escort.crossing = true;
                 escort.wanted = true;
                 escort.aim = aimText;
@@ -59064,7 +59088,8 @@ private:
         trip.settled.insert(name);
         if (HasCounterHold(name))
             ReleaseCounterHold(name, "the town trip is finished with it");
-        _travelAims.ReleaseTownTripAim(name, "the town trip settling a member");
+        _travelAims.ReleaseTownTripAim(name, TownTripAimFor(trip.role),
+                                       "the town trip settling a member");
     }
 
     // Everything the trip claimed, handed back in one place so that every way out
@@ -59091,7 +59116,7 @@ private:
                 ProveAndRecordTownTrip(trip, name, ObjectAccessor::FindPlayerByName(name));
             if (HasCounterHold(name))
                 ReleaseCounterHold(name, why);
-            _travelAims.ReleaseTownTripAim(name, "the town trip ending");
+            _travelAims.ReleaseTownTripAim(name, TownTripAimFor(trip.role), "the town trip ending");
         }
         LOG_INFO("module.overseer",
                  "overseer: the town trip to a '{}' is over after {}s - {}",

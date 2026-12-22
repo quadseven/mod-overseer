@@ -72,6 +72,11 @@ int main()
     if (escort.find("escort.townTrip = owner == OverseerDecisions::TravelOwner::TownTrip;") ==
         std::string::npos)
         return Fail("an escort must remember that a town trip took it");
+    // The walk to a boat takes over whatever escort is there; left marked as the
+    // trip's, its end would leave the berth aim standing.
+    if (text.find("escort.townTrip = false;\n                escort.crossing = true;") ==
+        std::string::npos)
+        return Fail("a walk to a boat must not end as a town trip's escort");
     std::string const over = Body(text, "    void EndOneEscort(std::string const& name, bool granted)");
     std::size_t const asked = over.find("escort->second.townTrip)");
     std::size_t const own = over.find("_travelAims.ReleaseTownTripAim(name, escort->second.aim,");
