@@ -1485,6 +1485,19 @@ char const* StallFootingName(StallFooting footing)
     return "unknown";
 }
 
+AirborneSetDownReading ReadAirborneSetDown(AirborneSetDown const& landing,
+                                           StallFooting footing, float x, float y,
+                                           StallRecoveryLimits const& limits)
+{
+    if (footing != StallFooting::OffMesh)
+        return AirborneSetDownReading::Clear;
+    float const dx = x - landing.x;
+    float const dy = y - landing.y;
+    return dx * dx + dy * dy <= limits.movedResetYards * limits.movedResetYards
+               ? AirborneSetDownReading::Stands
+               : AirborneSetDownReading::Elsewhere;
+}
+
 StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
                                        StallRecoveryFacts const& facts,
                                        StallRecoveryLimits const& limits)
@@ -1498,6 +1511,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
         state.since = 0;
         state.escalated = false;
         state.refusalSaidAt = 0;
+        state.readingSaidAt = 0;
         state.stillSince = 0;
         state.stillRule = false;
         if (facts.footing == StallFooting::OnMeshDisconnected &&
@@ -1525,6 +1539,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
         state.anchorY = facts.y;
         state.escalated = false;
         state.refusalSaidAt = 0;
+        state.readingSaidAt = 0;
         state.stillSince = 0;
     }
     state.stillRule = facts.stillRule;
@@ -1541,9 +1556,17 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
     ++state.offMeshReleases;
     state.lastReleaseAt = facts.now;
     verdict.releases = state.offMeshReleases;
+    verdict.standSeconds = facts.now - state.since;
     bool const stoodStill = facts.stillRule && facts.now - state.stillSince >= limits.stillSeconds;
-    if (state.escalated || state.offMeshReleases < limits.releases ||
-        (facts.now - state.since < limits.seconds && !stoodStill))
+    if (state.offMeshReleases < limits.releases ||
+        (verdict.standSeconds < limits.seconds && !stoodStill))
+        return verdict;
+    // PAST THE BOUND, whether or not a rung is taken below.
+    verdict.sayReading =
+        state.readingSaidAt == 0 || facts.now - state.readingSaidAt >= limits.saySeconds;
+    if (verdict.sayReading)
+        state.readingSaidAt = facts.now;
+    if (state.escalated)
         return verdict;
 
     if (facts.nearestPolygonYards >= 0.f && facts.nearestPolygonYards <= limits.nearestMeshYards &&
@@ -1571,10 +1594,14 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
     // one - the test the bridge's strand-hearth decision already applies to
     // its own stone, and the one this ladder never applied to its. And an
     // episode that began with the airborne guard's set-down is a landing
-    // this module made: the stone is not how it is answered. Either refusal
-    // leaves the escalation unspent, so the streak stays armed and the walk
-    // rung stays available on a later reading.
-    char const* ownRefusal = nullptr;
+    // this module made: the stone is not how a fresh one is answered, and
+    // after limits.seconds at the spot it is (#1952). Either refusal leaves
+    // the escalation unspent, so the streak stays armed and the walk rung
+    // stays available on a later reading.
+    std::string ownRefusal;
+    bool const landingIsYoung =
+        facts.offMeshFromAirborneSetDown &&
+        facts.now - std::max(state.since, facts.airborneSetDownAt) < limits.seconds;
     bool const stoneAvailable = hearthVerdict.action == PlaneHearthAction::Hearth;
     if (stoneAvailable)
     {
@@ -1589,16 +1616,23 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
                              "than where it stands, so the stone would restart the "
                              "family's split rather than end the stall";
         }
-        if (!ownRefusal && facts.offMeshFromAirborneSetDown)
+        if (ownRefusal.empty() && landingIsYoung)
             ownRefusal = "it is off the mesh where the airborne guard set it down, "
-                         "and a landing this module made does not start the stone";
+                         "and a landing this module made does not start the stone "
+                         "until the stand is " +
+                         std::to_string(limits.seconds) + "s old";
     }
-    if (stoneAvailable && !ownRefusal)
+    if (stoneAvailable && ownRefusal.empty())
     {
         state.escalated = true;
         verdict.action = StallRecoveryAction::Hearth;
         verdict.reason = "no safe polygon within reach to walk to, and its hearthstone is "
                          "ready and bound on this map";
+        if (facts.offMeshFromAirborneSetDown)
+            verdict.reason += "; the airborne guard set it down here, and the stand is past "
+                              "the " +
+                              std::to_string(limits.seconds) +
+                              "s for which that landing refuses the stone";
         return verdict;
     }
     if (state.refusalSaidAt == 0 || facts.now - state.refusalSaidAt >= limits.saySeconds)
@@ -1606,7 +1640,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
         state.refusalSaidAt = facts.now;
         verdict.action = StallRecoveryAction::SayNoRecovery;
         verdict.reason = std::string("no safe polygon within reach to walk to, and ") +
-                         (ownRefusal ? std::string(ownRefusal) : hearthVerdict.reason);
+                         (ownRefusal.empty() ? hearthVerdict.reason : ownRefusal);
     }
     return verdict;
 }
@@ -4680,6 +4714,29 @@ DungeonBagPressure DungeonRunBagPressure(std::vector<unsigned> const& freeBagSlo
     // open - and that is the new half, because the old check could only ever be
     // reached from inside and so could only ever answer with a walk back out.
     return anyMemberInside ? DungeonBagPressure::Evacuate : DungeonBagPressure::HoldOut;
+}
+
+bool TownCanMakeRoom(TownReliefFacts const& facts)
+{
+    return facts.carriesSellable && !facts.lastVisitFruitless && !facts.noSurvivableWalk;
+}
+
+std::string DoorBagHoldersText(std::vector<DoorBagHolder> const& holders)
+{
+    std::string text;
+    for (DoorBagHolder const& holder : holders)
+    {
+        if (!text.empty())
+            text += ", ";
+        text += "'" + holder.name + "' (" + std::to_string(holder.freeSlots) +
+                " free, a vendor would buy '" + holder.item + "')";
+    }
+    return text;
+}
+
+bool DoorBagLineDue(std::time_t saidAt, std::time_t now)
+{
+    return saidAt == 0 || now - saidAt >= DOOR_BAG_LINE_SECONDS;
 }
 
 DungeonBagPressure DungeonRunBagAnswer(DungeonBagPressure pressure, bool upgradeStranded)
@@ -16369,6 +16426,48 @@ bool RetakeTheHold(HeldStillFacts const& facts, float slackYards)
     return facts.driftYards > slackYards;
 }
 
+bool HoldHasGround(HoldGroundFacts const& facts, float floorReachYards)
+{
+    return facts.onNavmesh || (facts.floorFound && facts.floorGap <= floorReachYards);
+}
+
+HoldGroundVerdict HoldGroundStep(HoldGroundWait& wait, HoldGroundFacts const& facts,
+                                 HoldGroundLimits const& limits, int64_t now)
+{
+    if (!facts.walking || HoldHasGround(facts, limits.floorReachYards))
+    {
+        wait = HoldGroundWait{};
+        return HoldGroundVerdict::Place;
+    }
+    // A wait nobody has asked about for a while belongs to an earlier walk.
+    if (wait.since == 0 || now - wait.lastAsked > limits.forgetSeconds)
+        wait.since = now;
+    wait.lastAsked = now;
+    if (now - wait.since < limits.maxWaitSeconds)
+        return HoldGroundVerdict::Wait;
+    wait = HoldGroundWait{};
+    return HoldGroundVerdict::PlaceOverdue;
+}
+
+FinderGroundVerdict FinderGroundStep(HoldGroundWait& wait,
+                                     std::vector<FinderGroundMember> const& family,
+                                     float floorReachYards, int64_t now)
+{
+    FinderGroundVerdict verdict;
+    HoldGroundFacts asked;
+    for (FinderGroundMember const& member : family)
+        if (member.needsGround && !HoldHasGround(member.ground, floorReachYards))
+        {
+            verdict.who = member.name;
+            asked = member.ground;
+            asked.walking = true;  // standing or not, the way back drops it here
+            break;
+        }
+    HoldGroundLimits const limits{floorReachYards, FINDER_GROUND_WAIT_SECONDS, 60};
+    verdict.step = HoldGroundStep(wait, asked, limits, now);
+    return verdict;
+}
+
 bool PinTookTheSlot(bool slotWasOccupied, bool generatorReplaced)
 {
     return slotWasOccupied && generatorReplaced;
@@ -16790,12 +16889,25 @@ TownTripPlan PlanTownTrip(std::vector<TownNeed> const& members,
     return PlanTownTrip(members, limits, secondsSinceLastTrip, busy, std::vector<bool>{});
 }
 
+std::size_t FirstStackSinceVisit(std::vector<std::uint32_t> const& sellable,
+                                 FruitlessBagsMark const& mark)
+{
+    std::size_t i = 0;
+    while (i < sellable.size() && mark.set &&
+           std::find(mark.leftOver.begin(), mark.leftOver.end(), sellable[i]) !=
+               mark.leftOver.end())
+        ++i;
+    return i;
+}
+
 bool TownTripBagsFruitless(TownNeed const& need, FruitlessBagsMark const& mark,
                            TownTripLimits const& limits, time_t now)
 {
     if (!mark.set || !need.present)
         return false;
     if (now - mark.at >= limits.fruitlessBagsSeconds)
+        return false;
+    if (FirstStackSinceVisit(need.sellable, mark) < need.sellable.size())
         return false;
     return need.freeBagSlots <= mark.freeBagSlots;
 }
@@ -16814,7 +16926,7 @@ FruitlessBagsMark NoteTownTripBags(TownNeed const& before, TownNeed const& after
         after.freeBagSlots > before.freeBagSlots || copperAfter > copperBefore;
     if (madeRoom)
         return FruitlessBagsMark{};
-    return FruitlessBagsMark{true, after.freeBagSlots, now};
+    return FruitlessBagsMark{true, after.freeBagSlots, now, after.sellable};
 }
 
 TownTripPlan PlanTownTrip(std::vector<TownNeed> const& members,
@@ -18602,10 +18714,10 @@ RaidDoor const* RaidDoorFor(std::string const& keyword)
     static RaidDoor const doors[] = {
         {"moltencore", "Molten Core", 0, 3529, 409, 2890,
          -7508.32f, -1039.74f, 180.912f, 50, "moltencore", {179584, 179585},
-         "Blackrock Mountain", "", {0, 0, 0, 0}},
+         "Blackrock Mountain", "", {0, 0, 0, 0}, RAID_SIZE},
         {"ubrs", "Upper Blackrock Spire", 0, 1468, 229, 1470,
          -7524.7f, -1228.41f, 287.204f, 45, "", {179585, 179584},
-         "Blackrock Mountain", "ubrs", {9, 10, 12, 13}},
+         "Blackrock Mountain", "ubrs", {9, 10, 12, 13}, 10},
     };
     for (RaidDoor const& door : doors)
         if (keyword == door.keyword)
@@ -18754,7 +18866,7 @@ bool GuildFinderMayLeaveRaid(bool inItsFamilyRaid, RaidRunPhase phase)
 
 bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner)
 {
-    return !claimHeld || claimOwner == TravelOwner::TownTrip;
+    return claimHeld && claimOwner == TravelOwner::TownTrip;
 }
 
 bool RaidReleaseDisbandsAnyway(std::time_t endingSince, std::time_t now)
@@ -19241,6 +19353,35 @@ std::string RaidQuorumShortfall(RaidRunFacts const& facts)
     add(facts.assembledTanks, facts.quorumTanks, "tanks");
     add(facts.assembledHealers, facts.quorumHealers, "healers");
     return text;
+}
+
+RaidQuorum RaidQuorumForOrder(RaidQuorum configured, RaidDoor const* door,
+                              std::map<std::string, std::string> const& roleByName)
+{
+    if (!door || door->fullSeats >= RAID_SIZE || roleByName.empty())
+        return configured;
+    unsigned tanks = 0;
+    unsigned healers = 0;
+    for (auto const& [name, role] : roleByName)
+    {
+        (void)name;
+        tanks += role == "tank" ? 1 : 0;
+        healers += role == "healer" ? 1 : 0;
+    }
+    RaidQuorum quorum;
+    quorum.seats = std::min(configured.seats, static_cast<unsigned>(roleByName.size()));
+    quorum.tanks = std::min(configured.tanks, std::max(tanks, 1u));
+    quorum.healers = std::min(configured.healers, std::max(healers, 1u));
+    return quorum;
+}
+
+GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
+{
+    if (seatRole == "tank")
+        return GearRole::Tank;
+    if (seatRole == "healer")
+        return GearRole::Healer;
+    return byRoster;
 }
 
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
@@ -21170,6 +21311,18 @@ char const* MailWalkGate(MailWalkGateFacts const& facts)
     return "";
 }
 
+bool DestinationIsTheOtherSides(uint32_t others, uint32_t strongestOther,
+                                std::vector<uint32_t> const& ownFighters)
+{
+    if (!others)
+        return false;
+    uint32_t const defenders = static_cast<uint32_t>(
+        std::count_if(ownFighters.begin(), ownFighters.end(),
+                      [strongestOther](uint32_t level)
+                      { return level >= strongestOther + OWN_TOWN_LEVELS_ABOVE; }));
+    return defenders < OWN_TOWN_DEFENDERS;
+}
+
 MailboxChoice ChooseNearestMailbox(std::vector<MailboxCandidate> const& candidates,
                                    float x, float y, float z, float capYards)
 {
@@ -21759,6 +21912,7 @@ bool ErrandWalkRefusalRetryable(std::string const& reason)
         || reason == E::VendorFlight || reason == E::VendorTimedOut
         || reason == E::VendorStalled || reason == E::TaughtNothing
         || reason == E::TalentsCannotAfford
+        || reason == E::GryphonNoWay || reason == E::GryphonCutShort
         || reason == S::SpawnTooFar || reason == S::SpawnGround || reason == S::SpawnCombat
         || reason == S::SpawnFirstStepDrop
         || reason == S::SpawnDied || reason == S::SpawnLeftWorld || reason == S::SpawnLeftMap
@@ -22335,6 +22489,12 @@ float RouteLengthRatio(float plannedYards, float straightYards)
     return plannedYards / straightYards;
 }
 
+HoldDebt SettleLoanInHold(HoldDebt inForce)
+{
+    inForce.removedNewRpg = false;
+    return inForce;
+}
+
 HoldDebt HandRevivalDebtOn(HoldDebt inForce, bool revivalLed, bool hasMaster)
 {
     HoldDebt out = inForce;
@@ -22344,6 +22504,12 @@ HoldDebt HandRevivalDebtOn(HoldDebt inForce, bool revivalLed, bool hasMaster)
     else if (hasMaster)
         out.removedFollow = true;
     return out;
+}
+
+HoldDebt HandPartyDebtOn(HoldDebt inForce, bool partyTookNewRpg)
+{
+    inForce.removedNewRpg = inForce.removedNewRpg || partyTookNewRpg;
+    return inForce;
 }
 
 bool MailWalkPointAlongPath(std::vector<MailWalkPoint> const& points, float maxYards,
@@ -22542,6 +22708,10 @@ std::vector<WalkRefusalRow> const& WalkRefusalCatalogue()
         {"errand", E::NoClassTrainerOnMap, false, false},
         {"errand", E::NoClassSpellTrainerOnMap, false, false},
         {"errand", E::NoReachableClassSpellTrainer, false, false},
+        {"errand", E::GryphonNoSpawn, false, false},
+        {"errand", E::GryphonNotForIt, false, false},
+        {"errand", E::GryphonNoWay, false, false},
+        {"errand", E::GryphonCutShort, false, false},
         {"spawn", S::MalformedSpawn, false, false},
         {"spawn", S::NoSuchSpawn, false, false},
         {"spawn", S::SpawnOtherMap, false, false},
@@ -22645,11 +22815,30 @@ bool FarWalkShouldMount(FarWalkMountFacts const& facts)
 
 bool FarWalkMayAskFlight(FarWalkFlightFacts const& facts)
 {
-    if (!facts.far || facts.askedThisStretch || !facts.carriesNewRpg || facts.grouped)
-        return false;
+    return facts.far && !facts.askedThisStretch && !*FarWalkFlightRefusal(facts);
+}
+
+char const* FarWalkFlightRefusal(FarWalkFlightFacts const& facts)
+{
+    if (facts.grouped)
+        return "it is in a group, and a group's flight is its leader's to call";
     if (facts.flights >= FAR_WALK_FLIGHTS_MAX)
-        return false;
-    return facts.yardsToGo >= FAR_WALK_FLIGHT_MIN_YARDS;
+        return "it has taken every flight one walk may";
+    // Written so that a distance that is not a number is refused.
+    if (!(facts.yardsToGo >= FAR_WALK_FLIGHT_MIN_YARDS))
+        return "the way left is too short for a flight";
+    return "";
+}
+
+FarFlightLoanStep ReadFarFlightLoan(FarFlightLoanFacts const& facts)
+{
+    if (!facts.lent)
+        return FarFlightLoanStep::Keep;
+    if (!facts.online)
+        return FarFlightLoanStep::Forget;
+    if (!facts.inWorld || facts.legOpen || facts.inFlight)
+        return FarFlightLoanStep::Keep;
+    return FarFlightLoanStep::GiveBack;
 }
 
 RoadSamples RoadSamplesAlong(std::vector<RoutePoint> const& route, std::size_t from,
@@ -23772,6 +23961,9 @@ PlaceDanger JudgePlaceDanger(PlaceDangerFacts const& facts)
     for (std::size_t i = 0; i < facts.hostiles.size(); ++i)
     {
         PlaceHostile const& h = facts.hostiles[i];
+        bool const elite = h.rank == 1 || h.rank == 2;
+        if (facts.nearYards > 0.0f && !elite && h.yards > facts.nearYards)
+            continue;
         bool const withinThreatLevelGap =
             facts.threatLevelGap && h.level < facts.memberLevel &&
             facts.memberLevel - h.level <= facts.threatLevelGap;
@@ -29182,6 +29374,31 @@ std::string CrossResultJson(CrossEnd end, std::string const& reason, bool retry,
            ",\"steps\":" + std::to_string(steps) + "}";
 }
 
+char const* CrossPhaseWord(CrossingLeg leg)
+{
+    switch (leg)
+    {
+        case CrossingLeg::WalkToBerth:      return "on the way to the berth";
+        case CrossingLeg::WaitForTransport: return "waiting at the berth";
+        case CrossingLeg::Aboard:
+        case CrossingLeg::Disembark:        return "aboard";
+        case CrossingLeg::Ashore:           return "ashore";
+        case CrossingLeg::Unknown:
+        case CrossingLeg::OffRoute:         break;
+    }
+    return "not known";
+}
+
+std::string CrossTimeoutJson(std::string const& reason, bool retry, std::uint32_t map,
+                             unsigned steps, CrossPlace const& place)
+{
+    std::string json = CrossResultJson(CrossEnd::TimedOut, reason, retry, map, steps);
+    json.pop_back();  // the closing brace, put back below
+    json += std::string(",\"phase\":\"") + CrossPhaseWord(place.leg) + "\",\"berth_yards\":";
+    json += place.berthYards >= 0.f ? std::to_string(std::lround(place.berthYards)) : "null";
+    return json + "}";
+}
+
 // ------------------------------- quest objectives that need a USE (kind='quest') --
 
 namespace
@@ -29765,6 +29982,47 @@ bool OnAPaddedLevel(std::vector<TeleportPad> const& pads, MailWalkPoint const& a
     return false;
 }
 
+WayReading JudgeWayInLegs(MailWalkPoint const& from, MailWalkPoint const& goal,
+                          std::function<WayLeg(MailWalkPoint const&)> const& legFrom)
+{
+    WayReading reading;
+    reading.at = from;
+    reading.yardsLeft = PadYards(from, goal);
+    while (reading.legs < WAY_LEGS_MAX)
+    {
+        WayLeg const leg = legFrom(reading.at);
+        ++reading.legs;
+        if (leg.found && leg.arrives)
+        {
+            reading.way = WayInLegs::Arrives;
+            reading.at = goal;
+            reading.yardsLeft = 0.f;
+            return reading;
+        }
+        float const left = PadYards(leg.end, goal);
+        if (!leg.found || left > reading.yardsLeft - WAY_LEG_NEARER_YARDS)
+        {
+            reading.way = WayInLegs::NoNearer;
+            return reading;
+        }
+        reading.at = leg.end;
+        reading.yardsLeft = left;
+    }
+    reading.way = WayInLegs::LegsRanOut;
+    return reading;
+}
+
+std::string WayStoppedText(WayReading const& way)
+{
+    if (!way.legs)
+        return {};
+    return "; leg " + std::to_string(way.legs) + " of the way got no further than (" +
+           std::to_string(static_cast<int>(way.at.x)) + ", " +
+           std::to_string(static_cast<int>(way.at.y)) + ", " +
+           std::to_string(static_cast<int>(way.at.z)) + "), " +
+           std::to_string(static_cast<int>(way.yardsLeft)) + " yards short";
+}
+
 SpellClickChoice ChooseSpellClickSpawn(SpellClickFacts const& facts,
                                        std::vector<SpellClickSpawn> const& spawns,
                                        MailWalkPoint const& from)
@@ -29780,6 +30038,7 @@ SpellClickChoice ChooseSpellClickSpawn(SpellClickFacts const& facts,
         return choice;
     }
     bool anyConditions = false;
+    bool anyCutShort = false;
     for (std::size_t i = 0; i < spawns.size(); ++i)
     {
         SpellClickSpawn const& spawn = spawns[i];
@@ -29789,6 +30048,7 @@ SpellClickChoice ChooseSpellClickSpawn(SpellClickFacts const& facts,
         if (!spawn.conditionsMet)
             continue;
         anyConditions = true;
+        anyCutShort = anyCutShort || spawn.cutShort;
         if (!spawn.reachable)
             continue;
         bool const nearer = choice.index < 0 || yards < choice.yards ||
@@ -29801,7 +30061,9 @@ SpellClickChoice ChooseSpellClickSpawn(SpellClickFacts const& facts,
         }
     }
     if (choice.index < 0)
-        choice.why = anyConditions ? SpellClickWhy::Unreachable : SpellClickWhy::ConditionsFail;
+        choice.why = !anyConditions ? SpellClickWhy::ConditionsFail
+                     : anyCutShort  ? SpellClickWhy::CutShort
+                                    : SpellClickWhy::Unreachable;
     return choice;
 }
 

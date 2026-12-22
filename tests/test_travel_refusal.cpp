@@ -53,6 +53,34 @@ std::string Read(char const* path)
     return text.str();
 }
 
+void ClaimLogsFollowTheLastFencePerCharacter()
+{
+    InMemoryRefusalStore store;
+    TravelRefusalBook ledger(store);
+    ledger.Refuse("Ann", "vendor", "lethal", T0);
+    ledger.Refuse("Ben", "vendor", "lethal", T0);
+    auto poll = [&](char const* name, int elapsed) {
+        return ledger.CheckClaim(name, "vendor", TravelOwner::TownTrip, false, T0 + elapsed);
+    };
+
+    Check("first refusal is logged", poll("Ann", 1).shouldLog);
+    Check("another character has independent logging", poll("Ben", 2).shouldLog);
+    auto const repeat = poll("Ann", 3);
+    Check("repeat is blocked quietly", repeat.refuse && !repeat.shouldLog);
+    Check("a different fence replaces the diagnostic",
+          ledger.NoteClaimRefused("Ann", "errand 'banker'") &&
+          ledger.ClaimRefusal("Ann") == "errand 'banker' is outstanding");
+    Check("unchanged fence is quiet", !ledger.NoteClaimRefused("Ann", "errand 'banker'"));
+    Check("returning to the drive refusal logs again", poll("Ann", 4).shouldLog);
+    auto const allowed = ledger.CheckClaim("Ann", "banker", TravelOwner::TownTrip, false, T0 + 5);
+    Check("passing the check alone does not clear the last fence",
+          !allowed.refuse && !allowed.shouldLog &&
+          ledger.ClaimRefusal("Ann") == "the drive's refusal of 'vendor' is outstanding");
+    ledger.NoteClaimWritten("Ann");
+    Check("writing resets only this character's diagnostic",
+          ledger.ClaimRefusal("Ann").empty() && poll("Ann", 6).shouldLog && !poll("Ben", 6).shouldLog);
+}
+
 void ARefusalBlocksReClaimAndPersistsRow()
 {
     InMemoryRefusalStore store;
@@ -431,6 +459,7 @@ void OnlyTheDatabaseRefusalAdapterTouchesTheTableAndBookHoldsNoDuplicateMaps()
 
 int main()
 {
+    ClaimLogsFollowTheLastFencePerCharacter();
     ARefusalBlocksReClaimAndPersistsRow();
     AMapScopedRefusalIsScopedToItsOriginMapAndDeferredFromClaim();
     LethalStrikesEscalateCooloffSurviveEconomyRefusalAndExpire();

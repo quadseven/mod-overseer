@@ -58,6 +58,25 @@
 // sent home. Any damage on either side, or a move, ends the stretch, so a real
 // fight is never cut short: a fight hurts somebody within seconds.
 //
+// A FLAG THAT BLINKS IS STILL ONE STRETCH (#1944). Measured on the dev realm:
+// a member stood at one spot in combat for about 12 hours and read out of
+// combat for one snapshot (about five seconds) before reading in combat
+// again. A drive that forgot the member the moment it read it out restarted
+// its stretch on every blink, so it never reached ten unbroken minutes and was
+// never released. A member out of combat for less than
+// STALE_COMBAT_BLINK_SECONDS keeps its stretch, which counts on through the
+// gap; out for the whole grace, it has really left combat and is forgotten.
+//
+// THE PET'S FIGHT ENDS WITH THE MEMBER'S (#1944). The core's combat stop ends
+// the member's own references and leaves its pet's alone, and every blow
+// between a pet and its foe puts the owner in combat with that foe
+// (Unit::AtTargetAttacked). Measured on the dev realm: a hunter released every
+// ten minutes, each time with two combat references and no attacker, and back
+// in combat within seconds. So a release also sends home the creatures aimed at
+// the pet, stops the pet's combat and calls it back to its owner. The ten
+// minutes above still decide; a pet with a foe in reach of the member, or with
+// a player's foe, is left alone.
+//
 // No AzerothCore include: tests/test_stale_combat.cpp compiles this alone.
 
 #include <ctime>
@@ -70,6 +89,7 @@ constexpr float STALE_COMBAT_REACH_YARDS = 40.0f;
 constexpr time_t STALE_COMBAT_SAY_HELD_SECONDS = 30 * 60;
 constexpr time_t STALE_COMBAT_STANDOFF_SECONDS = 15 * 60;
 constexpr float STALE_COMBAT_STANDOFF_MOVE_YARDS = 5.0f;
+constexpr time_t STALE_COMBAT_BLINK_SECONDS = 60;
 
 // What the sweep reads about one character on one poll.
 struct StaleCombatFacts
@@ -183,6 +203,47 @@ inline StaleCombatStep DecideStaleCombat(StaleCombatFacts const& f, time_t empty
     step.emptySince = emptySince;
     step.standoffSince = standoffSince;
     return step;
+}
+
+// Whether the drive forgets a member it reads out of combat (#1944), given
+// when this gap began (`outSince`, the first poll that read it out; 0 = it was
+// in combat on the last read). Kept for less than STALE_COMBAT_BLINK_SECONDS,
+// so a blink does not restart its stretch; forgotten from the grace on. A gap
+// that starts in the future (a clock step) is forgotten rather than kept.
+inline bool ForgetStaleCombat(time_t outSince, time_t now)
+{
+    if (outSince <= 0)
+        return false;
+    if (outSince > now)
+        return true;
+    return now - outSince >= STALE_COMBAT_BLINK_SECONDS;
+}
+
+// What the release reads about the member's pet (#1944). A foe is a unit the
+// pet attacks, that attacks it, or that holds a combat reference to it.
+struct PetFightFacts
+{
+    bool petAlive = false;
+    unsigned foes = 0;
+    // Foes that are a player, or a pet or guardian a player controls.
+    unsigned playerFoes = 0;
+    // Foes that count as a hostile in reach of the member by the same reading
+    // the ten minutes are judged by.
+    unsigned foesInReach = 0;
+};
+
+// Whether a release ends the pet's fight as well as the member's: a living
+// pet with a foe, none of them a player's and none in reach of the member.
+inline bool ReleaseEndsPetFight(PetFightFacts const& f)
+{
+    return f.petAlive && f.foes > 0 && f.playerFoes == 0 && f.foesInReach == 0;
+}
+
+// Whether a release sends a creature home, by who its victim is: the member,
+// or the pet whose fight this release ends. One aimed at anybody else stays.
+inline bool ReleaseSendsHome(bool aimedAtMember, bool aimedAtPet, bool endsPetFight)
+{
+    return aimedAtMember || (aimedAtPet && endsPetFight);
 }
 
 // Whether a character held in combat by a hostile in reach is said this poll:

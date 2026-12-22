@@ -283,6 +283,81 @@ class WholeDirectoryMigrationTest(unittest.TestCase):
         )
         self.assertEqual("disenchant\tverifying", command.strip())
 
+    def test_command_triple_index_is_added_once_and_serves_the_lookup(self):
+        # #1956: the answered-share read looks rows up by (kind, holder, taker,
+        # command). The first pass adds the key, a later one leaves it alone,
+        # and a join on the triple uses all four of its columns.
+        self.run_sql(
+            "DROP DATABASE IF EXISTS overseer_run_family_replay;",
+            "reset replay database",
+        )
+        self.apply_directory("schema for the triple index")
+        key = "idx_kind_target_arg_command"
+        path = SQL / "2026_12_22_00_overseer_command_triple_index.sql"
+        self.assertTrue(path.is_file(), "the triple index migration is missing")
+        migration = path.read_text()
+        # 400 share rows of one holder: 20 takers, 20 quests each. The last two
+        # rows share their first 16 characters, the length of the key's prefix.
+        rows = [
+            f"('HolderA','Taker{taker}','quest:{quest}','share')"
+            for taker in range(20)
+            for quest in range(9000, 9020)
+        ]
+        rows += [
+            f"('HolderA','TakerX','quest:1234567890{tail}','share')" for tail in "AB"
+        ]
+        self.run_sql(
+            f"ALTER TABLE overseer_command DROP KEY {key};"  # noqa: S608 - fixed test literals, no outside input
+            "INSERT INTO overseer_command(target_name,target_arg,command,kind) "
+            f"VALUES {','.join(rows)};",
+            "a table with rows and without the key",
+        )
+
+        # The guard's other branch is `SELECT 1`, so what a pass prints says
+        # which branch ran: nothing for the ALTER, 1 when the key was there.
+        self.assertEqual("", self.run_sql(migration, "adds the key").strip())
+        self.assertEqual("1", self.run_sql(migration, "key is there").strip())
+        columns = self.run_sql(
+            "SELECT COLUMN_NAME, IFNULL(SUB_PART,'whole') "  # noqa: S608 - fixed test literals, no outside input
+            "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() "
+            f"AND TABLE_NAME='overseer_command' AND INDEX_NAME='{key}' "
+            "ORDER BY SEQ_IN_INDEX;",
+            "columns of the key",
+        )
+        # The four columns #1956 asks for. 16 is the longest share command:
+        # `quest:` (6) and 4294967295, the largest 32-bit id (10).
+        self.assertEqual(
+            ["kind\twhole", "target_name\twhole", "target_arg\twhole", "command\t16"],
+            columns.splitlines(),
+        )
+        self.assertEqual(
+            str(len(rows)),
+            self.run_sql("SELECT COUNT(*) FROM overseer_command;", "rows").strip(),
+        )
+
+        def lookup(command):
+            return (
+                "SELECT o.command FROM (SELECT DISTINCT target_name, target_arg, "  # noqa: S608 - fixed test literals, no outside input
+                "command FROM overseer_command WHERE kind = 'share' "
+                f"AND command = '{command}') AS r "
+                f"STRAIGHT_JOIN overseer_command o FORCE INDEX ({key}) "
+                "ON o.target_name = r.target_name AND o.target_arg = r.target_arg "
+                "AND o.command = r.command WHERE o.kind = 'share';"
+            )
+
+        self.run_sql("ANALYZE TABLE overseer_command;", "statistics")
+        plan = self.run_sql("EXPLAIN " + lookup("quest:9001"), "plan of the lookup")
+        steps = [line.split("\t") for line in plan.splitlines()]
+        step = next(step for step in steps if step[2] == "o")
+        # EXPLAIN's columns 5, 7 and 8 are type, key and key_len. A key_len of
+        # 167 is every column in use: the enum's 1 byte, then 4 bytes a
+        # character and 2 of length for 12, 12 and 16 (1 + 50 + 50 + 66).
+        self.assertEqual(["ref", key, "167"], [step[4], step[6], step[7]], plan)
+        self.assertEqual(
+            ["quest:1234567890A"],
+            self.run_sql(lookup("quest:1234567890A"), "same prefix").splitlines(),
+        )
+
     def test_disenchant_store_reads_run_against_the_replayed_schema(self):
         # overseer_command takes the server default collation (utf8mb4_0900_ai_ci
         # on MySQL 8) while overseer_roster names utf8mb4_unicode_ci, so a bare

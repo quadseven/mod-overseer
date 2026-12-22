@@ -235,10 +235,12 @@ upstream behaviour** - dropping it costs the fix and nothing else.
 bot's log has fewer than two free slots, and then trims the log. Dark Iron
 Legacy (3801, 3802) is a dungeon-type quest of another zone, so a family member
 that took 3802 at Franclorn Forgewright lost it before the Fineous Darkvire kill
-and never earned the Shadowforge Key (#1444). Both removal passes (the
-unworthy pass and the trim, after the two 0023 patches) now skip those two
-quests; every other quest is tidied as before. It changes the same lines as the image's
-patch 0047. Proven by `tests/replay_legacy_quest_log.py`.
+and never earned the Shadowforge Key (#1444). Attunement to the Core (7848, 7487)
+is one too, so a raid seat that took it lost it and fetched it again (#1948).
+Both removal passes (the unworthy pass and the trim, after the two 0023 patches)
+now skip those four quests; every other quest is tidied as before. It changes the
+same lines as the image's patch 0047, and the two are changed together: the realm
+builds 0047, so a change here alone reaches no bot. Proven by `tests/replay_legacy_quest_log.py`.
 
 **`mod-playerbots/0025-the-guild-advertisements-are-pruned-from-bot-speech.patch`
 fixes upstream data** - dropping it costs the prune and nothing else. It adds

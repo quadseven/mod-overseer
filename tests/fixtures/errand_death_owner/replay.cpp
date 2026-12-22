@@ -66,7 +66,7 @@ struct Book
     uint64_t _endSerial{0};
     mutable OverseerMovement::InMemoryAimColumn column;
     OverseerMovement::MovementOwnership _wheel{column, 45};
-    std::map<std::string, std::string> _claimRefusalSaid, _aimTooLongSaid;
+    std::map<std::string, std::string> _aimTooLongSaid;
     LeaderIntentKind LeaderIntentNow(std::string const&) const { return LeaderIntentKind::None; }
     void EndLeaderColumnIntent(std::string const&, std::string const&) {}
     // The adapter reads the column through RosterAimColumn; here it is the

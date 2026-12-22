@@ -9,7 +9,7 @@
  * round-trips through pack and unpack, Back from a recipe page returns to the
  * picker and Back from the picker to the section list, a sub-key the member
  * does not have reads as the picker, and the section's place in each member's
- * section list.
+ * section list, right after Professions.
  *
  * Compiled against src/overseer_decisions.cpp and nothing else.
  */
@@ -322,7 +322,7 @@ void RoundTrip()
     Check("a Recipes choice with no member is refused",
           !FamilyMenuPack({0, FamilyMenuSection::Recipes, 164, 0}, sender, action));
     Check("the Recipes section is known", FamilyMenuSectionKnown(static_cast<std::uint32_t>(FamilyMenuSection::Recipes)));
-    Check("a section past Recipes is not known", !FamilyMenuSectionKnown(11));
+    Check("a section past Professions, the last one, is not known", !FamilyMenuSectionKnown(12));
 }
 
 void Page()
@@ -391,12 +391,15 @@ void SectionList()
 {
     std::vector<FamilyMenuRow> const sections = FamilyMenuSectionRows();
     std::size_t quests = sections.size();
+    std::size_t professions = sections.size();
     std::size_t recipes = sections.size();
     unsigned listed = 0;
     for (std::size_t i = 0; i < sections.size(); ++i)
     {
         if (sections[i].key == static_cast<std::uint32_t>(FamilyMenuSection::Quests))
             quests = i;
+        if (sections[i].key == static_cast<std::uint32_t>(FamilyMenuSection::Professions))
+            professions = i;
         if (sections[i].key == static_cast<std::uint32_t>(FamilyMenuSection::Recipes))
         {
             recipes = i;
@@ -405,8 +408,11 @@ void SectionList()
         }
     }
     Check("Recipes is listed once", listed == 1);
-    Check("Recipes comes right after Quests, last", quests != sections.size() && recipes == quests + 1 &&
-                                                        recipes == sections.size() - 1);
+    // Professions sits between Quests and Recipes, since the Recipes picker
+    // builds on the Professions rows.
+    Check("Recipes comes after Quests and right after Professions, last",
+          quests != sections.size() && professions == quests + 1 && recipes == professions + 1 &&
+              recipes == sections.size() - 1);
 }
 
 }  // namespace
