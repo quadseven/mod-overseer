@@ -11624,6 +11624,19 @@ private:
         hold->second.walkingUntil = time(nullptr) + forSeconds;
     }
 
+    // What is under this character's feet. The four navmesh probes are paid
+    // only where no floor was found.
+    static void ReadGroundUnder(Player* who, OverseerDecisions::HoldGroundFacts& ground)
+    {
+        float const feet = who->GetPositionZ();
+        float floor = 0.f;
+        ground.floorFound = SurfaceAt(who, who->GetPositionX(), who->GetPositionY(),
+                                      feet + TERRAIN_RECOVERY_FOOTING_REACH_YARDS, floor);
+        ground.floorGap = feet - floor;
+        if (!OverseerDecisions::HoldHasGround(ground, HOLD_GROUND_LIMITS.floorReachYards))
+            ground.onNavmesh = HasLocalNavmesh(who);
+    }
+
     // ASK THE CHARACTER TO STAND STILL, and re-assert if it is already held.
     //
     // RE-ASSERTION IS THE POINT OF CALLING THIS TWICE. A strategy set is not
@@ -11783,8 +11796,7 @@ private:
         // all that carries it there, and a stop drops it out of the world. The
         // answer is the taxi's: no hold is recorded, and the caller asks again.
         // On a transport or a vehicle the ship is the floor, and a flyer needs
-        // none. The four navmesh probes are paid only where no floor was found.
-        // The memory is bounded the way the taxi's is.
+        // none. The memory is bounded the way the taxi's is.
         static std::map<std::string, OverseerDecisions::HoldGroundWait> groundWaits;
         if (groundWaits.size() >= FLIGHT_REFUSAL_SAID_MAX)
             groundWaits.clear();
@@ -11792,16 +11804,7 @@ private:
         ground.walking = who->movespline && !who->movespline->Finalized() &&
                          !who->GetTransport() && !who->GetVehicle() && !who->CanFly();
         if (ground.walking)
-        {
-            float const feet = who->GetPositionZ();
-            float floor = 0.f;
-            ground.floorFound =
-                SurfaceAt(who, who->GetPositionX(), who->GetPositionY(),
-                          feet + TERRAIN_RECOVERY_FOOTING_REACH_YARDS, floor);
-            ground.floorGap = feet - floor;
-            if (!OverseerDecisions::HoldHasGround(ground, HOLD_GROUND_LIMITS.floorReachYards))
-                ground.onNavmesh = HasLocalNavmesh(who);
-        }
+            ReadGroundUnder(who, ground);
         OverseerDecisions::HoldGroundWait& groundWait = groundWaits[name];
         bool const firstWait = groundWait.since == 0;
         OverseerDecisions::HoldGroundVerdict const onGround = OverseerDecisions::HoldGroundStep(
@@ -43039,6 +43042,8 @@ private:
         std::map<std::string, unsigned> finderStageAttempts;
         std::string finderStageSaid;
         bool finderStageFailed{false};
+        // Waiting for a member with no ground under it. See FinderGroundStep.
+        OverseerDecisions::HoldGroundWait finderGroundWait;
         // MAKING ROOM INSIDE (see MakeRoomInside): who has had the loot rule
         // set this run, and who was told once that no grey was left.
         std::set<std::string> roomLootRuleSet;
@@ -49643,6 +49648,7 @@ private:
             coord.finderSaid.clear();
             coord.finderStageSince = 0;
             coord.finderStageAttempts.clear();
+            coord.finderGroundWait = {};
             coord.finderStageSaid.clear();
             // HOW OFTEN THE CLASSIC ROAD HAS FAILED TODAY, read before this
             // row is marked (the mark is queued) and counted with it.
@@ -49808,7 +49814,8 @@ private:
                 // this ceiling is the backstop behind it.
                 // Plus the hearth stage that may come before the queue (#1510).
                 wait.ceilingSeconds = OverseerDecisions::FINDER_CEILING_SECONDS * 2 +
-                                      OverseerDecisions::FINDER_STAGE_BUDGET_SECONDS;
+                                      OverseerDecisions::FINDER_STAGE_BUDGET_SECONDS +
+                                      OverseerDecisions::FINDER_GROUND_WAIT_SECONDS;
                 FinderRungOutcome const outcome =
                     DriveFinderRung(coord, leaderName, members, portal, now, doneWhy);
                 if (outcome == FinderRungOutcome::Inside)
@@ -50568,6 +50575,47 @@ private:
         return false;
     }
 
+    // Does the queue wait because a member has no ground to come back to? The
+    // rule and its bound are OverseerDecisions::FinderGroundStep's.
+    bool FinderWaitsForGround(DungeonRunCoordinatorState& coord, std::string const& leaderName,
+                              std::vector<std::string> const& names, std::time_t now)
+    {
+        std::vector<OverseerDecisions::FinderGroundMember> family;
+        for (std::string const& name : names)
+        {
+            Player* const bot = ObjectAccessor::FindPlayerByName(name);
+            if (!bot || !bot->IsInWorld())
+                continue;
+            OverseerDecisions::FinderGroundMember member;
+            member.name = name;
+            member.needsGround = !bot->IsInFlight() && !bot->GetTransport() &&
+                                 !bot->GetVehicle() && !bot->CanFly();
+            if (member.needsGround)
+                ReadGroundUnder(bot, member.ground);
+            family.push_back(member);
+        }
+        bool const firstWait = !coord.finderGroundWait.since;
+        OverseerDecisions::FinderGroundVerdict const verdict = OverseerDecisions::FinderGroundStep(
+            coord.finderGroundWait, family, HOLD_GROUND_LIMITS.floorReachYards,
+            static_cast<int64_t>(now));
+        bool const waits = verdict.step == OverseerDecisions::HoldGroundVerdict::Wait;
+        Player* const who =
+            verdict.who.empty() ? nullptr : ObjectAccessor::FindPlayerByName(verdict.who);
+        if (who && (!waits || firstWait))
+            LOG_WARN("module.overseer",
+                     "overseer: DUNGEON FINDER - '{}' of the family of '{}' has no floor and no "
+                     "navmesh under it at map {} position ({:.1f}, {:.1f}, {:.1f}), and the "
+                     "finder would send it back to that point: {}",
+                     verdict.who, leaderName, static_cast<uint32>(who->GetMapId()),
+                     who->GetPositionX(), who->GetPositionY(), who->GetPositionZ(),
+                     waits ? "the queue waits until it has ground, at most " +
+                                 std::to_string(OverseerDecisions::FINDER_GROUND_WAIT_SECONDS) +
+                                 "s"
+                           : std::string("the wait is over and the family is queued as it "
+                                         "stands - it may fall out of the world on the way out"));
+        return waits;
+    }
+
     FinderRungOutcome DriveFinderRung(DungeonRunCoordinatorState& coord,
                                       std::string const& leaderName,
                                       std::vector<std::string> const& members,
@@ -50694,8 +50742,12 @@ private:
                 }
                 // THE FAMILY IS BROUGHT TO ITS INN FIRST (#1510): the core puts
                 // each member back where it stood at the queue. Bounded, and
-                // never twice in a row after a stage that failed.
-                if (FinderStageHoldsTheQueue(coord, leaderName, names, members, portal, now))
+                // never twice in a row after a stage that failed. Not asked
+                // again while the family waits for ground: it has answered.
+                if (!coord.finderGroundWait.since &&
+                    FinderStageHoldsTheQueue(coord, leaderName, names, members, portal, now))
+                    return FinderRungOutcome::Waiting;
+                if (FinderWaitsForGround(coord, leaderName, names, now))
                     return FinderRungOutcome::Waiting;
                 ClearFinderBook(names);
                 for (std::string const& name : names)
@@ -50933,6 +50985,7 @@ private:
         coord.finderSaid.clear();
         coord.finderStageSince = 0;
         coord.finderStageAttempts.clear();
+        coord.finderGroundWait = {};
         coord.finderStageSaid.clear();
         coord.recoveryNote = "run " + std::to_string(coord.runNumber) +
                              ": in by the dungeon finder";
@@ -96564,11 +96617,10 @@ public:
         PLAYERHOOK_ON_BEFORE_TELEPORT,
     }) {}
 
-    bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float /*x*/, float /*y*/,
-                                float /*z*/, float /*orientation*/, uint32 options,
-                                Unit* target) override
+    bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float x, float y, float z,
+                                float /*orientation*/, uint32 options, Unit* target) override
     {
-        ProbeTeleportOut1426(player, mapid, options, target);
+        ProbeTeleportOut1426(player, mapid, x, y, z, options, target);
         if (!OverseerWorldScript::DoorShutFor(player, mapid))
             return true;
         std::string const name = player->GetName();
@@ -96595,7 +96647,8 @@ private:
     // DIAGNOSTIC ONLY (#1426): names who sends a roster member out of a
     // dungeon. It logs and changes nothing; a refusal or a return value is
     // never decided here. One line per character per ten seconds.
-    static void ProbeTeleportOut1426(Player* player, uint32 mapid, uint32 options, Unit* target)
+    static void ProbeTeleportOut1426(Player* player, uint32 mapid, float x, float y, float z,
+                                     uint32 options, Unit* target)
     {
         if (!player)
             return;
@@ -96616,9 +96669,9 @@ private:
         Group* const group = player->GetGroup();
         LOG_WARN("module.overseer",
                  "overseer: probe #1426: '{}' on map {} is being teleported to map {} "
-                 "options={} target_null={} in_group={} lfg_group={} finder_watched={} "
+                 "position ({:.1f}, {:.1f}, {:.1f}) options={} target_null={} in_group={} lfg_group={} finder_watched={} "
                  "alive={} in_combat={}",
-                 name, player->GetMapId(), mapid, options, target ? "no" : "yes",
+                 name, player->GetMapId(), mapid, x, y, z, options, target ? "no" : "yes",
                  group ? "yes" : "no", group && group->isLFGGroup() ? "yes" : "no",
                  OverseerWorldScript::IsFinderWatched(name) ? "yes" : "no",
                  player->IsAlive() ? "yes" : "no", player->IsInCombat() ? "yes" : "no");

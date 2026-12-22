@@ -16363,6 +16363,25 @@ HoldGroundVerdict HoldGroundStep(HoldGroundWait& wait, HoldGroundFacts const& fa
     return HoldGroundVerdict::PlaceOverdue;
 }
 
+FinderGroundVerdict FinderGroundStep(HoldGroundWait& wait,
+                                     std::vector<FinderGroundMember> const& family,
+                                     float floorReachYards, int64_t now)
+{
+    FinderGroundVerdict verdict;
+    HoldGroundFacts asked;
+    for (FinderGroundMember const& member : family)
+        if (member.needsGround && !HoldHasGround(member.ground, floorReachYards))
+        {
+            verdict.who = member.name;
+            asked = member.ground;
+            asked.walking = true;  // standing or not, the way back drops it here
+            break;
+        }
+    HoldGroundLimits const limits{floorReachYards, FINDER_GROUND_WAIT_SECONDS, 60};
+    verdict.step = HoldGroundStep(wait, asked, limits, now);
+    return verdict;
+}
+
 bool PinTookTheSlot(bool slotWasOccupied, bool generatorReplaced)
 {
     return slotWasOccupied && generatorReplaced;
