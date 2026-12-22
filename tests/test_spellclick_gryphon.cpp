@@ -189,12 +189,14 @@ int main()
         expect(way.way == WayInLegs::NoNearer && way.legs == 1, "no path at all is no way");
     }
     {
-        // Ten yards nearer each time from 750 yards off: the cap ends it, at
-        // whatever WAY_LEGS_MAX says, and it is not taken for "no way".
+        // Ten yards nearer each time from 750 yards off would take 75 legs: the
+        // cap ends it before that, and it is not taken for "no way". The cap
+        // has to leave room for three legs, the longest way that arrived in the
+        // replay over the core's mesh of map 609 (2026-12-22).
         WayReading const way = JudgeWayInLegs(brug, gryphon, [](MailWalkPoint const& from) {
             return WayLeg{true, false, at(from.x + 10.f, from.y, from.z)};
         });
-        expect(way.way == WayInLegs::LegsRanOut && way.legs == WAY_LEGS_MAX,
+        expect(way.way == WayInLegs::LegsRanOut && way.legs >= 3 && way.legs < 75,
                "the legs run out");
     }
 
