@@ -21170,6 +21170,18 @@ char const* MailWalkGate(MailWalkGateFacts const& facts)
     return "";
 }
 
+bool DestinationIsTheOtherSides(uint32_t others, uint32_t strongestOther,
+                                std::vector<uint32_t> const& ownFighters)
+{
+    if (!others)
+        return false;
+    uint32_t const defenders = static_cast<uint32_t>(
+        std::count_if(ownFighters.begin(), ownFighters.end(),
+                      [strongestOther](uint32_t level)
+                      { return level >= strongestOther + OWN_TOWN_LEVELS_ABOVE; }));
+    return defenders < OWN_TOWN_DEFENDERS;
+}
+
 MailboxChoice ChooseNearestMailbox(std::vector<MailboxCandidate> const& candidates,
                                    float x, float y, float z, float capYards)
 {
@@ -22335,6 +22347,12 @@ float RouteLengthRatio(float plannedYards, float straightYards)
     return plannedYards / straightYards;
 }
 
+HoldDebt SettleLoanInHold(HoldDebt inForce)
+{
+    inForce.removedNewRpg = false;
+    return inForce;
+}
+
 HoldDebt HandRevivalDebtOn(HoldDebt inForce, bool revivalLed, bool hasMaster)
 {
     HoldDebt out = inForce;
@@ -22651,11 +22669,30 @@ bool FarWalkShouldMount(FarWalkMountFacts const& facts)
 
 bool FarWalkMayAskFlight(FarWalkFlightFacts const& facts)
 {
-    if (!facts.far || facts.askedThisStretch || !facts.carriesNewRpg || facts.grouped)
-        return false;
+    return facts.far && !facts.askedThisStretch && !*FarWalkFlightRefusal(facts);
+}
+
+char const* FarWalkFlightRefusal(FarWalkFlightFacts const& facts)
+{
+    if (facts.grouped)
+        return "it is in a group, and a group's flight is its leader's to call";
     if (facts.flights >= FAR_WALK_FLIGHTS_MAX)
-        return false;
-    return facts.yardsToGo >= FAR_WALK_FLIGHT_MIN_YARDS;
+        return "it has taken every flight one walk may";
+    // Written so that a distance that is not a number is refused.
+    if (!(facts.yardsToGo >= FAR_WALK_FLIGHT_MIN_YARDS))
+        return "the way left is too short for a flight";
+    return "";
+}
+
+FarFlightLoanStep ReadFarFlightLoan(FarFlightLoanFacts const& facts)
+{
+    if (!facts.lent)
+        return FarFlightLoanStep::Keep;
+    if (!facts.online)
+        return FarFlightLoanStep::Forget;
+    if (!facts.inWorld || facts.legOpen || facts.inFlight)
+        return FarFlightLoanStep::Keep;
+    return FarFlightLoanStep::GiveBack;
 }
 
 RoadSamples RoadSamplesAlong(std::vector<RoutePoint> const& route, std::size_t from,
@@ -29189,6 +29226,31 @@ std::string CrossResultJson(CrossEnd end, std::string const& reason, bool retry,
     return std::string("{\"outcome\":\"") + CrossEndWord(end) + "\",\"reason\":\"" + escaped +
            "\",\"retry\":" + (retry ? "true" : "false") + ",\"map\":" + std::to_string(map) +
            ",\"steps\":" + std::to_string(steps) + "}";
+}
+
+char const* CrossPhaseWord(CrossingLeg leg)
+{
+    switch (leg)
+    {
+        case CrossingLeg::WalkToBerth:      return "on the way to the berth";
+        case CrossingLeg::WaitForTransport: return "waiting at the berth";
+        case CrossingLeg::Aboard:
+        case CrossingLeg::Disembark:        return "aboard";
+        case CrossingLeg::Ashore:           return "ashore";
+        case CrossingLeg::Unknown:
+        case CrossingLeg::OffRoute:         break;
+    }
+    return "not known";
+}
+
+std::string CrossTimeoutJson(std::string const& reason, bool retry, std::uint32_t map,
+                             unsigned steps, CrossPlace const& place)
+{
+    std::string json = CrossResultJson(CrossEnd::TimedOut, reason, retry, map, steps);
+    json.pop_back();  // the closing brace, put back below
+    json += std::string(",\"phase\":\"") + CrossPhaseWord(place.leg) + "\",\"berth_yards\":";
+    json += place.berthYards >= 0.f ? std::to_string(std::lround(place.berthYards)) : "null";
+    return json + "}";
 }
 
 // ------------------------------- quest objectives that need a USE (kind='quest') --

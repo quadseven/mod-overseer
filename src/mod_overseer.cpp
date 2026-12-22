@@ -1176,6 +1176,109 @@ static void HostileSpawnsNearEach(Player* bot, uint32 mapId,
     }
 }
 
+// THE WALKER'S OWN SIDE'S FIGHTERS BY EACH POINT (#1962): the level of every
+// spawn that carries the walker's side in its mask, is not hostile to it, and
+// fights creatures as well as players. A townsperson that is immune to NPCs
+// defends nobody and is left out, as is one below `atLeast`. `out` is in the
+// order of `points`.
+static void OwnSidesFightersNearEach(Player* bot, uint32 mapId,
+                                     std::vector<std::pair<float, float>> const& points,
+                                     float radius, uint32 atLeast,
+                                     std::vector<std::vector<uint32>>& out)
+{
+    static constexpr uint32 PLAYER_SIDES = FACTION_MASK_ALLIANCE | FACTION_MASK_HORDE;
+    out.assign(points.size(), {});
+    FactionTemplateEntry const* mine = bot ? bot->GetFactionTemplateEntry() : nullptr;
+    if (!mine || points.empty())
+        return;
+
+    float const r2 = radius * radius;
+    for (auto const& spawn : sObjectMgr->GetAllCreatureData())
+    {
+        CreatureData const& data = spawn.second;
+        if (data.mapid != mapId || !CreatureSpawnStandsNow(spawn.first))
+            continue;
+        CreatureTemplate const* tmpl = sObjectMgr->GetCreatureTemplate(data.id);
+        if (!tmpl || tmpl->minlevel < atLeast || !CanBeFought(data, tmpl) ||
+            ((data.unit_flags ? data.unit_flags : tmpl->unit_flags) & UNIT_FLAG_IMMUNE_TO_NPC))
+            continue;
+        FactionTemplateEntry const* theirs = sFactionTemplateStore.LookupEntry(tmpl->faction);
+        if (!theirs || !(theirs->ourMask & mine->ourMask & PLAYER_SIDES) ||
+            theirs->IsHostileTo(*mine))
+            continue;
+        for (std::size_t i = 0; i < points.size(); ++i)
+        {
+            float const dx = data.posX - points[i].first;
+            float const dy = data.posY - points[i].second;
+            if (dx * dx + dy * dy <= r2)
+                out[i].push_back(tmpl->minlevel);
+        }
+    }
+}
+
+// WHICH DESTINATIONS ARE THE OTHER SIDE'S GROUND, and who makes each one so: a
+// `count` above zero marks the point, and the name and level are its strongest.
+// The walker's own fighters are read only for points where the other side's
+// people stand, so a map with none of them costs the one sweep it always did.
+static void OtherSidesDestinations(Player* bot, uint32 mapId,
+                                   std::vector<std::pair<float, float>> const& points,
+                                   float radius, std::vector<NearbyThreat>& out)
+{
+    HostileSpawnsNearEach(bot, mapId, points, radius, 0, true, out);
+    std::vector<std::pair<float, float>> marked;
+    std::vector<std::size_t> markedAt;
+    uint32 weakest = 0;
+    for (std::size_t i = 0; i < out.size(); ++i)
+        if (out[i].count)
+        {
+            weakest = marked.empty() ? out[i].level : std::min(weakest, out[i].level);
+            marked.push_back(points[i]);
+            markedAt.push_back(i);
+        }
+    std::vector<std::vector<uint32>> own;
+    OwnSidesFightersNearEach(bot, mapId, marked, radius,
+                             weakest + OverseerDecisions::OWN_TOWN_LEVELS_ABOVE, own);
+    for (std::size_t m = 0; m < own.size(); ++m)
+    {
+        NearbyThreat& threat = out[markedAt[m]];
+        if (!OverseerDecisions::DestinationIsTheOtherSides(threat.count, threat.level, own[m]))
+            threat = NearbyThreat{};
+    }
+}
+
+// WHO CLOSED THE NEAREST CLOSED DESTINATION, for a walk that found none it may
+// take: the refusal alone names no spawn to go and look at (#1962). Says
+// nothing when the other side closed none of them.
+static void SayWhoHoldsTheNearest(Player* who, uint32 id, char const* noun,
+                                  std::vector<std::pair<float, float>> const& points,
+                                  std::vector<NearbyThreat> const& threats)
+{
+    int nearest = -1;
+    float yards = 0.f;
+    for (std::size_t i = 0; i < threats.size(); ++i)
+    {
+        if (!threats[i].count)
+            continue;
+        float const away = who->GetExactDist2d(points[i].first, points[i].second);
+        if (nearest < 0 || away < yards)
+        {
+            nearest = static_cast<int>(i);
+            yards = away;
+        }
+    }
+    if (nearest < 0)
+        return;
+    NearbyThreat const& threat = threats[static_cast<std::size_t>(nearest)];
+    LOG_INFO("module.overseer",
+             "overseer: {} walk {} - the nearest one '{}' may not walk to, {:.0f} yards off at "
+             "({:.0f}, {:.0f}), is the other side's ground: {} of its people stand by "
+             "it, the strongest '{}' (level {}), and the walker's own side does not hold "
+             "the place (#1962)",
+             noun, id, who->GetName(), yards, points[static_cast<std::size_t>(nearest)].first,
+             points[static_cast<std::size_t>(nearest)].second, threat.count,
+             threat.name, threat.level);
+}
+
 // ---------------------------------------------------------------------------
 // WHETHER THIS CHARACTER COULD ACTUALLY DEAL WITH THAT NPC (#234).
 //
@@ -6841,6 +6944,8 @@ public:
         // silent on purpose: a flight that never happens and never explains
         // itself is indistinguishable from the bug #68 is about.
         bool flightSaid{false};
+        // Why the last ConsiderFlight answered no; "" when it issued a flight.
+        char const* noFlight{""};
         // THE ROAD THIS ERRAND WAS PLANNED ALONG, JUDGED (#836). Read once per
         // planned route (`roadReadSerial` against `routeSerial`), because it is
         // one pass over every creature spawn in the world. `roadSaid` is the
@@ -21498,23 +21603,31 @@ private:
                         WorldPosition const& dest, float walkYards,
                         TravelAimBook::TravelState& state)
     {
+        // Every refusal leaves its reason on the errand, for a caller that says
+        // it (the guild far walk, #1960).
+        state.noFlight = "";
+        auto const no = [&state](char const* why)
+        {
+            state.noFlight = why;
+            return false;
+        };
         // The cheap refusals first, in the order that keeps the expensive ones
         // off the common path: most errands are short, and a short errand is
         // never worth a flight.
         if (walkYards < TRAVEL_FLIGHT_MIN_YARDS)
-            return false;
+            return no("the way left is too short for a flight");
         if (state.flights >= TRAVEL_FLIGHT_MAX_PER_ERRAND)
-            return false;
+            return no("it has taken every flight one errand may");
         // A member on its own errand walks: a flight carries it off the
         // family's ground (#1517).
         if (WalksItsOwnErrand(name))
-            return false;
+            return no("it is on an errand of its own, which is walked");
         // Only `new rpg` runs NewRpgTravelFlightAction, the same way only
         // `new rpg` runs NewRpgWanderNpcAction - asked through the same shared
         // predicate DriveTravel's own refusal above uses, so the two can never
         // disagree about who can be sent anywhere.
         if (!CanBeSentToNpc(botAI))
-            return false;
+            return no("it does not carry `new rpg`, which the flight action needs");
         // Player::ActivateTaxiPathTo refuses a bot that is logging out, in
         // combat, stunned or rooted (Player.cpp:10415), and refuses a MOUNTED
         // one at a flight master (Player.cpp:10428) - which a character
@@ -21524,7 +21637,7 @@ private:
         // end, because a failed activation spends one of the errand's two
         // flights on nothing.
         if (!bot->IsAlive() || bot->IsInCombat() || bot->IsInFlight())
-            return false;
+            return no("it is dead, in a fight or already in the air");
 
         // A CATCH-UP WALK DECIDES ABOUT FLYING ONCE (#138).
         //
@@ -21549,7 +21662,7 @@ private:
         if (chasing != _dungeonEscorts.end() && chasing->second.catchUp)
         {
             if (!chasing->second.mayFly)
-                return false;
+                return no("its catch-up walk has decided about flying already");
             chasing->second.mayFly = false;
         }
 
@@ -21561,12 +21674,12 @@ private:
             bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
             bot->GetMapId(), team);
         if (!fromNode)
-            return false;
+            return no("no flight point of its side is near it");
         // DBCStores.h - the same store Player::ActivateTaxiPathTo looks the
         // start node up in (Player.cpp:10469).
         TaxiNodesEntry const* const departure = sTaxiNodesStore.LookupEntry(fromNode);
         if (!departure)
-            return false;
+            return no("no flight point of its side is near it");
 
         // The creature that has to be walked to and talked to. Resolved
         // through the keyword TravelRoles already maps onto
@@ -21635,7 +21748,7 @@ private:
                          name, state.target, static_cast<uint32>(walkYards), fromNode,
                          OverseerDecisions::FlightMasterRefusalReason(boarding, fmEntry));
             }
-            return false;
+            return no("no flight master it can use answers for the nearest flight point");
         }
 
         // THE LEADER DOES NOT BOARD WHILE A FOLLOWER IS ON FOOT (#138), AND
@@ -21732,7 +21845,11 @@ private:
             // `continue`: the candidates only get further from the errand from
             // here on, so none of them can beat a walk either.
             if (toMaster + fromLanding + TRAVEL_FLIGHT_SAVING_YARDS >= walkYards)
+            {
+                if (!*state.noFlight)
+                    state.noFlight = "no flight point it knows beats the road";
                 break;
+            }
 
             // THIS TEAM'S ROUTE, NOT EVERYBODY'S (#501). Upstream's
             // sTravelNodeMap.FindTaxiPath is one BFS over both sides' network,
@@ -21770,6 +21887,7 @@ private:
             uint32 const unknownHop = scan.learnNode;
             if (scan.verdict == OverseerDecisions::TaxiRouteVerdict::LearnHop)
             {
+                state.noFlight = "it has not discovered a flight point on the route";
                 // SAID ONCE PER ERRAND. This is the report #68 asks for in
                 // place of a silent no-op, and it is the line that turns "they
                 // never fly" into "they never fly BECAUSE nobody has walked to
@@ -21834,6 +21952,7 @@ private:
 
             if (bot->GetMoney() < fare)   // Player.h, GetMoney
             {
+                state.noFlight = "it cannot pay the fare";
                 if (!state.flightSaid)
                 {
                     state.flightSaid = true;
@@ -21962,7 +22081,7 @@ private:
                              OverseerDecisions::PartyFlightBlock::UndiscoveredNode ||
                          plan.block == OverseerDecisions::PartyFlightBlock::NoRoute))
                         continue;
-                    return false;
+                    return no("its party cannot board together");
                 }
 
                 // EVERY PASSENGER BUT THE LEADER BOARDS HERE, and the leader
@@ -22017,6 +22136,7 @@ private:
             // NewRpgInfo.h:107. From here the errand belongs to upstream's
             // flight action until it lands or the leg's own backstop takes it
             // back.
+            state.noFlight = "";
             botAI->rpgInfo.ChangeToTravelFlight(fmEntry, fmPos, path);
             if (chasing != _dungeonEscorts.end() && chasing->second.catchUp)
                 chasing->second.flew = true;
@@ -22048,7 +22168,11 @@ private:
                      name, state.target, static_cast<uint32>(walkYards),
                      static_cast<uint32>(candidates.size()), fromNode);
         }
-        return false;
+        // The last candidate's own reason, when one gave it.
+        if (*state.noFlight)
+            return false;
+        return no(candidates.empty() ? "it knows no other flight point on that map"
+                                     : "no flight point it knows has a route it can fly");
     }
 
     // ONE STEP FROM WHAT A CHARACTER HOLDS TOWARD WHAT THE ROSTER SAYS (#27).
@@ -29285,6 +29409,93 @@ private:
                       : "it never took off, so it follows its leader again on foot");
     }
 
+    // ------------------------------- a far walker's flight (#1960) --
+    //
+    // A guild far walk that began without `new rpg` is lent it for its flight.
+    // The register is by name and not on the walk, because the walk can end
+    // while the loan is out: SettleFarFlightLoans takes back every loan whose
+    // leg is over, whatever ended it. See OverseerDecisions::ReadFarFlightLoan.
+    // World thread only, like the pending walks.
+    std::set<std::string> _farFlightLoans;
+
+    void LendFarFlight(std::string const& name, PlayerbotAI* botAI)
+    {
+        if (!botAI || CanBeSentToNpc(botAI))
+            return;
+        botAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
+        _farFlightLoans.insert(name);
+    }
+
+    // Takes the loan back now. Called on the ground, before the walk takes its
+    // hold again, so that the hold does not record the loan as the walker's own.
+    void TakeFarFlightLoanBack(std::string const& name, Player* bot, char const* why)
+    {
+        if (!_farFlightLoans.erase(name))
+            return;
+        // WHATEVER TOOK THE STRATEGY DURING THE LOAN OWES IT TO NOBODY: a hold,
+        // a revival, a hunt or a quest party begun meanwhile found it on and
+        // would hand it back for good.
+        auto const hold = HoldsInForce().find(name);
+        if (hold != HoldsInForce().end())
+        {
+            HoldRecord& record = hold->second;
+            record.removedNewRpg =
+                OverseerDecisions::SettleLoanInHold(
+                    {record.addedStay, record.removedFollow, record.removedNewRpg})
+                    .removedNewRpg;
+        }
+        auto const revival = _revivalHoldUntil.find(name);
+        if (revival != _revivalHoldUntil.end())
+            revival->second.second = false;
+        for (HuntState& hunt : _hunts)
+            if (hunt.character == name)
+                hunt.tookNewRpgOff = false;
+        for (QuestParty& party : _questParties)
+        {
+            if (party.leader == name)
+                party.leaderTookNewRpgOff = false;
+            auto const helper = party.helperHadNewRpg.find(name);
+            if (helper != party.helperHadNewRpg.end())
+                helper->second = false;
+        }
+        PlayerbotAI* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+        if (!botAI)
+            return;
+        if (CanBeSentToNpc(botAI))
+        {
+            botAI->rpgInfo.ChangeToIdle();
+            botAI->ChangeStrategy("-new rpg", BOT_STATE_NON_COMBAT);
+        }
+        LOG_INFO("module.overseer",
+                 "overseer: '{}' gives back the `new rpg` its far walk lent it for a flight - {} "
+                 "(#1960)",
+                 name, why);
+    }
+
+    // EVERY LOAN, EACH WALK POLL AND WHENEVER A WALK IS CANCELLED.
+    void SettleFarFlightLoans()
+    {
+        namespace D = OverseerDecisions;
+        std::set<std::string> const lent = _farFlightLoans;
+        for (std::string const& name : lent)
+        {
+            Player* const bot = ObjectAccessor::FindPlayerByName(name, false);
+            D::FarFlightLoanFacts facts;
+            facts.lent = true;
+            facts.online = bot != nullptr;
+            facts.inWorld = bot && bot->IsInWorld();
+            facts.inFlight = facts.inWorld && bot->IsInFlight();
+            for (MailWalkCheck const& check : _pendingMailWalks)
+                if (check.targetName == name && check.ev.travel.flightSince != 0)
+                    facts.legOpen = true;
+            D::FarFlightLoanStep const step = D::ReadFarFlightLoan(facts);
+            if (step == D::FarFlightLoanStep::Forget)
+                _farFlightLoans.erase(name);
+            else if (step == D::FarFlightLoanStep::GiveBack)
+                TakeFarFlightLoanBack(name, bot, "its walk ended during the flight leg");
+        }
+    }
+
     // IS THIS MEMBER'S RAID ASSEMBLING OR RESTAGING? The run walks every seat
     // to the door through the travel column during assembly, then holds them
     // quiet during restaging. The follow drive's catch-up (a second writer of
@@ -31901,14 +32112,14 @@ private:
     // IS THIS MEMBER SOMETHING ELSE'S THIS POLL, so that the roam neither
     // grants it nor takes its grant back (#1518)? Dead or in the air; held by
     // the module (a revival, a cast, a counter, the too-far hold); lent
-    // `new rpg` to board its leader's flight, which the loan takes back on
-    // landing; hunting, or in a quest party, each of which took `new rpg` off
+    // `new rpg` to board its leader's flight or for its far walk's (#1960),
+    // which the loan takes back on landing; hunting, or in a quest party, each of which took `new rpg` off
     // on purpose and hands it back when it ends. The last two are not in the
     // hold register, so they are asked by name.
     bool RoamOwnedElsewhere(Player* bot, std::string const& name) const
     {
         if (!bot->IsAlive() || bot->IsInFlight() || HeldAfterRevival(name) || HeldStill(name) ||
-            _flightLoans.count(name) != 0)
+            _flightLoans.count(name) != 0 || _farFlightLoans.count(name) != 0)
             return true;
         for (HuntState const& hunt : _hunts)
             if (hunt.character == name)
@@ -56879,6 +57090,8 @@ private:
         time_t jobTouched{0};
         time_t jobGoneSince{0};
         uint32 jobSteps{0};
+        // Where the job stood on the last poll that could read it (#1960).
+        OverseerDecisions::CrossPlace jobPlace;
         uint32 jobWalks{0};
         uint32 jobFineSteps{0};
         bool jobSaidForeignWalk{false};
@@ -57495,6 +57708,7 @@ private:
         uint32 const row = found->second.jobRow;
         uint32 const destination = found->second.crossingDestinationMap;
         uint32 const steps = found->second.jobSteps;
+        OverseerDecisions::CrossPlace const place = found->second.jobPlace;
         bool const resumeClassTrainerWalk = found->second.classTrainerWalk;
         uint32 const classTrainerSpawn = found->second.classTrainerSpawn;
         std::string const classTrainerCommand = found->second.classTrainerCommand;
@@ -57549,16 +57763,14 @@ private:
             end == OverseerDecisions::CrossEnd::Arrived    ? "applied"
             : end == OverseerDecisions::CrossEnd::TimedOut ? "unchanged"
                                                            : "error";
-        WriteCommandRow(row,
-                        status,
-                        shown,
-                        OverseerDecisions::CrossResultJson(end, reason, retry, destination, steps),
-                        "verifying",
-                        true);
+        std::string const json =
+            end == OverseerDecisions::CrossEnd::TimedOut
+                ? OverseerDecisions::CrossTimeoutJson(reason, retry, destination, steps, place)
+                : OverseerDecisions::CrossResultJson(end, reason, retry, destination, steps);
+        WriteCommandRow(row, status, shown, json, "verifying", true);
         LOG_INFO("module.overseer",
-                 "overseer: cross-to-map {} for '{}' ends {} after {} polls{}{}", row, name,
-                 OverseerDecisions::CrossEndWord(end), steps, reason.empty() ? "" : ": ",
-                 reason);
+                 "overseer: cross-to-map {} for '{}' ends {} after {} polls: {}", row, name,
+                 OverseerDecisions::CrossEndWord(end), steps, json);
         EndLoneCrossing(name, "its cross-to-map row has ended");
     }
 
@@ -57577,7 +57789,12 @@ private:
                 ++it;
         }
         if (had)
+        {
+            // Before the crossing takes its own hold, which would record a lent
+            // `new rpg` as the member's (#1960).
+            SettleFarFlightLoans();
             ReleaseHold(name, p, why, MAIL_WALK_HOLD_VERB);
+        }
     }
 
     // THE JOB'S OWN CLOCKS, each poll: the row's lease kept alive, the backstop,
@@ -57803,6 +58020,7 @@ private:
         memo.holdSaidAt = 0;
         memo.jobStart = std::time(nullptr);
         memo.jobSteps = 0;
+        memo.jobPlace = OverseerDecisions::CrossPlace{};
         memo.jobWalks = 0;
         memo.jobFineSteps = 0;
         memo.jobSaidForeignWalk = false;
@@ -58029,6 +58247,12 @@ private:
         limits.fetchWaitSeconds = CROSSING_FETCH_WAIT_SECONDS;
         OverseerDecisions::CrossingStep const step =
             OverseerDecisions::ReadCrossing(route.world, route.members, limits);
+
+        memo.jobPlace.leg = step.leg;
+        memo.jobPlace.berthYards =
+            route.world.berthKnown && p->GetMapId() == memo.crossingOriginMap
+                ? p->GetExactDist2d(route.berthX, route.berthY)
+                : -1.f;
 
         // A JOB'S WALK TO THE BERTH ENDS THE MOMENT THE CROSSING STOPS ASKING
         // FOR IT: the walk's own hold is another verb's, and the crossing's
@@ -71714,6 +71938,7 @@ private:
         // ...and the mailbox walks, which are driven as well as judged: each
         // poll reads where the walker is and hands it its next leg (#569).
         ResolveMailWalks(sincePollMs);
+        SettleFarFlightLoans();
 
         // ...and the guild coordinator's finder runs, which are driven from
         // the queue to the end of the run and hold their row until then.
@@ -90492,6 +90717,10 @@ private:
         TravelAimBook::TravelState travel;
         bool flightAskedThisStretch{false};
         uint32 flightLegs{0};
+        // Whether the walk has said how its flight question came out, and why it
+        // was last given no flight; "" while none was refused (#1960).
+        bool flightAnswered{false};
+        char const* noFlight{""};
         uint32 mountTries{0};
         time_t lastMountTry{0};
         // THE COMBAT PAUSE (#633): the fighting so far, how many fights, and
@@ -90671,6 +90900,7 @@ private:
         o << ",\"far\":" << (ev.far ? "true" : "false");
         if (ev.far)
             o << ",\"flights\":" << ev.flightLegs
+              << ",\"no_flight\":" << J(ev.noFlight)
               << ",\"mount_tries\":" << ev.mountTries
               << ",\"route_points\":" << ev.travel.route.size();
         o << ",\"combat_ms\":" << ev.combatMs << ",\"pauses\":" << ev.pauses;
@@ -92438,14 +92668,11 @@ private:
                 spotOf.push_back(i);
             }
         }
-        if (!spots.empty())
-        {
-            std::vector<NearbyThreat> threats;
-            HostileSpawnsNearEach(who, ev.mapId, spots, TRAVEL_THREAT_RADIUS, 0, true, threats);
-            for (std::size_t s = 0; s < threats.size(); ++s)
-                if (threats[s].count)
-                    candidates[spotOf[s]].otherSidesGround = true;
-        }
+        std::vector<NearbyThreat> threats;
+        OtherSidesDestinations(who, ev.mapId, spots, TRAVEL_THREAT_RADIUS, threats);
+        for (std::size_t s = 0; s < threats.size(); ++s)
+            if (threats[s].count)
+                candidates[spotOf[s]].otherSidesGround = true;
 
         D::MailboxChoice const choice = D::ChooseNearestMailbox(
             candidates, ev.fromX, ev.fromY, ev.fromZ, ev.capYards);
@@ -92453,6 +92680,7 @@ private:
         if (choice.index < 0)
         {
             ev.startYards = choice.yards;
+            SayWhoHoldsTheNearest(who, id, noun, spots, threats);
             return refuse(choice.error);
         }
 
@@ -92706,6 +92934,73 @@ private:
         return true;
     }
 
+    // THE FLIGHT LOGIC'S TURN, the roster's ConsiderFlight and nothing else:
+    // known taxi nodes only, every hop of the route known, the fare in the
+    // purse, and a flight only where it beats the road. Upstream's flight action
+    // needs `new rpg`, which the hold took, so the hold comes off for the ask and
+    // goes back on if nothing is boarded. A walker that had none to give back is
+    // lent it (#1960). A walk that gets no flight says why, once per ask, and
+    // the row carries the last reason.
+    enum class FlightTurn : uint8
+    {
+        Walks,
+        Flies,
+        HeldByAnother,
+    };
+    FlightTurn OfferFarWalkFlight(MailWalkCheck& check, Player* bot, PlayerbotAI* botAI)
+    {
+        namespace D = OverseerDecisions;
+        MailWalkEvidence& ev = check.ev;
+        D::FarWalkFlightFacts flight;
+        flight.far = ev.far;
+        flight.askedThisStretch = ev.flightAskedThisStretch;
+        flight.grouped = bot->GetGroup() != nullptr;
+        flight.yardsToGo = ev.nowYards;
+        flight.flights = ev.travel.flights;
+        if (!botAI || !D::FarWalkMayAskFlight(flight))
+        {
+            char const* const wall = D::FarWalkFlightRefusal(flight);
+            if (*wall && !ev.flightAnswered)
+            {
+                ev.flightAnswered = true;
+                ev.noFlight = wall;
+                LOG_INFO("module.overseer",
+                         "overseer: guild far walk {} - '{}' is offered no flight to '{}', "
+                         "{:.0f} yards off: {} (#1960)",
+                         check.id, check.targetName, ev.mailboxName, ev.nowYards, wall);
+            }
+            return FlightTurn::Walks;
+        }
+
+        ev.flightAskedThisStretch = true;
+        ev.flightAnswered = true;
+        ReleaseHold(check.targetName, bot, "the far walk offers the flight logic its turn",
+                    MAIL_WALK_HOLD_VERB);
+        LendFarFlight(check.targetName, botAI);
+        bool const lent = _farFlightLoans.count(check.targetName) != 0;
+        WorldPosition const destination(ev.mapId, ev.boxX, ev.boxY, ev.boxZ);
+        if (ConsiderFlight(check.targetName, bot, botAI, destination, ev.nowYards, ev.travel))
+        {
+            ++ev.flightLegs;
+            LOG_INFO("module.overseer",
+                     "overseer: guild far walk {} - '{}' flies toward '{}', {:.0f} yards off{}: "
+                     "upstream's flight action carries it to the flight master and aboard, and "
+                     "the walk takes it back when it lands (#633)",
+                     check.id, check.targetName, ev.mailboxName, ev.nowYards,
+                     lent ? ", with `new rpg` lent for it" : "");
+            return FlightTurn::Flies;
+        }
+        ev.noFlight = ev.travel.noFlight;
+        TakeFarFlightLoanBack(check.targetName, bot, "no flight was issued");
+        if (!RetakeWalkHold(bot, ev))
+            return FlightTurn::HeldByAnother;
+        LOG_INFO("module.overseer",
+                 "overseer: guild far walk {} - '{}' has no flight to '{}', {:.0f} yards off: "
+                 "{}; it goes on by road (#633)",
+                 check.id, check.targetName, ev.mailboxName, ev.nowYards, ev.noFlight);
+        return FlightTurn::Walks;
+    }
+
     // WHERE A WALK IS DRIVEN AND ANSWERED. Every poll: read where the walker
     // is, judge it, and either hand it its next leg or end the row.
     //
@@ -92945,6 +93240,7 @@ private:
                 ev.bestYards = ev.nowYards;
                 ev.sinceProgressMs = 0;
                 ev.groundRefusals = 0;
+                TakeFarFlightLoanBack(check.targetName, bot, "its flight leg is over");
                 if (!RetakeWalkHold(bot, ev))
                 {
                     char const* const reason =
@@ -92984,51 +93280,19 @@ private:
                 {
                     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
 
-                    // THE FLIGHT LOGIC'S TURN, the roster's ConsiderFlight and
-                    // nothing else: known taxi nodes only, every hop of the route
-                    // known, the fare in the purse, and a flight only where it
-                    // beats the road. Upstream's flight action needs `new rpg`,
-                    // which the hold took, so the hold comes off for the ask and
-                    // goes back on if nothing is boarded.
-                    D::FarWalkFlightFacts flight;
-                    flight.far = true;
-                    flight.askedThisStretch = ev.flightAskedThisStretch;
-                    flight.carriesNewRpg = ev.hold.tookNewRpg;
-                    flight.grouped = bot->GetGroup() != nullptr;
-                    flight.yardsToGo = ev.nowYards;
-                    flight.flights = ev.travel.flights;
-                    if (botAI && D::FarWalkMayAskFlight(flight))
+                    FlightTurn const turn = OfferFarWalkFlight(check, bot, botAI);
+                    if (turn == FlightTurn::Flies)
                     {
-                        ev.flightAskedThisStretch = true;
-                        ReleaseHold(check.targetName, bot,
-                                    "the far walk offers the flight logic its turn",
-                                    MAIL_WALK_HOLD_VERB);
-                        WorldPosition const destination(ev.mapId, ev.boxX, ev.boxY, ev.boxZ);
-                        if (ConsiderFlight(check.targetName, bot, botAI, destination,
-                                           ev.nowYards, ev.travel))
-                        {
-                            ++ev.flightLegs;
-                            LOG_INFO("module.overseer",
-                                     "overseer: guild far walk {} - '{}' flies toward '{}', "
-                                     "{:.0f} yards off: upstream's flight action carries it to "
-                                     "the flight master and aboard, and the walk takes it back "
-                                     "when it lands (#633)",
-                                     check.id, check.targetName, ev.mailboxName, ev.nowYards);
-                            still.push_back(check);
-                            continue;
-                        }
-                        if (!RetakeWalkHold(bot, ev))
-                        {
-                            char const* const reason =
-                                D::WalkRefusalFor(ev.goal, D::MailWalkRefusal::HeldByAnother);
-                            ev.reachedName.clear();
-                            finish("error", reason, "abandoned");
-                            continue;
-                        }
-                        LOG_INFO("module.overseer",
-                                 "overseer: guild far walk {} - '{}' has no flight that beats "
-                                 "the road to '{}', {:.0f} yards off; it goes on by road (#633)",
-                                 check.id, check.targetName, ev.mailboxName, ev.nowYards);
+                        still.push_back(check);
+                        continue;
+                    }
+                    if (turn == FlightTurn::HeldByAnother)
+                    {
+                        char const* const reason =
+                            D::WalkRefusalFor(ev.goal, D::MailWalkRefusal::HeldByAnother);
+                        ev.reachedName.clear();
+                        finish("error", reason, "abandoned");
+                        continue;
                     }
 
                     // THE ROAD ITSELF, after the flight logic's turn (2026-10-10).
@@ -94971,9 +95235,10 @@ private:
     // does about it is DeathLoopHoldStepFor. The lever is `new rpg`, the
     // strategy whose status picks the bot's next grind spot, camp or wander,
     // taken off with its status set idle as the dungeon run's hold does it.
-    // Strategies are not saved across a logout at the pinned playerbots
-    // (PlayerbotAI::ResetStrategies leaves the load commented out), so a roll
-    // or a relog can only ever hand the strategy back, never keep it off.
+    // A relog hands the strategy back, except to a character with a saved list
+    // (playerbots_db_store): upstream saves the live strategies on every `nc` or
+    // `co` command and loads them at login, so a command that lands while a hold
+    // has `new rpg` off keeps it off across every restart (#1960).
     //
     // The flag rows are read off overseer_bridge_memo every poll, async; the
     // hold is applied when they arrive. A world whose bridge has not created
@@ -95151,7 +95416,10 @@ private:
             facts.follower = !LeadsItsParty(p) || IsStandinGuest(name);
             D::DeathLoopHoldWhy const why = D::DeathLoopHoldReason(facts);
             bool const carries = ai->HasStrategy("new rpg", BOT_STATE_NON_COMBAT);
-            bool const otherHold = HeldStill(name) || HeldAfterRevival(name) || HuntsNow(name);
+            // A far walker's flight counts as one: this rule would take the lent
+            // strategy back before the walker is aboard (#1960).
+            bool const otherHold = HeldStill(name) || HeldAfterRevival(name) || HuntsNow(name) ||
+                                   _farFlightLoans.count(name) != 0;
             switch (D::DeathLoopHoldStepFor(why, tookItOff, carries, otherHold))
             {
                 case D::DeathLoopHoldStep::TakeOff:

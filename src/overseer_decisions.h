@@ -24196,7 +24196,8 @@ char const* MailWalkGate(MailWalkGateFacts const& facts);
 
 // One spawned mailbox on the character's map, as the adapter read it from the
 // world's gameobject spawns. `otherSidesGround` is true when the other
-// faction's people stand within threat range of it.
+// faction's people stand within threat range of it and the walker's own side
+// does not hold the place (DestinationIsTheOtherSides).
 struct MailboxCandidate
 {
     float x{0.f};
@@ -24204,6 +24205,22 @@ struct MailboxCandidate
     float z{0.f};
     bool otherSidesGround{false};
 };
+
+// A TOWN OF THE WALKER'S OWN SIDE IS NOT THE OTHER SIDE'S GROUND FOR A FEW OF
+// THEIR PEOPLE IN IT (#1962). Level 48 Alliance miners stand all over Stonard,
+// among grunts of level 65, and closed every class trainer there to the Horde.
+// The town is held when at least OWN_TOWN_DEFENDERS of the walker's own side's
+// fighters, standing as near the destination, are OWN_TOWN_LEVELS_ABOVE or more
+// over the strongest of the others: ten levels is where this module's own
+// `??` rule stops calling a fight a fight.
+constexpr uint32_t OWN_TOWN_DEFENDERS = 2;
+constexpr uint32_t OWN_TOWN_LEVELS_ABOVE = 10;
+
+// Whether a destination is the other side's ground: `others` of their people
+// stand by it, the strongest of level `strongestOther`, and `ownFighters` are
+// the levels of the walker's own side's fighters standing as near.
+bool DestinationIsTheOtherSides(uint32_t others, uint32_t strongestOther,
+                                std::vector<uint32_t> const& ownFighters);
 
 struct MailboxChoice
 {
@@ -25321,6 +25338,10 @@ struct HoldDebt
     bool removedNewRpg{false};
 };
 HoldDebt HandRevivalDebtOn(HoldDebt inForce, bool revivalLed, bool hasMaster);
+// A hold placed on a walker while it had `new rpg` on loan took the loan and
+// recorded it as the walker's own. Once the loan is over it owes everything it
+// took but that (#1960).
+HoldDebt SettleLoanInHold(HoldDebt inForce);
 
 // A QUEST PARTY THAT ENDS UNDER A HOLD HANDS ITS DEBT ON THE SAME WAY (#1965).
 // Forming took `new rpg` off the leader, so a walk it was sent on after that
@@ -25421,19 +25442,51 @@ bool FarWalkShouldMount(FarWalkMountFacts const& facts);
 // SHOULD THE WALK OFFER THE ROSTER'S FLIGHT LOGIC A TURN THIS POLL? Only a far
 // walk, only once per stretch on the ground (set off, or landed), only while
 // FAR_WALK_FLIGHT_MIN_YARDS or more is still to go and FAR_WALK_FLIGHTS_MAX is
-// not spent, and only for a walker upstream's flight action can carry: one that
-// carries `new rpg` once its hold is lifted, and is in no group (a party flight
-// is the roster's, and boards everybody in the group).
+// not spent, and only for a walker in no group (a party flight is the roster's,
+// and boards everybody in the group). Whether the walker carries `new rpg` is
+// not asked: one that does not is lent it for the flight (#1960).
 struct FarWalkFlightFacts
 {
     bool far{false};
     bool askedThisStretch{false};
-    bool carriesNewRpg{false};
     bool grouped{false};
     float yardsToGo{0.f};
     uint32_t flights{0};
 };
 bool FarWalkMayAskFlight(FarWalkFlightFacts const& facts);
+// Why this walk is not offered a flight, for the walk to say once; "" when no
+// fact here stands in the way.
+char const* FarWalkFlightRefusal(FarWalkFlightFacts const& facts);
+
+// A FAR WALKER IS LENT `new rpg` FOR ITS FLIGHT (#1960). Upstream's flight
+// action needs the strategy, and a walk that began without it (the death loop
+// hold had taken it, or a saved strategy list had lost it) was never offered a
+// flight: 85 such walks in a day on the dev realm took 0 flights and 8 of them
+// arrived, against 125 of 227 that began with it. What becomes of the loan each
+// poll, whatever became of the walk:
+//
+//   Keep      not lent, the walk's flight leg is still open, the rider is in
+//             the air, or it is between maps and cannot be read.
+//   GiveBack  the leg is over and the walker is on the ground: take it off.
+//   Forget    the walker logged out. Its next login builds its strategies anew,
+//             so there is nothing left to take off.
+//
+// A realm restart is a logout of everybody: the loans are kept in memory only.
+struct FarFlightLoanFacts
+{
+    bool lent{false};
+    bool online{false};
+    bool inWorld{false};
+    bool legOpen{false};
+    bool inFlight{false};
+};
+enum class FarFlightLoanStep : std::uint8_t
+{
+    Keep,
+    GiveBack,
+    Forget,
+};
+FarFlightLoanStep ReadFarFlightLoan(FarFlightLoanFacts const& facts);
 
 // ------------------------------------- a far walk reads its road (2026-10-10) --
 //
@@ -32186,7 +32239,8 @@ char const* PartyEndsWord(PartyEnds ends);
 //
 // THE ROW'S RESULT (JSON, written when the crossing ends, or at once on a
 // refusal): {"outcome":"arrived"|"refused"|"timeout","reason":"...",
-// "retry":true|false,"map":<destination map>,"steps":<drive polls spent>}.
+// "retry":true|false,"map":<destination map>,"steps":<drive polls spent>}. A
+// timeout adds "phase":"<CrossPhaseWord>","berth_yards":<yards>|null (#1960).
 constexpr char CROSS_VERB[] = "cross-to-map";
 
 // THE SAME-MAP RIDE (the Undercity to Grom'gol zeppelin, which never leaves
@@ -32378,6 +32432,21 @@ char const* CrossEndWord(CrossEnd end);
 // The row's result JSON (see the grammar above).
 std::string CrossResultJson(CrossEnd end, std::string const& reason, bool retry,
                             std::uint32_t map, unsigned steps);
+
+// WHERE A CROSSING STOOD WHEN ITS TIME RAN OUT (#1960): the leg last read, and
+// the yards to the berth, negative when they could not be read (another map, or
+// no berth known).
+struct CrossPlace
+{
+    CrossingLeg leg{CrossingLeg::Unknown};
+    float berthYards{-1.f};
+};
+// "on the way to the berth", "waiting at the berth", "aboard", "ashore", or
+// "not known".
+char const* CrossPhaseWord(CrossingLeg leg);
+// CrossResultJson for a crossing that ran out of time, with that place.
+std::string CrossTimeoutJson(std::string const& reason, bool retry, std::uint32_t map,
+                             unsigned steps, CrossPlace const& place);
 
 // ------------------------------------ a hunt at a spawn (class quest kills) --
 //
