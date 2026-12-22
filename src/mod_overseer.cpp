@@ -36379,7 +36379,9 @@ private:
         // Remember where this landing was made (#1936): if the character
         // reads off the mesh here, its episode began with this module's own
         // set-down, and the stall recovery's hearth rung must not answer it.
-        _airborneSetDowns[LowerName(name)] = {bot->GetPositionX(), bot->GetPositionY()};
+        // When, too (#1952): that refusal ends once the stand is old.
+        _airborneSetDowns[LowerName(name)] = {bot->GetPositionX(), bot->GetPositionY(),
+                                              static_cast<std::int64_t>(std::time(nullptr))};
         return true;
     }
 
@@ -44052,14 +44054,15 @@ private:
             auto const setDown = _airborneSetDowns.find(lowered);
             if (setDown != _airborneSetDowns.end())
             {
-                if (footing != OverseerDecisions::StallFooting::OffMesh)
+                using Reading = OverseerDecisions::AirborneSetDownReading;
+                Reading const read = OverseerDecisions::ReadAirborneSetDown(
+                    setDown->second, footing, bot->GetPositionX(), bot->GetPositionY(), limits);
+                if (read == Reading::Clear)
                     _airborneSetDowns.erase(setDown);
                 else
                 {
-                    float const dx = bot->GetPositionX() - setDown->second.first;
-                    float const dy = bot->GetPositionY() - setDown->second.second;
-                    facts.offMeshFromAirborneSetDown =
-                        dx * dx + dy * dy <= limits.movedResetYards * limits.movedResetYards;
+                    facts.offMeshFromAirborneSetDown = read == Reading::Stands;
+                    facts.airborneSetDownAt = setDown->second.at;
                 }
             }
         }
@@ -44067,13 +44070,16 @@ private:
         OverseerDecisions::StallRecoveryVerdict const verdict =
             OverseerDecisions::StallRecoveryStep(state, facts, limits);
 
-        // THE READING, every release.
-        if (footing == OverseerDecisions::StallFooting::OffMesh)
+        // THE READING, every release until the recovery's bound is passed and
+        // then once an hour: past it the rung lines below say what is done.
+        if (footing == OverseerDecisions::StallFooting::OffMesh && verdict.sayReading)
             LOG_WARN("module.overseer",
                      "overseer: '{}' {} and the server finds no "
                      "navigation polygon at its feet ({}): it is standing OFF THE MESH at map "
-                     "{} ({:.1f}, {:.1f}, {:.1f}), path type {} toward the aim. Release {} of "
-                     "{} (and {}s) before the one bounded recovery (#188)",
+                     "{} ({:.1f}, {:.1f}, {:.1f}), path type {} toward the aim. Release {}, "
+                     "{}s into this stand; the one bounded recovery needs {} releases and {}s, "
+                     "or {}s standing still (#188), and once it is due this line is said at "
+                     "most once an hour",
                      name, released,
                      polygon ? "nearest one " + std::to_string(static_cast<int>(
                                                     reading.nearestPolygonYards)) +
@@ -44083,9 +44089,10 @@ private:
                                    " yards",
                      static_cast<uint32>(bot->GetMapId()), bot->GetPositionX(),
                      bot->GetPositionY(), bot->GetPositionZ(), static_cast<uint32>(type),
-                     verdict.releases, limits.releases,
-                     static_cast<uint32>(limits.seconds));
-        else
+                     verdict.releases, static_cast<uint32>(verdict.standSeconds),
+                     limits.releases, static_cast<uint32>(limits.seconds),
+                     static_cast<uint32>(limits.stillSeconds));
+        else if (footing != OverseerDecisions::StallFooting::OffMesh)
             LOG_INFO("module.overseer",
                      "overseer: '{}' {} and stands {} (polygon "
                      "{:.1f} yards from its feet, path type {} toward the aim)",
@@ -44120,7 +44127,7 @@ private:
                          "computed, because {}. No coordinate is written here and no teleport "
                          "is made. Once per streak",
                          name, verdict.releases,
-                         static_cast<uint32>(limits.seconds),
+                         static_cast<uint32>(verdict.standSeconds),
                          reading.nearestPolygonYards, verdict.reason);
                 return true;
             }
@@ -44146,7 +44153,7 @@ private:
                          "map at ({:.1f}, {:.1f}, {:.1f}), because {}. No teleport is written "
                          "and no map is changed. Once per streak",
                          name, verdict.releases,
-                         static_cast<uint32>(limits.seconds), bot->m_homebindX,
+                         static_cast<uint32>(verdict.standSeconds), bot->m_homebindX,
                          bot->m_homebindY, bot->m_homebindZ, verdict.reason);
                 return true;
             }
@@ -95683,12 +95690,13 @@ private:
     // World thread only, like the rest of this loop; a restart forgets it,
     // which costs one fresh five-second window.
     std::map<std::string, OverseerDecisions::AirborneGuardState> _airborne;
-    // Where the airborne guard last set a character down (#1936), per lowered
-    // name. The stall recovery reads it to know an off-mesh episode began
-    // with a landing this module made; a footing reading back on the mesh
-    // clears it. World thread only, and a restart forgets it, which costs
-    // the guard for one episode and no correctness.
-    std::map<std::string, std::pair<float, float>> _airborneSetDowns;
+    // Where and when the airborne guard last set a character down (#1936,
+    // #1952), per lowered name. The stall recovery reads it to know an
+    // off-mesh episode began with a landing this module made, and how old
+    // that landing is; a footing reading back on the mesh clears it. World
+    // thread only, and a restart forgets it, which costs the guard for one
+    // episode and no correctness.
+    std::map<std::string, OverseerDecisions::AirborneSetDown> _airborneSetDowns;
 
     // Names currently proven below the world. This is a world-thread-only
     // publication between terrain recovery and the travel/quest/dungeon

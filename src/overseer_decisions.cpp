@@ -1485,6 +1485,19 @@ char const* StallFootingName(StallFooting footing)
     return "unknown";
 }
 
+AirborneSetDownReading ReadAirborneSetDown(AirborneSetDown const& landing,
+                                           StallFooting footing, float x, float y,
+                                           StallRecoveryLimits const& limits)
+{
+    if (footing != StallFooting::OffMesh)
+        return AirborneSetDownReading::Clear;
+    float const dx = x - landing.x;
+    float const dy = y - landing.y;
+    return dx * dx + dy * dy <= limits.movedResetYards * limits.movedResetYards
+               ? AirborneSetDownReading::Stands
+               : AirborneSetDownReading::Elsewhere;
+}
+
 StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
                                        StallRecoveryFacts const& facts,
                                        StallRecoveryLimits const& limits)
@@ -1498,6 +1511,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
         state.since = 0;
         state.escalated = false;
         state.refusalSaidAt = 0;
+        state.readingSaidAt = 0;
         state.stillSince = 0;
         state.stillRule = false;
         if (facts.footing == StallFooting::OnMeshDisconnected &&
@@ -1525,6 +1539,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
         state.anchorY = facts.y;
         state.escalated = false;
         state.refusalSaidAt = 0;
+        state.readingSaidAt = 0;
         state.stillSince = 0;
     }
     state.stillRule = facts.stillRule;
@@ -1541,9 +1556,17 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
     ++state.offMeshReleases;
     state.lastReleaseAt = facts.now;
     verdict.releases = state.offMeshReleases;
+    verdict.standSeconds = facts.now - state.since;
     bool const stoodStill = facts.stillRule && facts.now - state.stillSince >= limits.stillSeconds;
-    if (state.escalated || state.offMeshReleases < limits.releases ||
-        (facts.now - state.since < limits.seconds && !stoodStill))
+    if (state.offMeshReleases < limits.releases ||
+        (verdict.standSeconds < limits.seconds && !stoodStill))
+        return verdict;
+    // PAST THE BOUND, whether or not a rung is taken below.
+    verdict.sayReading =
+        state.readingSaidAt == 0 || facts.now - state.readingSaidAt >= limits.saySeconds;
+    if (verdict.sayReading)
+        state.readingSaidAt = facts.now;
+    if (state.escalated)
         return verdict;
 
     if (facts.nearestPolygonYards >= 0.f && facts.nearestPolygonYards <= limits.nearestMeshYards &&
@@ -1571,10 +1594,14 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
     // one - the test the bridge's strand-hearth decision already applies to
     // its own stone, and the one this ladder never applied to its. And an
     // episode that began with the airborne guard's set-down is a landing
-    // this module made: the stone is not how it is answered. Either refusal
-    // leaves the escalation unspent, so the streak stays armed and the walk
-    // rung stays available on a later reading.
-    char const* ownRefusal = nullptr;
+    // this module made: the stone is not how a fresh one is answered, and
+    // after limits.seconds at the spot it is (#1952). Either refusal leaves
+    // the escalation unspent, so the streak stays armed and the walk rung
+    // stays available on a later reading.
+    std::string ownRefusal;
+    bool const landingIsYoung =
+        facts.offMeshFromAirborneSetDown &&
+        facts.now - std::max(state.since, facts.airborneSetDownAt) < limits.seconds;
     bool const stoneAvailable = hearthVerdict.action == PlaneHearthAction::Hearth;
     if (stoneAvailable)
     {
@@ -1589,16 +1616,23 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
                              "than where it stands, so the stone would restart the "
                              "family's split rather than end the stall";
         }
-        if (!ownRefusal && facts.offMeshFromAirborneSetDown)
+        if (ownRefusal.empty() && landingIsYoung)
             ownRefusal = "it is off the mesh where the airborne guard set it down, "
-                         "and a landing this module made does not start the stone";
+                         "and a landing this module made does not start the stone "
+                         "until the stand is " +
+                         std::to_string(limits.seconds) + "s old";
     }
-    if (stoneAvailable && !ownRefusal)
+    if (stoneAvailable && ownRefusal.empty())
     {
         state.escalated = true;
         verdict.action = StallRecoveryAction::Hearth;
         verdict.reason = "no safe polygon within reach to walk to, and its hearthstone is "
                          "ready and bound on this map";
+        if (facts.offMeshFromAirborneSetDown)
+            verdict.reason += "; the airborne guard set it down here, and the stand is past "
+                              "the " +
+                              std::to_string(limits.seconds) +
+                              "s for which that landing refuses the stone";
         return verdict;
     }
     if (state.refusalSaidAt == 0 || facts.now - state.refusalSaidAt >= limits.saySeconds)
@@ -1606,7 +1640,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
         state.refusalSaidAt = facts.now;
         verdict.action = StallRecoveryAction::SayNoRecovery;
         verdict.reason = std::string("no safe polygon within reach to walk to, and ") +
-                         (ownRefusal ? std::string(ownRefusal) : hearthVerdict.reason);
+                         (ownRefusal.empty() ? hearthVerdict.reason : ownRefusal);
     }
     return verdict;
 }

@@ -1706,6 +1706,9 @@ struct StallRecoveryState
     bool escalated{false};
     std::int64_t unreachableSaidAt{0};
     std::int64_t refusalSaidAt{0};
+    // When the reading was last said past the bound (StallRecoveryVerdict::
+    // sayReading).
+    std::int64_t readingSaidAt{0};
     // When the idle check last said "read it now" (StallRecoveryIdleDue).
     std::int64_t idleReadAt{0};
     // The quick rule: where and since when the walker has stood still, and
@@ -1748,10 +1751,19 @@ struct StallRecoveryFacts
     // THE EPISODE BEGAN WITH THIS MODULE'S OWN AIRBORNE SET-DOWN (#1936).
     // The guard's remedy set is closed and writes no coordinate (#188), so a
     // landing it made can be off the mesh through no fault of the walker.
-    // While this stands, the hearth rung is refused for the episode: a
-    // landing the module made never starts the stone. The walk rung is not
-    // refused: it moves the walker the few yards back onto the mesh.
+    // While this stands and the stand is YOUNG, the hearth rung is refused: a
+    // landing the module has just made does not start the stone. Once the
+    // stand has lasted StallRecoveryLimits::seconds it no longer refuses
+    // (#1952): a walker that cannot walk never gives the on-mesh reading that
+    // clears the record, so without an end the refusal held it for ever. The
+    // walk rung is never refused: it moves the walker the few yards back onto
+    // the mesh.
     bool offMeshFromAirborneSetDown{false};
+    // When that landing was made. The stand's age is counted from the later of
+    // this and the start of the streak: a streak left behind by a walker that
+    // flew off is still on record when it is set down at the same spot again,
+    // and that landing is new however old the streak is.
+    std::int64_t airborneSetDownAt{0};
     // Ask for the quick rule (StallRecoveryLimits::stillSeconds). Off by
     // default so a caller that does not track a standing walker keeps the
     // hour-long bound alone.
@@ -1781,7 +1793,36 @@ struct StallRecoveryVerdict
     StallRecoveryAction action{StallRecoveryAction::Backoff};
     std::string reason;
     std::uint32_t releases{0};
+    // How long the walker has been off the mesh at this spot.
+    std::int64_t standSeconds{0};
+    // Whether the reading is worth a line. True for every release until the
+    // recovery's bound is passed, then at most once per saySeconds: past the
+    // bound the same line on every release says nothing new.
+    bool sayReading{true};
 };
+
+// WHERE AND WHEN THE AIRBORNE GUARD SET A CHARACTER DOWN, and what a footing
+// reading makes of that record. Clear: the feet are back on the mesh, so the
+// episode is over and the caller forgets the record. Stands: off the mesh
+// within movedResetYards of the landing. Elsewhere: off the mesh somewhere
+// else, so the landing does not explain this stand.
+struct AirborneSetDown
+{
+    float x{0.f};
+    float y{0.f};
+    std::int64_t at{0};
+};
+
+enum class AirborneSetDownReading : std::uint8_t
+{
+    Clear,
+    Stands,
+    Elsewhere,
+};
+
+AirborneSetDownReading ReadAirborneSetDown(AirborneSetDown const& landing,
+                                           StallFooting footing, float x, float y,
+                                           StallRecoveryLimits const& limits);
 
 StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
                                        StallRecoveryFacts const& facts,

@@ -20,6 +20,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <string>
 
 using namespace OverseerDecisions;
 
@@ -67,7 +68,9 @@ struct Tally
 {
     int hearths{0};
     int refusalsSaid{0};
+    int readingsSaid{0};
     std::int64_t firstHearthAt{0};
+    std::string hearthReason;
 };
 
 Tally Replay(StallRecoveryState& s, StallRecoveryFacts f, int releases)
@@ -77,12 +80,17 @@ Tally Replay(StallRecoveryState& s, StallRecoveryFacts f, int releases)
     {
         f.now = LANDED + i * BETWEEN_RELEASES;
         StallRecoveryVerdict const v = StallRecoveryStep(s, f, LIM);
+        if (v.sayReading)
+            ++tally.readingsSaid;
         if (v.action == StallRecoveryAction::SayNoRecovery)
             ++tally.refusalsSaid;
         if (v.action == StallRecoveryAction::Hearth)
         {
             if (tally.hearths == 0)
+            {
                 tally.firstHearthAt = f.now;
+                tally.hearthReason = v.reason;
+            }
             ++tally.hearths;
         }
     }
@@ -109,6 +117,69 @@ void AnOldStandHearthsOnce()
           t.firstHearthAt != 0 && t.firstHearthAt < LANDED + HOUR + BETWEEN_RELEASES);
     Check("the recorded stand: the refusal is said once, before the hour",
           t.refusalsSaid == 1);
+    // The line that says the stand is old enough is the hearth's own reason,
+    // and the hearth comes once.
+    Check("the recorded stand: the line says the bound the landing has passed",
+          t.hearthReason.find("the airborne guard set it down here") != std::string::npos &&
+              t.hearthReason.find("past the 3600s") != std::string::npos);
+}
+
+void TheReadingIsNotRepeatedOnEveryRelease()
+{
+    // A follower refused at every age, so that nothing ends the stand. 682
+    // releases 62 seconds apart last 42,222 seconds. The quick rule's 300
+    // seconds pass at the sixth release (310 seconds), so five are said before
+    // it. From there one is said per hour at the most: at 62-second steps the
+    // next comes 59 releases (3,658 seconds) later, and 676 further releases
+    // hold 11 of those. 5 + 1 + 11 = 17.
+    StallRecoveryState s;
+    StallRecoveryFacts f = RecordedStand(LANDED);
+    f.hasFamilyLeader = true;
+    f.leaderX = 615.8f;
+    f.leaderY = -1801.5f;
+    Tally const t = Replay(s, f, RECORDED_RELEASES);
+    Check("682 releases: the reading is said 17 times", t.readingsSaid == 17);
+    Check("682 releases: the count itself is kept", s.offMeshReleases == 682);
+}
+
+void AFreshLandingOnAnOldStreakIsStillRefused()
+{
+    // It stood here before, flew off with the streak unread, and is set down
+    // at the same spot two hours later: the streak is old, the landing is not.
+    StallRecoveryState s;
+    StallRecoveryFacts before = RecordedStand(LANDED);
+    before.offMeshFromAirborneSetDown = false;
+    before.stoneReady = false;
+    Replay(s, before, 5);
+
+    std::int64_t const again = LANDED + 2 * HOUR;
+    StallRecoveryFacts f = RecordedStand(again + 60);
+    f.airborneSetDownAt = again;
+    Check("a new landing on an old streak: refused",
+          StallRecoveryStep(s, f, LIM).action == StallRecoveryAction::SayNoRecovery);
+    f.now = again + HOUR - 1;
+    Check("a new landing on an old streak: refused to the last second of its hour",
+          StallRecoveryStep(s, f, LIM).action != StallRecoveryAction::Hearth);
+    f.now = again + HOUR;
+    Check("a new landing on an old streak: the stone at its own hour",
+          StallRecoveryStep(s, f, LIM).action == StallRecoveryAction::Hearth);
+}
+
+void TheRecordIsClearedBackOnTheMesh()
+{
+    AirborneSetDown const landing{515.8f, -1801.5f, LANDED};
+    Check("off the mesh where it landed: the record stands",
+          ReadAirborneSetDown(landing, StallFooting::OffMesh, 515.8f, -1801.5f, LIM) ==
+              AirborneSetDownReading::Stands);
+    Check("off the mesh 100 yards on: the landing does not explain it",
+          ReadAirborneSetDown(landing, StallFooting::OffMesh, 615.8f, -1801.5f, LIM) ==
+              AirborneSetDownReading::Elsewhere);
+    Check("back on the mesh: the record is cleared",
+          ReadAirborneSetDown(landing, StallFooting::OnMeshConnected, 515.8f, -1801.5f, LIM) ==
+              AirborneSetDownReading::Clear);
+    Check("on the mesh with no route: the record is cleared",
+          ReadAirborneSetDown(landing, StallFooting::OnMeshDisconnected, 515.8f, -1801.5f,
+                              LIM) == AirborneSetDownReading::Clear);
 }
 
 void AFollowerWithAFartherBindIsRefusedAtEveryAge()
@@ -150,6 +221,9 @@ int main()
 {
     AFreshLandingIsStillRefused();
     AnOldStandHearthsOnce();
+    TheReadingIsNotRepeatedOnEveryRelease();
+    AFreshLandingOnAnOldStreakIsStillRefused();
+    TheRecordIsClearedBackOnTheMesh();
     AFollowerWithAFartherBindIsRefusedAtEveryAge();
     BackOnTheMeshStartsANewStand();
     if (failures)
