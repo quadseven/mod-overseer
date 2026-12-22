@@ -19046,6 +19046,56 @@ struct HeldStillFacts
 // about its own pin, every tick, for as long as the hold stood.
 bool RetakeTheHold(HeldStillFacts const& facts, float slackYards);
 
+// A HOLD WAITS WHILE A WALK CROSSES GROUND THAT IS NOT THERE.
+//
+// A walk the navmesh cannot carry runs as a straight line through the rock of a
+// mountain. While the line runs, it carries the character. A hold stops it, and
+// a character stopped with nothing under it falls out of the world. Measured on
+// the dev realm on 2026-12-22: a family leader was stopped by a regroup hold at
+// (-8349.6, -215.7, 127.9) on map 0, with no floor found and no navmesh polygon
+// at its feet, and died below z -500 thirteen seconds later. A hearth hold did
+// the same to it four minutes after that.
+//
+// So a hold asked for in such a place is not placed yet. The caller asks again,
+// as it does for a character on a taxi.
+//
+// NOBODY WAITS FOR EVER. A character that is not walking is held at once, rock
+// or not: nothing is carrying it, so there is nothing to stop. One that keeps
+// walking is held after `maxWaitSeconds` whatever is under it.
+struct HoldGroundFacts
+{
+    bool walking{false};     // a spline is carrying it now
+    bool floorFound{false};  // a floor or a water surface was found below its feet
+    float floorGap{0.f};     // how far below, in yards, when one was found
+    bool onNavmesh{false};   // a navmesh polygon at its feet
+};
+
+struct HoldGroundLimits
+{
+    float floorReachYards;   // a floor further down than this is not under its feet
+    int64_t maxWaitSeconds;  // the longest one walk may put a hold off
+    int64_t forgetSeconds;   // no question for this long starts a new wait
+};
+
+struct HoldGroundWait
+{
+    int64_t since{0};      // when this wait began, 0 for none
+    int64_t lastAsked{0};  // when a hold was last put off
+};
+
+enum class HoldGroundVerdict
+{
+    Place,         // ground under it, or nothing carrying it
+    Wait,          // walking over nothing: ask again
+    PlaceOverdue,  // still walking over nothing, and it has waited long enough
+};
+
+// Is there something under the feet of this character to stand on?
+bool HoldHasGround(HoldGroundFacts const& facts, float floorReachYards);
+
+HoldGroundVerdict HoldGroundStep(HoldGroundWait& wait, HoldGroundFacts const& facts,
+                                 HoldGroundLimits const& limits, int64_t now);
+
 // DID THE PIN ACTUALLY TAKE THE ACTIVE SLOT (#559)?
 //
 // The pin is a MovePoint at the character's own position, and the core returns
