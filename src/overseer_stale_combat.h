@@ -67,6 +67,16 @@
 // STALE_COMBAT_BLINK_SECONDS keeps its stretch, which counts on through the
 // gap; out for the whole grace, it has really left combat and is forgotten.
 //
+// THE PET'S FIGHT ENDS WITH THE MEMBER'S (#1944). The core's combat stop ends
+// the member's own references and leaves its pet's alone, and every blow
+// between a pet and its foe puts the owner in combat with that foe
+// (Unit::AtTargetAttacked). Measured on the dev realm: a hunter released every
+// ten minutes, each time with two combat references and no attacker, and back
+// in combat within seconds. So a release also sends home the creatures aimed at
+// the pet, stops the pet's combat and calls it back to its owner. The ten
+// minutes above still decide; a pet with a foe in reach of the member, or with
+// a player's foe, is left alone.
+//
 // No AzerothCore include: tests/test_stale_combat.cpp compiles this alone.
 
 #include <ctime>
@@ -207,6 +217,33 @@ inline bool ForgetStaleCombat(time_t outSince, time_t now)
     if (outSince > now)
         return true;
     return now - outSince >= STALE_COMBAT_BLINK_SECONDS;
+}
+
+// What the release reads about the member's pet (#1944). A foe is a unit the
+// pet attacks, that attacks it, or that holds a combat reference to it.
+struct PetFightFacts
+{
+    bool petAlive = false;
+    unsigned foes = 0;
+    // Foes that are a player, or a pet or guardian a player controls.
+    unsigned playerFoes = 0;
+    // Foes that count as a hostile in reach of the member by the same reading
+    // the ten minutes are judged by.
+    unsigned foesInReach = 0;
+};
+
+// Whether a release ends the pet's fight as well as the member's: a living
+// pet with a foe, none of them a player's and none in reach of the member.
+inline bool ReleaseEndsPetFight(PetFightFacts const& f)
+{
+    return f.petAlive && f.foes > 0 && f.playerFoes == 0 && f.foesInReach == 0;
+}
+
+// Whether a release sends a creature home, by who its victim is: the member,
+// or the pet whose fight this release ends. One aimed at anybody else stays.
+inline bool ReleaseSendsHome(bool aimedAtMember, bool aimedAtPet, bool endsPetFight)
+{
+    return aimedAtMember || (aimedAtPet && endsPetFight);
 }
 
 // Whether a character held in combat by a hostile in reach is said this poll:

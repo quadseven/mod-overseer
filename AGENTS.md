@@ -219,10 +219,10 @@ The bar holds at every stage. A spec for a deployed service states replicas, spr
 
 <!-- Everything above the next line is synced from quadseven/infra-public and replaced on every sync. Put this repo's own content below it. -->
 <!-- repo-specific below -->
-<!-- BEGIN fleet-rules v1.4.0 (managed by Pulumi): this block is replaced on every provisioning run. Edit below the END line. -->
+<!-- BEGIN fleet-rules v1.22.21 (managed by Pulumi): this block is replaced on every provisioning run. Edit below the END line. -->
 ## Fleet rules
 
-This repo follows the fleet rules, version 1.4.0. Sessions with the fleet plugin load them; any other engine reads the fleet's `FLEET.md` at that version.
+This repo follows the fleet rules, version 1.22.21. Sessions with the fleet plugin load them; any other engine reads the fleet's `FLEET.md` at that version.
 
 When a pitfall costs a retry or a wrong turn, add one line under `## Pitfalls` below in the same PR, plus a regression test or check where code can catch it. When this file or `README.md` is wrong, stale or missing a needed step (a wrong name, a dead path, a command that fails, a status no longer true), fix it in the same PR and update its "Last checked against the code" date when it has one. File an improvement outside the task as a ticket under the repo's epic.
 <!-- END fleet-rules -->
@@ -503,3 +503,6 @@ Each line comes from review findings and failed CI runs on pull requests opened 
 - Null pointer used before its check in `src/mod_overseer.cpp`: `GET_PLAYERBOT_AI(...)`, `GetSession()` and a caller's `Player*` can be null, and using one first crashes the world thread (9 `null-deref` findings on 6 PRs: #1634, #1846, #1905). Check each pointer before its first use, not later in the same expression.
 - Shared state across threads: a function-static map or a shared book read and written from map threads and the command thread without its lock draws `race-condition` (5 findings on 5 PRs: #1747, #1832, #1844, #1848). Hold the owning lock across the read and the write, or keep the state on one thread.
 - Leak scan on the PR body: an agent signature footer that carries a host or session field fails as `[private-provenance]` (9 of 30 sampled failing runs: #1844, #1846, #1848), and an owner-qualified ref fails unless `allowed-repo-refs` lists that exact form (`quadseven/wow-overseer#N` failed 29 times until #1859 listed it, for example #1742, #1818, #1865; `quadseven/infra-public#N` still fails, #1900). Sign with a plain `-- <name>` line, and cite another repo only in the exact form `check.leak-scan.yml` lists.
+- Dungeon step wired into the family coordinator only: `DriveDungeonRunFor` drives family runs and `DriveGuildRun` drives guild finder runs, so a step added to the first never runs for the second, and nothing logs it (the Core Fragment chest, #1456: two cleared guild runs with a quest holder and no line). Wire both or say in the PR why one is left out, and pin both call sites in the `_source` checks.
+- Combat stopped for the member only: the core's `Unit::CombatStop` ends one unit's references, so a pet left fighting puts its owner back in combat at the next blow, and the log still reads `in combat after the stop: no` (three hunters released every ten minutes for hours, #1944, #1945). End the pet's fight in the same step, and judge a release by the next snapshot, not by its own log line.
+- An `nc` or `co` command sent while a hold is on a character makes the hold permanent: upstream saves the live strategies on every such command (`ChangeStrategyAction.cpp`, `HandleStrategyCommon`) and loads them at each login, so a `new rpg` the hold had taken, or a `stay` it had added, survives every restart (three guild members lost `new rpg` for days, #1960). When a strategy is missing after a restart, read the `nc` row in `playerbots_db_store` before looking for the code that took it.

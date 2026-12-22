@@ -211,6 +211,35 @@ void TheResultCarriesFiveFields()
                        Is(D::CrossEndWord(D::CrossEnd::TimedOut), "timeout"));
 }
 
+// #1960: a crossing that ran out of time names the phase (on the way to the
+// berth, waiting there, aboard) and the yards to the berth. The yards are the
+// ticket's: the member watched there was 2,800 short when its time ran out.
+void ATimeoutSaysWhereItStood()
+{
+    using L = D::CrossingLeg;
+    auto const at = [](L leg, float yards)
+    {
+        D::CrossPlace place;
+        place.leg = leg;
+        place.berthYards = yards;
+        return D::CrossTimeoutJson(D::CrossRefusal::TimedOut, true, 0, 360, place);
+    };
+    Check("on the road",
+          at(L::WalkToBerth, 2800.f) ==
+              "{\"outcome\":\"timeout\",\"reason\":\"the crossing took longer than it is "
+              "allowed\",\"retry\":true,\"map\":0,\"steps\":360,"
+              "\"phase\":\"on the way to the berth\",\"berth_yards\":2800}");
+    Check("at the berth", at(L::WaitForTransport, 0.f).find(
+                              "\"phase\":\"waiting at the berth\",\"berth_yards\":0}") !=
+                              std::string::npos);
+    Check("aboard, and the berth on another map",
+          at(L::Aboard, -1.f).find("\"phase\":\"aboard\",\"berth_yards\":null}") !=
+              std::string::npos);
+    Check("still a passenger at the far dock", Is(D::CrossPhaseWord(L::Disembark), "aboard"));
+    Check("never read", at(D::CrossPlace{}.leg, -1.f).find("\"phase\":\"not known\"") !=
+                            std::string::npos);
+}
+
 // THE ROUTE TABLE. The realm's own crossing catalogue as the dev worldserver's
 // log lists it, one case per transport that calls on two maps: whose crew it
 // carries (the faction filter, from ReadCrewWelcome over the crew's reaction
@@ -343,6 +372,7 @@ int main()
     AFailedBoatCrossingNamesTheDarkPortalLevel();
     ARefusalSaysWhetherAskingAgainCanHelp();
     TheResultCarriesFiveFields();
+    ATimeoutSaysWhereItStood();
     EachTransportInTheCatalogueIsARouteForItsOwnFactionOnly();
     AnAllianceCharacterCrossesFromKalimdorToMap530();
     if (failures)

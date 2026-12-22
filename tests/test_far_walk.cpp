@@ -338,7 +338,6 @@ void WhenToOfferAFlight()
 {
     FarWalkFlightFacts f;
     f.far = true;
-    f.carriesNewRpg = true;
     f.yardsToGo = 4000.f;
     Check("a far walker a continent away may fly", FarWalkMayAskFlight(f), true);
 
@@ -349,9 +348,6 @@ void WhenToOfferAFlight()
     x.askedThisStretch = true;
     Check("once per stretch on the ground", FarWalkMayAskFlight(x), false);
     x = f;
-    x.carriesNewRpg = false;
-    Check("upstream's flight action needs new rpg", FarWalkMayAskFlight(x), false);
-    x = f;
     x.grouped = true;
     Check("a grouped bot is left to its group", FarWalkMayAskFlight(x), false);
     x = f;
@@ -360,6 +356,19 @@ void WhenToOfferAFlight()
     x = f;
     x.flights = FAR_WALK_FLIGHTS_MAX;
     Check("the flights run out", FarWalkMayAskFlight(x), false);
+
+    // Every wall has words for the walk to say, and an open way has none
+    // (#1960, "the walk says why, once").
+    CheckText("nothing in the way", FarWalkFlightRefusal(f), "");
+    x = f;
+    x.grouped = true;
+    Check("a group has words", *FarWalkFlightRefusal(x) != 0, true);
+    x = f;
+    x.yardsToGo = FAR_WALK_FLIGHT_MIN_YARDS - 1.f;
+    Check("a short way has words", *FarWalkFlightRefusal(x) != 0, true);
+    x = f;
+    x.flights = FAR_WALK_FLIGHTS_MAX;
+    Check("spent flights have words", *FarWalkFlightRefusal(x) != 0, true);
 }
 
 void TheNewWordsAreSaid()

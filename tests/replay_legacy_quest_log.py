@@ -1,4 +1,4 @@
-"""Replay NewRpgBaseAction::OrganizeQuestLog, pinned and patched (#1444).
+"""Replay NewRpgBaseAction::OrganizeQuestLog, pinned and patched (#1444, #1948).
 
 The fixture is src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp exactly as the realm
 pin ships it. The harness takes the real text of OrganizeQuestLog (and, once
@@ -12,6 +12,10 @@ other quests it judges not capable. Patched, the two 0023 trim patches go on
 first, as they do in the image, then 0024: 3802 and 3801
 keep their slots, the not-capable quest is removed, and the trim frees the log
 to three free slots and no further.
+
+Attunement to the Core (7848 Alliance, 7487 Horde) is a dungeon-type quest too,
+of zone or sort 2717, and raid seats took it again and again because the same
+tidy removed it (2026-12-21). It keeps its slot the same way.
 
 No realm, database or network is used.
 """
@@ -184,6 +188,8 @@ struct Harness
 
 // Dungeon-type (81) quest of zone 1584, as Dark Iron Legacy is.
 static Quest dungeon() { return Quest{1584, 81, true}; }
+// Attunement to the Core: dungeon-type (81), sort 2717, as quest_template has it.
+static Quest attunement() { return Quest{2717, 81, true}; }
 // An ordinary quest of another zone the bot would also tidy away.
 static Quest elsewhere() { return Quest{17, 0, true}; }
 
@@ -191,11 +197,15 @@ int main()
 {
     int wrong = 0;
     // A log of 25: slot 0 holds 3802, slot 1 holds 3801 (not yet handed in),
-    // slot 2 an ordinary dungeon-type quest (7001), the rest quests of other zones.
+    // slot 2 an ordinary dungeon-type quest (7001), slots 3 and 4 both sides'
+    // Attunement to the Core, the rest quests of other zones. The trim takes the
+    // lowest slot first here, so a quest only the first pass spared would go next.
     templates.quests[3802] = dungeon();
     templates.quests[3801] = dungeon();
     templates.quests[7001] = dungeon();
-    for (uint32 id = 8000; id < 8022; ++id)
+    templates.quests[7848] = attunement();
+    templates.quests[7487] = attunement();
+    for (uint32 id = 8000; id < 8020; ++id)
         templates.quests[id] = elsewhere();
 
     Bot bot;
@@ -205,8 +215,10 @@ int main()
     bot.log[0] = 3802;
     bot.log[1] = 3801;
     bot.log[2] = 7001;
-    for (uint16 s = 3; s < MAX_QUEST_LOG_SIZE; ++s)
-        bot.log[s] = 8000 + (s - 3);
+    bot.log[3] = 7848;
+    bot.log[4] = 7487;
+    for (uint16 s = 5; s < MAX_QUEST_LOG_SIZE; ++s)
+        bot.log[s] = 8000 + (s - 5);
 
     Harness h{&bot, &ai};
     h.OrganizeQuestLog();
@@ -216,12 +228,20 @@ int main()
         freeAfter += bot.log[s] == 0;
 
     bool legacyKept = bot.log[0] == 3802 && bot.log[1] == 3801;
+    bool allianceKept = bot.log[3] == 7848;
+    bool hordeKept = bot.log[4] == 7487;
     bool ordinaryRemoved = bot.log[2] == 0;
     std::printf("3802 and 3801 %s\n", legacyKept ? "kept" : "removed");
+    std::printf("7848 %s\n", allianceKept ? "kept" : "removed");
+    std::printf("7487 %s\n", hordeKept ? "kept" : "removed");
     std::printf("an ordinary dungeon-type quest %s\n", ordinaryRemoved ? "removed" : "kept");
     std::printf("quests removed in all: %zu\n", bot.removed.size());
     std::printf("free slots after: %d\n", freeAfter);
     if (legacyKept != EXPECT_KEPT)
+        ++wrong;
+    if (allianceKept != EXPECT_KEPT)
+        ++wrong;
+    if (hordeKept != EXPECT_KEPT)
         ++wrong;
     if (!ordinaryRemoved)
         ++wrong;
@@ -264,15 +284,19 @@ class LegacyQuestLogReplayTest(unittest.TestCase):
                 self.assertEqual(0, applied.returncode, patch.name + ": " + applied.stderr)
             return (tree / TARGET).read_text()
 
-    def test_pinned_removes_the_legacy_quests_from_a_full_log(self):
+    def test_pinned_removes_the_legacy_and_attunement_quests_from_a_full_log(self):
         run = self.build_and_run(FIXTURE.read_text(), kept=False)
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertIn("3802 and 3801 removed", run.stdout)
+        self.assertIn("7848 removed", run.stdout)
+        self.assertIn("7487 removed", run.stdout)
 
-    def test_patched_keeps_the_legacy_quests_and_still_tidies_the_rest(self):
+    def test_patched_keeps_the_legacy_and_attunement_quests_and_tidies_the_rest(self):
         run = self.build_and_run(self.patched_source(), kept=True)
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertIn("3802 and 3801 kept", run.stdout)
+        self.assertIn("7848 kept", run.stdout)
+        self.assertIn("7487 kept", run.stdout)
         self.assertIn("an ordinary dungeon-type quest removed", run.stdout)
         # The not-capable 7001, then the trim to three free slots: two more.
         self.assertIn("quests removed in all: 3", run.stdout)

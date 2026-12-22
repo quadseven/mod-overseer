@@ -55,7 +55,7 @@ int main()
         hook == std::string::npos ? std::string() : src.substr(hook, end - hook);
     Check("the hook is found", !body.empty());
 
-    std::size_t const probe = body.find("ProbeTeleportOut1426(player, mapid, options, target);");
+    std::size_t const probe = body.find("ProbeTeleportOut1426(player, mapid, x, y, z, options, target);");
     std::size_t const door = body.find("if (!OverseerWorldScript::DoorShutFor(player, mapid))");
     Check("the probe runs before the DoorShutFor early return",
           probe != std::string::npos && door != std::string::npos && probe < door);
@@ -79,6 +79,8 @@ int main()
     Check("rate limited by the pure decision", Has(probeBody, "ProbeLineDue(now, last)"));
     Check("the line begins with the grep key",
           Has(probeBody, "\"overseer: probe #1426: '{}'"));
+    Check("it says where the character is sent, height included",
+          Has(probeBody, "position ({:.1f}, {:.1f}, {:.1f})") && Has(probeBody, "mapid, x, y, z,"));
     Check("the line is a warning", Has(probeBody, "LOG_WARN("));
     Check("the line names options, target, group, lfg and the finder window",
           Has(probeBody, "options={}") && Has(probeBody, "target_null={}") &&
