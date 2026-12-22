@@ -18539,10 +18539,10 @@ RaidDoor const* RaidDoorFor(std::string const& keyword)
     static RaidDoor const doors[] = {
         {"moltencore", "Molten Core", 0, 3529, 409, 2890,
          -7508.32f, -1039.74f, 180.912f, 50, "moltencore", {179584, 179585},
-         "Blackrock Mountain", "", {0, 0, 0, 0}},
+         "Blackrock Mountain", "", {0, 0, 0, 0}, RAID_SIZE},
         {"ubrs", "Upper Blackrock Spire", 0, 1468, 229, 1470,
          -7524.7f, -1228.41f, 287.204f, 45, "", {179585, 179584},
-         "Blackrock Mountain", "ubrs", {9, 10, 12, 13}},
+         "Blackrock Mountain", "ubrs", {9, 10, 12, 13}, 10},
     };
     for (RaidDoor const& door : doors)
         if (keyword == door.keyword)
@@ -19178,6 +19178,35 @@ std::string RaidQuorumShortfall(RaidRunFacts const& facts)
     add(facts.assembledTanks, facts.quorumTanks, "tanks");
     add(facts.assembledHealers, facts.quorumHealers, "healers");
     return text;
+}
+
+RaidQuorum RaidQuorumForOrder(RaidQuorum configured, RaidDoor const* door,
+                              std::map<std::string, std::string> const& roleByName)
+{
+    if (!door || door->fullSeats >= RAID_SIZE || roleByName.empty())
+        return configured;
+    unsigned tanks = 0;
+    unsigned healers = 0;
+    for (auto const& [name, role] : roleByName)
+    {
+        (void)name;
+        tanks += role == "tank" ? 1 : 0;
+        healers += role == "healer" ? 1 : 0;
+    }
+    RaidQuorum quorum;
+    quorum.seats = std::min(configured.seats, static_cast<unsigned>(roleByName.size()));
+    quorum.tanks = std::min(configured.tanks, std::max(tanks, 1u));
+    quorum.healers = std::min(configured.healers, std::max(healers, 1u));
+    return quorum;
+}
+
+GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
+{
+    if (seatRole == "tank")
+        return GearRole::Tank;
+    if (seatRole == "healer")
+        return GearRole::Healer;
+    return byRoster;
 }
 
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)

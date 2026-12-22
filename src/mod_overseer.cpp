@@ -60697,7 +60697,7 @@ private:
         if (_raidSeatColumns == SchemaColumns::Unknown)
         {
             bool const present = SchemaHasColumns(
-                "overseer_raid_seat", "'family','keyword','name','subgroup'", 4);
+                "overseer_raid_seat", "'family','keyword','name','subgroup','role'", 5);
             _raidSeatColumns = present ? SchemaColumns::Present : SchemaColumns::Absent;
             if (!present)
                 LOG_WARN("module.overseer",
@@ -60710,15 +60710,17 @@ private:
 
     // name -> subgroup (0 to 7) for one family's order, or empty. An empty read
     // (no rows, or a realm without the table) forms nothing: a raid is not
-    // invented from a missing lineup.
+    // invented from a missing lineup. `roles`, when given, takes the job the
+    // order gave each of those seats, for the quorum at the door (#1950).
     std::map<std::string, unsigned> LoadRaidSeats(std::string const& family,
-                                                  std::string const& keyword)
+                                                  std::string const& keyword,
+                                                  std::map<std::string, std::string>* roles = nullptr)
     {
         std::map<std::string, unsigned> seats;
         if (!RaidSeatsPresent())
             return seats;
         QueryResult result = CharacterDatabase.Query(
-            "SELECT name, subgroup FROM overseer_raid_seat "
+            "SELECT name, subgroup, role FROM overseer_raid_seat "
             "WHERE family = '{}' AND keyword = '{}'",
             Esc(family), Esc(keyword));
         if (!result)
@@ -60727,8 +60729,12 @@ private:
         {
             Field* row = result->Fetch();
             unsigned const subgroup = row[1].Get<uint8>();
-            if (subgroup < OverseerDecisions::RAID_SUBGROUPS)
-                seats[row[0].Get<std::string>()] = subgroup;
+            if (subgroup >= OverseerDecisions::RAID_SUBGROUPS)
+                continue;
+            std::string const name = row[0].Get<std::string>();
+            seats[name] = subgroup;
+            if (roles)
+                (*roles)[name] = row[2].Get<std::string>();
         } while (result->NextRow());
         return seats;
     }
@@ -61875,8 +61881,9 @@ private:
             facts.stoneSummonPending = !run.stoneRowSource.empty();
 
             std::map<std::string, unsigned> seats;
+            std::map<std::string, std::string> seatRoles;
             if (facts.ordered)
-                seats = LoadRaidSeats(roster.family, keyword);
+                seats = LoadRaidSeats(roster.family, keyword, &seatRoles);
             if (keyword.empty())
                 run.quorumEnded = false;  // the order is gone; a new one starts clean
             facts.seatsTotal = unsigned(seats.size());
@@ -61887,6 +61894,17 @@ private:
                 "Overseer.Raid.QuorumTanks", OverseerDecisions::RAID_QUORUM_TANKS, false);
             facts.quorumHealers = sConfigMgr->GetOption<uint32>(
                 "Overseer.Raid.QuorumHealers", OverseerDecisions::RAID_QUORUM_HEALERS, false);
+            // The setting is sized for forty; a ten-seat order is asked for what
+            // its own seats hold (#1950). Every reader below takes these.
+            OverseerDecisions::RaidQuorum configuredQuorum;
+            configuredQuorum.seats = facts.quorumSeats;
+            configuredQuorum.tanks = facts.quorumTanks;
+            configuredQuorum.healers = facts.quorumHealers;
+            OverseerDecisions::RaidQuorum const orderQuorum =
+                OverseerDecisions::RaidQuorumForOrder(configuredQuorum, door, seatRoles);
+            facts.quorumSeats = orderQuorum.seats;
+            facts.quorumTanks = orderQuorum.tanks;
+            facts.quorumHealers = orderQuorum.healers;
             std::map<std::string, uint8> quorumSpecs;
             if (facts.ordered && run.phase == RaidRunPhase::Assemble)
                 quorumSpecs = LoadGearSpecs();
@@ -62046,9 +62064,12 @@ private:
                     {
                         ++facts.assembled;
                         auto const specIt = quorumSpecs.find(member->GetName());
-                        OverseerDecisions::GearRole const duty = GearRoleFor(
-                            member->getClass(),
-                            specIt == quorumSpecs.end() ? uint8(255) : specIt->second);
+                        auto const roleIt = seatRoles.find(member->GetName());
+                        OverseerDecisions::GearRole const duty = OverseerDecisions::RaidDutyAtDoor(
+                            roleIt == seatRoles.end() ? std::string() : roleIt->second,
+                            GearRoleFor(member->getClass(),
+                                        specIt == quorumSpecs.end() ? uint8(255)
+                                                                    : specIt->second));
                         if (duty == OverseerDecisions::GearRole::Tank)
                             ++facts.assembledTanks;
                         else if (duty == OverseerDecisions::GearRole::Healer)

@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -816,6 +817,197 @@ void TheRaidEntersOnlyWithAQuorumAtTheDoor()
     Check("and forms nothing", !idle.form);
 }
 
+// -- a raid smaller than forty (#1950) ----------------------------------------
+
+using RolesByName = std::map<std::string, std::string>;
+
+// The dev realm's setting, and the Upper Spire order as `overseer_raid_seat`
+// held it on 2026-12-21: ten seats, one tank, two healers. Only the family's five
+// have a roster row, so Bonk, a guild healer, has no reading of his own.
+OverseerDecisions::RaidQuorum RealmQuorum()
+{
+    OverseerDecisions::RaidQuorum quorum;
+    quorum.seats = 30;
+    quorum.tanks = 3;
+    quorum.healers = 8;
+    return quorum;
+}
+
+RolesByName UpperSpireOrder()
+{
+    return {{"Bork", "dps"},  {"Grog", "dps"},    {"Grug", "tank"},  {"Og", "dps"},
+            {"Ugga", "healer"}, {"Bonk", "healer"}, {"Booga", "dps"},  {"Brakk", "dps"},
+            {"Bromli", "dps"}, {"Chukk", "dps"}};
+}
+
+RolesByName Order(unsigned tanks, unsigned healers, unsigned dps)
+{
+    RolesByName roles;
+    for (unsigned i = 0; i < tanks; ++i)
+        roles["Tank" + std::to_string(i)] = "tank";
+    for (unsigned i = 0; i < healers; ++i)
+        roles["Healer" + std::to_string(i)] = "healer";
+    for (unsigned i = 0; i < dps; ++i)
+        roles["Dps" + std::to_string(i)] = "dps";
+    return roles;
+}
+
+// One poll of an order with every seat at the door but `missing`, the duties
+// counted as the adapter counts them. All ten are in the world.
+RaidRunFacts AtTheUpperSpireDoor(std::string const& missing)
+{
+    using OverseerDecisions::GearRole;
+    std::map<std::string, GearRole> const roster = {{"Grug", GearRole::Tank},
+                                                    {"Ugga", GearRole::Healer},
+                                                    {"Bork", GearRole::Melee},
+                                                    {"Grog", GearRole::Melee},
+                                                    {"Og", GearRole::Caster}};
+    RolesByName const order = UpperSpireOrder();
+    RaidRunFacts facts = Ready();
+    facts.seatsTotal = unsigned(order.size());
+    facts.inWorld = unsigned(order.size());
+    facts.assembled = 0;
+    facts.assembledTanks = 0;
+    facts.assembledHealers = 0;
+    for (auto const& [name, role] : order)
+    {
+        if (name == missing)
+            continue;
+        auto const known = roster.find(name);
+        GearRole const duty = OverseerDecisions::RaidDutyAtDoor(
+            role, known == roster.end() ? GearRole::Unknown : known->second);
+        ++facts.assembled;
+        facts.assembledTanks += duty == GearRole::Tank ? 1 : 0;
+        facts.assembledHealers += duty == GearRole::Healer ? 1 : 0;
+    }
+    facts.othersAssembled = facts.assembled - 1;
+    OverseerDecisions::RaidQuorum const quorum =
+        OverseerDecisions::RaidQuorumForOrder(RealmQuorum(), RaidDoorFor("ubrs"), order);
+    facts.quorumSeats = quorum.seats;
+    facts.quorumTanks = quorum.tanks;
+    facts.quorumHealers = quorum.healers;
+    return facts;
+}
+
+void ATenSeatRaidEntersWithItsOwnSeats()
+{
+    RaidRunFacts facts = AtTheUpperSpireDoor("");
+    facts.heldSeconds = 60;
+    CheckPhase("ten of ten at the Upper Spire's door enter",
+               StepRaidRun(RaidRunPhase::Assemble, facts).phase, RaidRunPhase::Enter);
+    Check("the guild healer is counted with the family's", facts.assembledHealers == 2);
+
+    facts.heldSeconds = 0;
+    CheckPhase("ten in the world leave FORM for the door",
+               StepRaidRun(RaidRunPhase::Form, facts).phase, RaidRunPhase::Assemble);
+    facts.inWorld = 9;
+    CheckPhase("nine in the world hold in FORM first",
+               StepRaidRun(RaidRunPhase::Form, facts).phase, RaidRunPhase::Form);
+
+    facts = AtTheUpperSpireDoor("Booga");
+    facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS;
+    RaidRunStep step = StepRaidRun(RaidRunPhase::Assemble, facts);
+    CheckPhase("nine of ten hold at the door", step.phase, RaidRunPhase::Assemble);
+    CheckString("and the log names the one seat", step.shortfall.c_str(),
+                "9 of 10, short 1 seats");
+
+    facts = AtTheUpperSpireDoor("Bonk");
+    facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS;
+    step = StepRaidRun(RaidRunPhase::Assemble, facts);
+    CheckPhase("without its second healer it holds", step.phase, RaidRunPhase::Assemble);
+    CheckString("and the log names the healer", step.shortfall.c_str(),
+                "9 of 10, short 1 seats, 1 healers");
+}
+
+void CheckQuorum(char const* what, OverseerDecisions::RaidQuorum const& got, unsigned seats,
+                 unsigned tanks, unsigned healers)
+{
+    Check(what, got.seats == seats && got.tanks == tanks && got.healers == healers);
+}
+
+void AFortySeatRaidKeepsTheConfiguredQuorum()
+{
+    using OverseerDecisions::RaidQuorumForOrder;
+    RaidDoor const* const core = RaidDoorFor("moltencore");
+    // The two orders of 2026-12-05: 31 and 36 seats.
+    CheckQuorum("a 31-seat Molten Core order asks 30, 3 and 8",
+                RaidQuorumForOrder(RealmQuorum(), core, Order(6, 11, 14)), 30, 3, 8);
+    CheckQuorum("a 36-seat one asks the same",
+                RaidQuorumForOrder(RealmQuorum(), core, Order(8, 9, 19)), 30, 3, 8);
+    CheckQuorum("the module's own 36 is not cut to a 31-seat order",
+                RaidQuorumForOrder(OverseerDecisions::RaidQuorum(), core, Order(6, 11, 14)), 36, 3,
+                8);
+    CheckQuorum("a short Molten Core lineup is not a smaller raid",
+                RaidQuorumForOrder(RealmQuorum(), core, Order(1, 2, 7)), 30, 3, 8);
+}
+
+void AnOrderIsNeverReadyWithNobodyThere()
+{
+    using OverseerDecisions::RaidQuorumForOrder;
+    RaidDoor const* const spire = RaidDoorFor("ubrs");
+    CheckQuorum("an order with no seats read keeps the configured quorum",
+                RaidQuorumForOrder(RealmQuorum(), spire, {}), 30, 3, 8);
+    CheckQuorum("so does a keyword with no door",
+                RaidQuorumForOrder(RealmQuorum(), nullptr, UpperSpireOrder()), 30, 3, 8);
+
+    OverseerDecisions::RaidQuorum const dpsOnly =
+        RaidQuorumForOrder(RealmQuorum(), spire, Order(0, 0, 10));
+    CheckQuorum("an order that names no tank and no healer still asks for one of each", dpsOnly,
+                10, 1, 1);
+    RaidRunFacts facts = Ready();
+    facts.seatsTotal = 10;
+    facts.inWorld = 10;
+    facts.assembled = 10;
+    facts.assembledTanks = 0;
+    facts.assembledHealers = 0;
+    facts.quorumSeats = dpsOnly.seats;
+    facts.quorumTanks = dpsOnly.tanks;
+    facts.quorumHealers = dpsOnly.healers;
+    facts.heldSeconds = RAID_ASSEMBLE_WAIT_SECONDS;
+    RaidRunStep const held = StepRaidRun(RaidRunPhase::Assemble, facts);
+    CheckPhase("ten damage dealers hold at the door", held.phase, RaidRunPhase::Assemble);
+    CheckString("and the log says which duties nobody does", held.shortfall.c_str(),
+                "10 of 10, short 1 tanks, 1 healers");
+
+    OverseerDecisions::RaidQuorum off = RealmQuorum();
+    off.tanks = 0;
+    off.healers = 0;
+    CheckQuorum("a floor configured off stays off",
+                RaidQuorumForOrder(off, spire, UpperSpireOrder()), 10, 0, 0);
+}
+
+void TheOrdersJobIsWhatAMemberCountsAs()
+{
+    using OverseerDecisions::GearRole;
+    using OverseerDecisions::RaidDutyAtDoor;
+    Check("a guild healer with no roster reading heals",
+          RaidDutyAtDoor("healer", GearRole::Unknown) == GearRole::Healer);
+    Check("a guild tank with no roster reading tanks",
+          RaidDutyAtDoor("tank", GearRole::Unknown) == GearRole::Tank);
+    Check("the order's job is taken over the roster's spec",
+          RaidDutyAtDoor("tank", GearRole::Melee) == GearRole::Tank);
+    Check("a damage seat keeps the roster's reading",
+          RaidDutyAtDoor("dps", GearRole::Tank) == GearRole::Tank);
+    Check("and so does a member with no seat",
+          RaidDutyAtDoor("", GearRole::Healer) == GearRole::Healer);
+}
+
+void TheAdapterCutsTheQuorumToTheOrder()
+{
+    std::ifstream source("src/mod_overseer.cpp");
+    std::string const text((std::istreambuf_iterator<char>(source)),
+                           std::istreambuf_iterator<char>());
+    std::size_t const setting = text.find("\"Overseer.Raid.QuorumHealers\"");
+    std::size_t const cut = text.find("RaidQuorumForOrder(", setting);
+    std::size_t const duty = text.find("RaidDutyAtDoor(", setting);
+    std::size_t const step = text.find("OverseerDecisions::StepRaidRun(run.phase, facts)", setting);
+    Check("the poll cuts the configured quorum to the order before it steps",
+          setting != std::string::npos && cut < step && step != std::string::npos);
+    Check("and counts each member by its seat's job", duty < step && step != std::string::npos);
+    Check("the seats are read with their role",
+          text.find("SELECT name, subgroup, role FROM overseer_raid_seat") != std::string::npos);
+}
+
 void TheHeadCrossesLast()
 {
     RaidRunFacts facts = Ready();
@@ -1269,6 +1461,11 @@ int main()
     TheHeadWaitLogNamesTheQuorumAndResetsAfterEachWait();
     FarHeldSeatsDoNotKeepAnOtherwiseAssembledRaidWaiting();
     TheRaidEntersOnlyWithAQuorumAtTheDoor();
+    ATenSeatRaidEntersWithItsOwnSeats();
+    AFortySeatRaidKeepsTheConfiguredQuorum();
+    AnOrderIsNeverReadyWithNobodyThere();
+    TheOrdersJobIsWhatAMemberCountsAs();
+    TheAdapterCutsTheQuorumToTheOrder();
     TheHeadCrossesLast();
     InsideHoldsAndLetsStragglersThrough();
     ARaidMapIsNotArmedUntilClearingIsOrdered();
