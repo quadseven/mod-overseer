@@ -50,8 +50,9 @@ int main()
     if (guardStart == std::string::npos || guardEnd == std::string::npos)
         return Fail("GuardAirborne must sit just before DriveBelowTerrainRecovery");
     std::string const guard = text.substr(guardStart, guardEnd - guardStart);
-    if (!InOrder(guard, {"motion->MoveFall()", "_airborneSetDowns[LowerName(name)]"}))
-        return Fail("the guard must record the set-down after the fall it orders");
+    if (!InOrder(guard, {"motion->MoveFall()", "_airborneSetDowns[LowerName(name)]",
+                         "std::time(nullptr)"}))
+        return Fail("the guard must record the set-down and its time after the fall it orders");
 
     // The footing reading fills every new fact before it asks the rule.
     std::size_t const readStart = text.find("    bool ReadStalledFooting(");
@@ -64,8 +65,10 @@ int main()
                             "LoadFamilyRosters()", "ObjectAccessor::FindPlayerByName(",
                             "facts.hasFamilyLeader = true", "facts.leaderX",
                             "facts.leaderY", "_airborneSetDowns.find(lowered)",
+                            "ReadAirborneSetDown(", "Reading::Clear",
                             "_airborneSetDowns.erase(setDown)",
-                            "facts.offMeshFromAirborneSetDown"}))
+                            "facts.offMeshFromAirborneSetDown",
+                            "facts.airborneSetDownAt = setDown->second.at"}))
         return Fail("the reading must fill the bind, leader and set-down facts, in that "
                     "order, before asking the rule");
 
