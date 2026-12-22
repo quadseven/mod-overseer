@@ -189,7 +189,8 @@ int main()
         expect(way.way == WayInLegs::NoNearer && way.legs == 1, "no path at all is no way");
     }
     {
-        // Ten yards nearer each time never arrives, and is not asked for ever.
+        // Ten yards nearer each time from 750 yards off: the cap ends it, at
+        // whatever WAY_LEGS_MAX says, and it is not taken for "no way".
         WayReading const way = JudgeWayInLegs(brug, gryphon, [](MailWalkPoint const& from) {
             return WayLeg{true, false, at(from.x + 10.f, from.y, from.z)};
         });
@@ -269,7 +270,15 @@ int main()
     expect(has(src, "if ((type & (PATHFIND_NOPATH | PATHFIND_SHORT)) || points.size() < 2)"),
            "a shortcut that stands for a path too long is no path");
     expect(has(src, "return refuse(pick.why);"), "the row names the gryphon's own cause");
-    expect(has(src, "gryphon_way"), "the row says how the way was judged");
+    // The refused row is written from the evidence, so it carries the cause as
+    // its `reason` and the leg reading as `gryphon_way`.
+    expect(has(src, "out = MailWalkJson(ev, \"refused\", reason);"),
+           "a refused row is written from the walk's evidence");
+    std::size_t const json = src.find("static std::string MailWalkJson(MailWalkEvidence const& ev");
+    std::size_t const jsonEnd = src.find("\n    }\n", json);
+    std::size_t const way = src.find("\\\"gryphon_way\\\":", json);
+    expect(json != std::string::npos && way != std::string::npos && way < jsonEnd,
+           "the row says how the way was judged");
     expect(!has(src, "AddCreature") && !has(src, "SummonCreature(D::DEATH_KNIGHT_GRYPHON"),
            "no creature is added");
 
