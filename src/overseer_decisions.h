@@ -5600,6 +5600,34 @@ DungeonBagPressure DungeonRunBagPressure(std::vector<unsigned> const& freeBagSlo
                                          bool alreadyLeaving,
                                          std::vector<bool> const& townCanMakeRoom = {});
 
+// COULD A TOWN PASS MAKE ROOM FOR THIS MEMBER? One entry of `townCanMakeRoom`.
+//
+// Something with a price is not enough. Measured on the dev realm on
+// 2026-12-22: a member at 3 free slots carried a shield and cloth that its
+// owner's rules keep, stood at a vendor, sold nothing, and held its family out
+// of a dungeon afterwards for the same shield and cloth.
+struct TownReliefFacts
+{
+    bool carriesSellable{false};     // a stack a vendor would pay for
+    bool lastVisitFruitless{false};  // TownTripBagsFruitless
+    bool noSurvivableWalk{false};    // every vendor is across ground that kills it
+};
+bool TownCanMakeRoom(TownReliefFacts const& facts);
+
+// A member that holds the door, as the log line names it.
+struct DoorBagHolder
+{
+    std::string name;
+    unsigned freeSlots{0};
+    std::string item;  // a stack that still counts as sellable
+};
+std::string DoorBagHoldersText(std::vector<DoorBagHolder> const& holders);
+
+// Is the line that a run does not open due? At once, then every ten minutes
+// while the hold lasts. `saidAt` is 0 when this hold has not been said.
+constexpr std::time_t DOOR_BAG_LINE_SECONDS = 600;
+bool DoorBagLineDue(std::time_t saidAt, std::time_t now);
+
 // WHAT A RUN INSIDE DOES ABOUT IT (2026-09-24). Measured on the dev realm: a
 // Horde Ragefire run credited two bosses and was then walked out mid-clear
 // because a member's bags were low. A group of people keeps clearing and makes
@@ -19853,6 +19881,8 @@ struct TownNeed
     // up, which is measured and not hypothetical: one of the five is at zero
     // free slots of 46 and a second at five of 62 (#363).
     unsigned freeBagSlots{0};
+    // The guids of the stacks it carries that a vendor would pay for.
+    std::vector<std::uint32_t> sellable{};
 };
 
 // The numbers a trip is judged against, in one struct so that moving one of them
@@ -20008,11 +20038,21 @@ struct FruitlessBagsMark
     // The free slots the member had when the visit ended.
     unsigned freeBagSlots{0};
     time_t at{0};
+    // The sellable stacks it still carried then: what that vendor visit left.
+    std::vector<std::uint32_t> leftOver{};
 };
 
+// The first of these stacks the marked visit did not leave behind, as an index
+// into `sellable`; its size when there is none. With no mark set that is the
+// first stack.
+std::size_t FirstStackSinceVisit(std::vector<std::uint32_t> const& sellable,
+                                 FruitlessBagsMark const& mark);
+
 // Is this member's bags reason one a vendor already failed to answer? True while
-// the mark is set, its free slots have not risen past the marked reading, and the
-// mark is younger than limits.fruitlessBagsSeconds. False for a present member
+// the mark is set, its free slots have not risen past the marked reading, it has
+// picked up no new stack a vendor would pay for, and the mark is younger than
+// limits.fruitlessBagsSeconds. The dungeon door reads this too, so it never waits
+// for a trip the town drive does not think is owed. False for a present member
 // means the mark has ended, and the caller drops it, so room that rose and was
 // filled again does not bring an old mark back.
 bool TownTripBagsFruitless(TownNeed const& need, FruitlessBagsMark const& mark,

@@ -17595,6 +17595,11 @@ private:
 
         OverseerDecisions::TravelTargetChoice const choice =
             OverseerDecisions::ChooseTravelTarget(candidates);
+        // The dungeon door reads this answer. See NoSurvivableWalkToAVendor.
+        if (target == "vendor")
+            _vendorWalks[bot->GetName()] = VendorWalkReading{
+                std::time(nullptr),
+                choice.verdict == OverseerDecisions::TravelTargetVerdict::EveryRouteIsLethal};
         if (outSaid)
         {
             *outSaid = OverseerDecisions::TravelTargetExplanation(choice, candidates);
@@ -43202,11 +43207,10 @@ private:
         // rather than 'left' or the campaign counter spends a slot on a run that
         // killed nothing and nobody can tell afterwards that it did.
         bool evacuated{false};
-        // Said once per hold rather than once per poll, the same log-once
-        // discipline as loggedCampaignOver beside it and for the same reason:
-        // full bags are true on every poll until a town trip clears them, and
-        // that is minutes of them.
-        bool loggedBagHold{false};
+        // When the hold for bag room was last said, 0 for not yet. Full bags
+        // are true on every poll until a town trip clears them, so it is said
+        // at once and then every ten minutes. See DoorBagLineDue.
+        std::time_t bagHoldSaidAt{0};
         // Said once per hold, for the same reason: a family with no bag room
         // standing in a map this module has no portal row for is a hold that
         // is true on every poll, and it used to be an EXIT set with no door
@@ -59233,6 +59237,8 @@ private:
         // the count DungeonRunBagPressure reads through ReadRunBags, so the
         // trip and the run now agree about who is full.
         need.freeBagSlots = bot->GetFreeInventorySpace();
+        for (Item* const item : StacksAVendorBuys(bot))
+            need.sellable.push_back(item->GetGUID().GetCounter());
         return need;
     }
 
@@ -60395,31 +60401,89 @@ private:
         bool anyMemberInside{false};
         // Parallel to freeSlots: could a vendor pass free a slot for this member?
         std::vector<bool> townCanMakeRoom;
+        // The members at the floor a town pass could help: who holds the door.
+        std::vector<OverseerDecisions::DoorBagHolder> holders;
     };
 
-    // Does the member carry a stack a vendor will buy? Poor or common quality,
+    // The stacks the member carries that a vendor will buy. Poor or common quality,
     // not a quest item, with a sell price. Anything else is kept by the sell rules.
-    static bool CarriesSomethingAVendorBuys(Player* member)
+    static std::vector<Item*> StacksAVendorBuys(Player* member)
     {
-        auto sellable = [](Item* item)
+        std::vector<Item*> stacks;
+        auto const look = [&stacks](Item* item)
         {
             ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
-            return proto && proto->SellPrice > 0 && proto->Quality < ITEM_QUALITY_UNCOMMON &&
-                   proto->Class != ITEM_CLASS_QUEST;
+            if (proto && proto->SellPrice > 0 && proto->Quality < ITEM_QUALITY_UNCOMMON &&
+                proto->Class != ITEM_CLASS_QUEST)
+                stacks.push_back(item);
         };
         for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-            if (sellable(member->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)))
-                return true;
+            look(member->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
         for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
         {
             Bag* bag = member->GetBagByPos(bagSlot);
             if (!bag)
                 continue;
             for (uint32 i = 0; i < bag->GetBagSize(); ++i)
-                if (sellable(bag->GetItemByPos(i)))
-                    return true;
+                look(bag->GetItemByPos(i));
         }
-        return false;
+        return stacks;
+    }
+
+    // WHAT THE LAST SEARCH FOR A VENDOR SAID ABOUT THE WALK, by character.
+    // Written by ResolveTravelTargetOnMap for every `vendor` aim, whoever asked.
+    struct VendorWalkReading
+    {
+        time_t at{0};
+        bool noneSurvivable{false};
+    };
+    std::map<std::string, VendorWalkReading> _vendorWalks;
+    static constexpr time_t VENDOR_WALK_FRESH_SECONDS = 600;
+
+    // Is every vendor across ground this member cannot survive? With `ask` the
+    // search is run when the last answer is ten minutes old: it is the same
+    // search a `vendor` aim makes, over the spawns in memory, no database read.
+    bool NoSurvivableWalkToAVendor(Player* member, std::string const& name, bool ask)
+    {
+        time_t const now = std::time(nullptr);
+        VendorWalkReading& walk = _vendorWalks[name];
+        if (now - walk.at >= VENDOR_WALK_FRESH_SECONDS)
+        {
+            if (!ask)
+                return false;
+            walk = VendorWalkReading{now, false};
+            uint32 entry = 0;
+            WorldPosition where;
+            ResolveTravelTarget(member, "vendor", entry, where);
+        }
+        return walk.noneSurvivable;
+    }
+
+    // Could a town pass make room for this member at the floor? Fills `holder`
+    // with the stack that says so. See OverseerDecisions::TownCanMakeRoom.
+    bool TownCanMakeRoomFor(Player* member, std::string const& name, bool askTheWalk,
+                            OverseerDecisions::DoorBagHolder& holder)
+    {
+        std::vector<Item*> const stacks = StacksAVendorBuys(member);
+        OverseerDecisions::TownReliefFacts facts;
+        facts.carriesSellable = !stacks.empty();
+        if (!facts.carriesSellable)
+            return false;
+        OverseerDecisions::FruitlessBagsMark mark;
+        for (auto const& entry : _townTrips)
+        {
+            auto const it = entry.second.fruitlessBags.find(name);
+            if (it != entry.second.fruitlessBags.end())
+                mark = it->second;
+        }
+        OverseerDecisions::TownNeed const need = ReadTownNeed(member);
+        facts.lastVisitFruitless = OverseerDecisions::TownTripBagsFruitless(
+            need, mark, TOWN_TRIP_LIMITS, std::time(nullptr));
+        if (!facts.lastVisitFruitless)
+            facts.noSurvivableWalk = NoSurvivableWalkToAVendor(member, name, askTheWalk);
+        std::size_t const fresh = OverseerDecisions::FirstStackSinceVisit(need.sellable, mark);
+        holder.item = stacks[fresh < stacks.size() ? fresh : 0]->GetTemplate()->Name1;
+        return OverseerDecisions::TownCanMakeRoom(facts);
     }
 
     // ONE PASS, BECAUSE "WHO IS INSIDE" MUST BE ONE ANSWER. Resolving the
@@ -60427,13 +60491,17 @@ private:
     // collect the bags - would be two copies of a fact that must agree, which
     // is the shape this file has paid for repeatedly, and it would ask
     // InDungeonRun twice per member when that helper queries the run table.
-    static RunBagReading ReadRunBags(std::vector<std::string> const& members)
+    //
+    // `askTheWalk`: may this reading search for a vendor? Only the door of a
+    // family that has a dungeon job asks; everybody else reads the last answer.
+    RunBagReading ReadRunBags(std::vector<std::string> const& members, bool askTheWalk = false)
     {
         struct Seen
         {
+            std::string name;
+            Player* member;
             unsigned freeSlots;
             bool inside;
-            bool relief;
         };
 
         std::vector<Seen> seen;
@@ -60448,19 +60516,30 @@ private:
             bool const inside = InDungeonRun(member);
             if (inside)
                 reading.anyMemberInside = true;
-            seen.push_back({static_cast<unsigned>(member->GetFreeInventorySpace()), inside,
-                            CarriesSomethingAVendorBuys(member)});
+            seen.push_back(
+                {name, member, static_cast<unsigned>(member->GetFreeInventorySpace()), inside});
         }
 
         // The selection is made after the whole roster has been seen, because
         // "is anybody inside" is a fact about the party and not about the
         // member currently being read.
         reading.freeSlots.reserve(seen.size());
-        for (Seen const& member : seen)
-            if (!reading.anyMemberInside || member.inside)
+        for (Seen const& one : seen)
+            if (!reading.anyMemberInside || one.inside)
             {
-                reading.freeSlots.push_back(member.freeSlots);
-                reading.townCanMakeRoom.push_back(member.relief);
+                // Only a member at the floor is asked about: nobody else's
+                // entry is read by DungeonRunBagPressure.
+                bool relief = true;
+                if (one.freeSlots <= TOWN_TRIP_LIMITS.freeBagSlotsToGo)
+                {
+                    OverseerDecisions::DoorBagHolder holder{one.name, one.freeSlots, {}};
+                    relief = TownCanMakeRoomFor(one.member, one.name,
+                                                askTheWalk && !reading.anyMemberInside, holder);
+                    if (relief)
+                        reading.holders.push_back(holder);
+                }
+                reading.freeSlots.push_back(one.freeSlots);
+                reading.townCanMakeRoom.push_back(relief);
             }
         return reading;
     }
@@ -65013,7 +65092,8 @@ private:
         // vendor that clears it - otherwise the coordinator waits for a trip
         // the town drive does not think is owed.
         {
-            RunBagReading const bags = ReadRunBags(FamilyPartyMembers(members, family));
+            RunBagReading const bags = ReadRunBags(FamilyPartyMembers(members, family),
+                                                   IsDungeonJob(leaderJob));
 
             bool const runHasMembersInside = bags.anyMemberInside &&
                 (coord.phase == DungeonRunPhase::Enter ||
@@ -65147,7 +65227,7 @@ private:
                     // The latch is cleared the moment there is room again, so a
                     // later episode says so too rather than holding silently -
                     // the same discipline loggedCampaignOver follows.
-                    coord.loggedBagHold = false;
+                    coord.bagHoldSaidAt = 0;
                     coord.loggedBagNoDoor = false;
                     break;
 
@@ -65236,20 +65316,23 @@ private:
                     // that is questing with full bags is not waiting for
                     // anything this drive owns, and a line about dungeon runs
                     // on every one of those polls is noise an operator would
-                    // learn to scroll past. The latch is left unset in that
-                    // case on purpose, so the hold is announced once when the
-                    // operator does ask for a run.
-                    if (IsDungeonJob(leaderJob) && !coord.loggedBagHold)
+                    // learn to scroll past. The time is left unset in that
+                    // case on purpose, so the hold is announced at once when
+                    // the operator does ask for a run.
+                    if (IsDungeonJob(leaderJob) &&
+                        OverseerDecisions::DoorBagLineDue(coord.bagHoldSaidAt,
+                                                          std::time(nullptr)))
                     {
-                        coord.loggedBagHold = true;
+                        coord.bagHoldSaidAt = std::time(nullptr);
                         LOG_INFO("module.overseer",
                                  "overseer: no dungeon run opens for '{}' while a family "
-                                 "member has {} or fewer free inventory slots - a party that "
+                                 "member has {} or fewer free inventory slots: {} - a party that "
                                  "cannot pick anything up would walk in, be evacuated on the "
                                  "next poll and spend a campaign slot having cleared nothing. "
                                  "The coordinator holds at IDLE, which is the one state the "
                                  "town trip that empties those bags is allowed to run in",
-                                 leaderName, TOWN_TRIP_LIMITS.freeBagSlotsToGo);
+                                 leaderName, TOWN_TRIP_LIMITS.freeBagSlotsToGo,
+                                 OverseerDecisions::DoorBagHoldersText(bags.holders));
                     }
                     return;
             }
