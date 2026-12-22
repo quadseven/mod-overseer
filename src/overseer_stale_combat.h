@@ -209,6 +209,31 @@ inline bool ForgetStaleCombat(time_t outSince, time_t now)
     return now - outSince >= STALE_COMBAT_BLINK_SECONDS;
 }
 
+// What the release reads about the member's pet (#1944). A foe is a unit the
+// pet attacks, that attacks it, or that holds a combat reference to it.
+struct PetFightFacts
+{
+    bool petAlive = false;
+    unsigned foes = 0;
+    // Foes that are a player, or a pet or guardian a player controls.
+    unsigned playerFoes = 0;
+    // Foes that count as a hostile in reach of the member by the same reading
+    // the ten minutes are judged by.
+    unsigned foesInReach = 0;
+};
+
+// Whether a release ends the pet's fight as well as the member's.
+inline bool ReleaseEndsPetFight(PetFightFacts const& /*f*/)
+{
+    return false;
+}
+
+// Whether a release sends a creature home, by who its victim is.
+inline bool ReleaseSendsHome(bool aimedAtMember, bool /*aimedAtPet*/, bool /*endsPetFight*/)
+{
+    return aimedAtMember;
+}
+
 // Whether a character held in combat by a hostile in reach is said this poll:
 // in combat (for any reason) since `combatSince`, last said at `lastSaid`
 // (0 = never). Once the hold reaches STALE_COMBAT_SAY_HELD_SECONDS, and then at
