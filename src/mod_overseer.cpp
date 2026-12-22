@@ -35402,7 +35402,8 @@ private:
                 if (endPetFight)
                 {
                     pet->CombatStop(true);
-                    GET_PLAYERBOT_AI(bot)->PetFollow();
+                    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+                        botAI->PetFollow();
                 }
                 bot->CombatStop(true);
                 LOG_INFO("module.overseer",

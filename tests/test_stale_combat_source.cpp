@@ -179,7 +179,7 @@ int main()
     std::size_t const petEvade = releaseBranch.find("creature->AI()->EnterEvadeMode();");
     std::size_t const petGuard = releaseBranch.find("if (endPetFight)\n");
     std::size_t const petStop = releaseBranch.find("pet->CombatStop(true);");
-    std::size_t const petBack = releaseBranch.find("GET_PLAYERBOT_AI(bot)->PetFollow();");
+    std::size_t const petBack = releaseBranch.find("botAI->PetFollow();");
     std::size_t const ownStop = releaseBranch.find("bot->CombatStop(true);");
     Check("foes home, then the pet stopped and called back, then the member's stop",
           petEvade != std::string::npos && petGuard != std::string::npos &&
