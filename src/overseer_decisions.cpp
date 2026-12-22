@@ -16340,6 +16340,29 @@ bool RetakeTheHold(HeldStillFacts const& facts, float slackYards)
     return facts.driftYards > slackYards;
 }
 
+bool HoldHasGround(HoldGroundFacts const& facts, float floorReachYards)
+{
+    return facts.onNavmesh || (facts.floorFound && facts.floorGap <= floorReachYards);
+}
+
+HoldGroundVerdict HoldGroundStep(HoldGroundWait& wait, HoldGroundFacts const& facts,
+                                 HoldGroundLimits const& limits, int64_t now)
+{
+    if (!facts.walking || HoldHasGround(facts, limits.floorReachYards))
+    {
+        wait = HoldGroundWait{};
+        return HoldGroundVerdict::Place;
+    }
+    // A wait nobody has asked about for a while belongs to an earlier walk.
+    if (wait.since == 0 || now - wait.lastAsked > limits.forgetSeconds)
+        wait.since = now;
+    wait.lastAsked = now;
+    if (now - wait.since < limits.maxWaitSeconds)
+        return HoldGroundVerdict::Wait;
+    wait = HoldGroundWait{};
+    return HoldGroundVerdict::PlaceOverdue;
+}
+
 bool PinTookTheSlot(bool slotWasOccupied, bool generatorReplaced)
 {
     return slotWasOccupied && generatorReplaced;
