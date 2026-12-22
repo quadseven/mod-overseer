@@ -18725,7 +18725,7 @@ bool GuildFinderMayLeaveRaid(bool inItsFamilyRaid, RaidRunPhase phase)
 
 bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner)
 {
-    return !claimHeld || claimOwner == TravelOwner::TownTrip;
+    return claimHeld && claimOwner == TravelOwner::TownTrip;
 }
 
 bool RaidReleaseDisbandsAnyway(std::time_t endingSince, std::time_t now)

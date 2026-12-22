@@ -6466,10 +6466,14 @@ DoorWalkVsErrand DoorWalkVersusTownTrip(DoorWalkFacts const& facts,
                                         DoorWalkLimits const& limits = DOOR_WALK_LIMITS);
 
 // MAY A TOWN TRIP GIVE THIS MEMBER'S AIM BACK? (#1789) Only an aim the trip
-// itself claimed, or one nobody holds a claim for. A trip that ends or settles
-// while a raid run (or any other owner) has since taken the column must leave
-// that owner's walk alone: on 2026-12-02 a vendor trip's end released the raid
-// head's door walk ("the town trip ending") and failed the raid's dungeon intent.
+// itself claimed. A trip that ends or settles while a raid run (or any other
+// owner) has since taken the column must leave that owner's walk alone: on
+// 2026-12-02 a vendor trip's end released the raid head's door walk ("the town
+// trip ending") and failed the raid's dungeon intent.
+//
+// AN AIM NOBODY CLAIMED IS NOT THE TRIP'S EITHER (#1958): this module claims
+// what it writes, so that one is the overseer's errand. On 2026-12-22 a trip's
+// end let go of a mailbox walk, which was then refused for 15 minutes.
 bool TownTripMayRelease(bool claimHeld, TravelOwner claimOwner);
 
 // The deferral clock. It runs only while the column is a same-map point aim at
