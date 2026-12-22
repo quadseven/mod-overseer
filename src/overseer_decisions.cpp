@@ -1968,15 +1968,12 @@ void FootingHeld(FootingRefusalState& state)
     state.anchored = false;
 }
 
-bool FootingRefusalHoldsTheWheel(FootingRefusalState const& footing)
+bool FootingRefusalHoldsTheWheel(FootingRefusalState const& footing, unsigned limit)
 {
-    // Live from the first refused poll (FootingRefused anchors on it) until a
-    // poll proves a step (FootingHeld unanchors) or the errand record dies with
-    // the release. Between those, the character's wheel belongs to the refusal:
-    // the walk is stopped, the status is idle, and ground under its feet is
-    // exactly what nothing here could prove - which is the one state a fresh
-    // grant must not interrupt.
-    return footing.anchored;
+    // The same bound FootingRefused gives up at, read from the same count, so
+    // the poll that gives the errand up is the poll that lets go of the wheel.
+    bool const givenUp = limit != 0 && footing.consecutive >= limit;
+    return footing.anchored && !givenUp;
 }
 
 bool TravelEndpointWithinTolerance(float routedEndZ, float requestedZ,

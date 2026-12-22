@@ -2609,13 +2609,18 @@ void FootingHeld(FootingRefusalState& state);
 // destination on its very next tick - two of the choices pick a position out
 // of the world and walk to it. Measured under a layered floor: refused on one
 // poll and walking again seconds later, off a ledge no bearing had proved,
-// down to the death table. So from the FIRST refused poll until a step is
-// proved (FootingHeld) or the
-// errand record dies, the wheel stays held: anything that would hand `new rpg`
-// back waits. The errand's own grant is not blocked by this - it runs after a
-// step was proved this poll and writes the aim in the same breath, so the
-// status is never idle for a tick.
-bool FootingRefusalHoldsTheWheel(FootingRefusalState const& footing);
+// down to the death table.
+//
+// So the wheel is held from the first refused poll until a step is proved
+// (FootingHeld) or the errand is given up, which is the refused poll that
+// reaches `limit`. The count alone decides the second, so it holds even when
+// the release that follows is declined because a newer aim was written. Pass
+// the limit FootingRefused was given; zero never gives up, there and here.
+//
+// The errand's own grant is not blocked by this: it runs after a step was
+// proved this poll and writes the aim in the same breath, so the status is
+// never idle for a tick.
+bool FootingRefusalHoldsTheWheel(FootingRefusalState const& footing, unsigned limit);
 
 // A VERTICAL GAP AT SHORT RANGE MEANS "ABOVE IT", NOT "NEAR IT" (#217).
 //

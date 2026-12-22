@@ -1,23 +1,16 @@
 /*
- * The wheel stays with the refused walk until ground is proved (mod-overseer
- * ticket 1932).
+ * A refused walk keeps `new rpg` off the leader until ground is proved
+ * (mod-overseer ticket 1932).
  *
- * The travel drive's refusal branch stops the walk and takes `new rpg` off on
- * every refused poll, "so if it moves, something else moved it". The something
- * else was measured once: the leadership poll re-granted the strategy to a
- * leader whose walking intent carries it, upstream's own status update turned
- * the idled status into a random destination, and the character walked off
- * ground no bearing had proved and onto the death table within seconds of the
- * first refused poll. The rule this
- * test pins, from that ticket: from the first refused poll until a step is
- * proved or the errand is given up, the character's wheel is held, and a
- * leader standing in an episode must not be re-armed. The give-up ends the
- * episode even when the release it runs is declined by a newer aim - the
- * bound cannot leave the wheel held with nothing left to free it.
+ * The travel drive stops a refused walk and takes `new rpg` off. The leadership
+ * poll used to hand it straight back, and an idle character that carries it is
+ * sent to a random place by upstream. The rule pinned here: from the first
+ * refused poll the wheel is held, until a step is proved or the errand is given
+ * up. FootingRefused decides the give-up, so the bound is checked against its
+ * verdict and nothing in this file ends the episode at the bound by hand.
  *
- * The numbers below are the ones the refusal itself is logged with: every
- * bearing refused before eight yards of ground could be proved, the errand
- * given up after eight consecutive refused polls. Compiled against
+ * LIMIT is TRAVEL_GROUND_REFUSAL_LIMIT in src/mod_overseer.cpp: the errand is
+ * given up at the eighth refused poll in a row. Compiled against
  * src/overseer_decisions.cpp.
  */
 
@@ -29,6 +22,7 @@ using namespace OverseerDecisions;
 
 namespace
 {
+constexpr unsigned LIMIT = 8;
 int failures = 0;
 
 void Check(char const* what, bool ok)
@@ -39,77 +33,56 @@ void Check(char const* what, bool ok)
     ++failures;
 }
 
-// One refused poll at the same feet, eight yards of ground asked for, eight
-// consecutive polls to the give-up - the shape the refusal log line states.
-FootingRefusalVerdict RefusedPoll(FootingRefusalState& state)
+// One refused poll at the same feet, 600 yards from the aim.
+FootingRefusalVerdict RefusedPoll(FootingRefusalState& state, unsigned limit = LIMIT)
 {
-    return FootingRefused(state, 0u, 100.f, 200.f, 600.f, 8.f, 8.f, 8u);
+    return FootingRefused(state, 0u, 100.f, 200.f, 600.f, 10.f, 8.f, limit);
 }
 }  // namespace
 
 int main()
 {
     {
-        // A leader no poll has refused stands where it has always stood: the
-        // wheel is free and the standing grant rule applies unchanged.
         FootingRefusalState fresh;
-        Check("a fresh record never holds the wheel",
-              !FootingRefusalHoldsTheWheel(fresh));
+        Check("a character nothing has refused is not held",
+              !FootingRefusalHoldsTheWheel(fresh, LIMIT));
     }
     {
-        // The first refused poll anchors the episode. From that poll on, the
-        // walk is stopped, the strategy is off and the status is idle - the
-        // one state a fresh grant must not interrupt.
+        // Polls 1 to 7 are refused and hold. Poll 8 gives the errand up and
+        // lets go, and so does every refused poll after it: a release that was
+        // declined for a newer aim leaves the count where it is.
         FootingRefusalState state;
-        RefusedPoll(state);
-        Check("the first refused poll holds the wheel",
-              FootingRefusalHoldsTheWheel(state));
+        for (unsigned poll = 1; poll <= 7; ++poll)
+        {
+            Check("a poll before the bound does not give up", !RefusedPoll(state).giveUp);
+            Check("a poll before the bound holds the wheel",
+                  FootingRefusalHoldsTheWheel(state, LIMIT));
+        }
+        Check("the eighth refused poll gives up", RefusedPoll(state).giveUp);
+        Check("the give-up lets go of the wheel", !FootingRefusalHoldsTheWheel(state, LIMIT));
+        Check("the ninth refused poll still gives up", RefusedPoll(state).giveUp);
+        Check("the wheel stays free after the give-up",
+              !FootingRefusalHoldsTheWheel(state, LIMIT));
     }
     {
-        // The episode is anchored to a place, not to a poll: still held while
-        // every poll keeps being refused, up to and past the give-up bound.
-        FootingRefusalState state;
-        for (unsigned poll = 0; poll < 10; ++poll)
-            RefusedPoll(state);
-        Check("still held while every poll keeps being refused",
-              FootingRefusalHoldsTheWheel(state));
-    }
-    {
-        // A poll that proves a step ends the episode - that is the poll the
-        // travel drive grants and writes the aim in the same breath - and the
-        // wheel is free again.
+        // FootingHeld is what the travel drive runs on a poll that proved a step.
         FootingRefusalState state;
         RefusedPoll(state);
         RefusedPoll(state);
         FootingHeld(state);
-        Check("a proved step frees the wheel", !FootingRefusalHoldsTheWheel(state));
+        Check("a proved step lets go of the wheel", !FootingRefusalHoldsTheWheel(state, LIMIT));
+        RefusedPoll(state);
+        Check("a new refusal holds it again", FootingRefusalHoldsTheWheel(state, LIMIT));
     }
     {
-        // Freed and refused again is a new episode at the same feet, and the
-        // wheel is held again from its first refused poll.
+        // A zero limit never gives up, as FootingRefused documents.
         FootingRefusalState state;
-        RefusedPoll(state);
-        FootingHeld(state);
-        Check("free between episodes", !FootingRefusalHoldsTheWheel(state));
-        RefusedPoll(state);
-        Check("a new episode holds the wheel from its first refused poll",
-              FootingRefusalHoldsTheWheel(state));
-    }
-    {
-        // THE BOUND DOES NOT LEAVE THE WHEEL HELD. At the give-up poll the
-        // drive ends the episode itself - the give-up runs FootingHeld before
-        // it releases, because the release can be declined by a newer aim and
-        // then no poll of this errand would ever run again to free the wheel.
-        // Whatever the release decides, the episode is over at the bound.
-        FootingRefusalState state;
-        FootingRefusalVerdict verdict;
-        for (unsigned poll = 0; poll < 8; ++poll)
-            verdict = RefusedPoll(state);
-        Check("the bound is the give-up poll", verdict.giveUp);
-        Check("still held up to the bound", FootingRefusalHoldsTheWheel(state));
-        FootingHeld(state);  // what the drive's give-up block runs
-        Check("the give-up frees the wheel",
-              !FootingRefusalHoldsTheWheel(state));
+        bool gaveUp = false;
+        for (unsigned poll = 0; poll < 20; ++poll)
+            gaveUp = RefusedPoll(state, 0u).giveUp || gaveUp;
+        Check("a zero limit never gives up", !gaveUp);
+        Check("a zero limit holds for as long as it is refused",
+              FootingRefusalHoldsTheWheel(state, 0u));
     }
     if (failures == 0)
         std::printf("ok\n");

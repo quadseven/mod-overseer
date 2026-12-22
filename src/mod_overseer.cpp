@@ -7851,19 +7851,17 @@ public:
     }
 
     // WHETHER A REFUSED WALK CURRENTLY HOLDS THIS CHARACTER'S WHEEL (#1932).
-    // True from the travel drive's first refused poll until a step is proved or
-    // the errand record dies with the release - see
-    // OverseerDecisions::FootingRefusalHoldsTheWheel. The leadership poll asks
-    // this before re-granting `new rpg` to a leader, so a fresh grant cannot
-    // hand upstream's own status update the wheel at a spot no bearing could
-    // prove ground under. Read without creating a record, for the reason
-    // TargetFor gives: this is asked about every leader on every leadership
-    // poll.
+    // The leadership poll asks this before it grants `new rpg` to a leader
+    // again. The limit is the one DriveTravel gives the errand up at, so the
+    // hold is over at the give-up whatever its release decides. Read without
+    // creating a record, for the reason TargetFor gives: this is asked about
+    // every leader on every leadership poll.
     bool FootingRefusalHoldsTheWheel(std::string const& name) const
     {
         TravelState const* const state = FindState(name);
         return state &&
-               OverseerDecisions::FootingRefusalHoldsTheWheel(state->footing);
+               OverseerDecisions::FootingRefusalHoldsTheWheel(state->footing,
+                                                              TRAVEL_GROUND_REFUSAL_LIMIT);
     }
 
     // HOW FAR ALONG ITS SURVEYED ROUTE THIS CHARACTER IS, as a point index, or
@@ -14087,17 +14085,11 @@ private:
                 !HeldAfterRevival(leader->GetName()) &&
                 !HeldStill(leader->GetName()) &&
                 // AND NOT WHILE A REFUSED WALK HOLDS THE WHEEL (#1932). A
-                // refusal takes `new rpg` off a leader on every refused poll,
-                // and this grant is the next writer to touch the strategy:
-                // re-arming it here hands upstream's own status update the
-                // wheel at a spot no bearing could prove ground under, and an
-                // idle status becomes a randomly chosen destination on its
-                // next tick. The travel drive's own grant gives the wheel back
-                // the moment a step is proved, with the aim written in the
-                // same breath, so waiting here costs nothing but the refusal's
-                // own bound: eight refused polls give the errand up, and the
-                // give-up itself ends the episode (#1932) even when the
-                // release is declined by a newer aim.
+                // refusal takes `new rpg` off on every refused poll, and an
+                // idle status with the strategy back on becomes a randomly
+                // chosen destination on its next tick. The travel drive hands
+                // it back itself once a step is proved, and the hold is over
+                // at the refused poll that gives the errand up.
                 !_travelAims.FootingRefusalHoldsTheWheel(leaderName))
             {
                 LOG_WARN("module.overseer",
@@ -34831,14 +34823,6 @@ private:
                                  static_cast<uint32>(distance));
                         WrongLevelAims()[name] = target;
                     }
-                    // AND THE GIVE-UP ITSELF ENDS THE REFUSAL EPISODE (#1932).
-                    // The release below can be declined by a newer aim's owner,
-                    // in which case no poll of this errand ever proves a step
-                    // and the episode's anchor would outlive the refusal it
-                    // describes - holding the leadership grant with nothing
-                    // left to end it. The refusal is over either way: from
-                    // here the bounded recovery rungs own this character.
-                    OverseerDecisions::FootingHeld(state.footing);
                     _travelAims.Release(name, OverseerDecisions::TravelGroundGiveUpReleaseReason);
                     // A stranded member whose walk to its berth gives up here
                     // may hearth out of it instead (DecideStrandedWay, rule 6b).
