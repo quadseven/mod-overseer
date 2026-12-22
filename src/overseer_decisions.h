@@ -21961,6 +21961,10 @@ struct RaidDoor
     // slot the script keeps. The Spire's script keeps both wings and its hall
     // flags in one list of 23, so "every slot" there could never read done.
     unsigned clearSlots[4];
+    // The seats a full order for this door writes: 40 for Molten Core, 10 for
+    // the Upper Spire. Below RAID_SIZE the door quorum is cut to the order
+    // (RaidQuorumForOrder, #1950).
+    unsigned fullSeats;
 };
 
 // THE UPPER SPIRE'S DOOR IS THE SPIRE'S ONLY PORTAL (mod-overseer#1187). Read
@@ -22323,6 +22327,38 @@ struct RaidRunStep
 // Is the raid at the door a quorum? And when it is not, what is short, by duty.
 bool RaidQuorumMet(RaidRunFacts const& facts);
 std::string RaidQuorumShortfall(RaidRunFacts const& facts);
+
+// THE QUORUM IS SIZED FOR FORTY, AND NOT EVERY RAID IS (#1950). The realm asks
+// 30 seats, 3 tanks and 8 healers of every raid, and an Upper Spire order writes
+// ten: from 2026-12-10 to 2026-12-21 such orders assembled 30 times and entered
+// none. So each number is cut to what the order's own seats hold.
+//
+//   - A door for a full RAID_SIZE raid keeps the configured numbers whatever its
+//     order wrote: a short lineup for Molten Core is not a smaller raid.
+//   - An order with no seats read keeps them too, so a lineup that was not
+//     written never reads as a raid that is ready with nobody in it.
+//   - A duty the order names nobody for is still asked for once. The raid then
+//     needs somebody at the door who does it, and the shortfall says so.
+//   - A floor configured at 0 stays 0.
+struct RaidQuorum
+{
+    unsigned seats{RAID_QUORUM_SEATS};
+    unsigned tanks{RAID_QUORUM_TANKS};
+    unsigned healers{RAID_QUORUM_HEALERS};
+};
+
+// `roleByName` is one order's `overseer_raid_seat`.`role` by name: "tank",
+// "healer" or "dps". `door` null (a keyword with no door) keeps the configured
+// numbers.
+RaidQuorum RaidQuorumForOrder(RaidQuorum configured, RaidDoor const* door,
+                              std::map<std::string, std::string> const& roleByName);
+
+// WHAT A MEMBER AT THE DOOR COUNTS AS (#1950). `byRoster` is the reading off the
+// roster's spec, and only family members have one, so a guild healer counted as
+// nothing: an Upper Spire order with two healers could show one. The job the
+// order gave the seat decides, and the roster's reading stands for a seat that
+// is neither tank nor healer, or a member with no seat.
+GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster);
 
 // Is the raid wiped, by RAID_WIPE_PCT? See that constant.
 bool RaidWiped(RaidRunFacts const& facts);
