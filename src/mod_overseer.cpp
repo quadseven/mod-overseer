@@ -3317,7 +3317,8 @@ constexpr float DUNGEON_CLEAR_STALL_YARDS = DUNGEON_DC_ON_MOVE_YARDS;
 // is also more than twice the longest healthy objective, a fifth of the
 // twenty-six minutes the operator watched, and sixty DUNGEON_RUN_POLL_MS polls,
 // so no single slow poll can trip it.
-constexpr time_t DUNGEON_CLEAR_STALL_SECONDS = 5 * 60;
+constexpr time_t DUNGEON_CLEAR_STALL_SECONDS =
+    OverseerDecisions::FAMILY_CLEAR_STALL_SECONDS;  // 5 * 60
 
 // The CLEARING watchdog's ratchet. DistanceFromLastMark, which is the follow
 // stall's reading rather than the staging watchdog's: a clearing party is not
@@ -3337,13 +3338,14 @@ constexpr OverseerDecisions::RatchetLimits DUNGEON_CLEAR_RATCHET{
 // being unblocked one obstacle at a time, it is a run that skipping does not
 // reach - which is the case the operator asked to be ENDED rather than narrated,
 // so the next poll can open a fresh one.
-constexpr unsigned DUNGEON_CLEAR_SKIPS = 3;
+constexpr unsigned DUNGEON_CLEAR_SKIPS = OverseerDecisions::FAMILY_CLEAR_MAX_SKIPS;  // 3
 // How many times one stretch of a run may arm a stopped brain again (#1308).
-constexpr unsigned DUNGEON_CLEAR_WAIT_REARMS = 3;
+constexpr unsigned DUNGEON_CLEAR_WAIT_REARMS = OverseerDecisions::FAMILY_CLEAR_WAIT_REARMS;  // 3
 // How long the module may stand stopped on a party wait before it is armed again
 // (#1483). Short, because a stopped run cannot make progress and the busy hold
 // protects nothing there; long enough that one flickering read is not a stop.
-constexpr time_t DUNGEON_CLEAR_STOPPED_REARM_SECONDS = 30;
+constexpr time_t DUNGEON_CLEAR_STOPPED_REARM_SECONDS =
+    OverseerDecisions::FAMILY_CLEAR_STOPPED_REARM_SECONDS;  // 30
 
 // HOW LONG A PARTY MAY LOOK BUSY BEFORE THE WATCHDOG STOPS BELIEVING IT (#382).
 //
@@ -3377,7 +3379,8 @@ constexpr time_t DUNGEON_CLEAR_STOPPED_REARM_SECONDS = 30;
 // route has taken 147 minutes, so the bound has to be generous; thirty-five
 // minutes of a party that has not moved is not a run being slow, and the
 // operator asked for it to be ENDED rather than narrated.
-constexpr time_t DUNGEON_CLEAR_BUSY_CEILING_SECONDS = 15 * 60;
+constexpr time_t DUNGEON_CLEAR_BUSY_CEILING_SECONDS =
+    OverseerDecisions::FAMILY_CLEAR_BUSY_CEILING_SECONDS;  // 15 * 60
 
 // ------------------------------------------------- the run goes again (#144) --
 //
@@ -45968,9 +45971,34 @@ private:
             coord.clearStopSeenAt = 0;
         else if (coord.clearStopSeenAt == 0)
             coord.clearStopSeenAt = now;
-        if (OverseerDecisions::DungeonClearStoppedRunRearmsNow(
-                stopReason, coord.clearRearms, DUNGEON_CLEAR_WAIT_REARMS, coord.clearStopSeenAt,
-                now, DUNGEON_CLEAR_STOPPED_REARM_SECONDS))
+        // THE VERDICT IS A PURE DECISION OVER FACTS (#1939). The adapter reads the
+        // world into `facts`, asks FamilyClearingNext what the ladder says, and
+        // applies it below in the order the ladder has always run: re-arm, grace,
+        // movement, busy hold, skip, end. Movement is read from the mark here and
+        // only used by the verdict once the re-arm and the grace have passed.
+        float const movedFromMark =
+            coord.clearMarked ? leader->GetExactDist2d(coord.clearX, coord.clearY) : 0.f;
+        OverseerDecisions::FamilyClearingFacts facts;
+        facts.stopReason = stopReason;
+        facts.rearms = coord.clearRearms;
+        facts.stopSeenAt = coord.clearStopSeenAt;
+        facts.now = now;
+        facts.progress = coord.clearProgress;
+        facts.ratchet = DUNGEON_CLEAR_RATCHET;
+        facts.marked = coord.clearMarked;
+        facts.yardsFromMark = movedFromMark;
+        facts.anyBusy = anyBusy;
+        facts.advancedAt = coord.clearAdvancedAt;
+        facts.skips = coord.clearSkips;
+        facts.skipRefused = false;
+        facts.maximumSkips = DUNGEON_CLEAR_SKIPS;
+        facts.maximumRearms = DUNGEON_CLEAR_WAIT_REARMS;
+        facts.rearmGraceSeconds = DUNGEON_CLEAR_STOPPED_REARM_SECONDS;
+        facts.busyCeilingSeconds = DUNGEON_CLEAR_BUSY_CEILING_SECONDS;
+        OverseerDecisions::FamilyClearingVerdict verdict =
+            OverseerDecisions::FamilyClearingNext(facts);
+
+        if (verdict.step == OverseerDecisions::FamilyClearingStep::Rearm)
         {
             ++coord.clearRearms;
             coord.clearStopSeenAt = 0;
@@ -45987,11 +46015,7 @@ private:
                      anyBusy ? "'" + busyName + "' " + busyReason : std::string("nobody"));
             return false;
         }
-        // THE LADDER WAITS OUT THE GRACE (#1483). An expired stall clock would
-        // skip or end the run in this same poll, before the re-arm is due.
-        if (OverseerDecisions::DungeonClearStopIsInGrace(
-                stopReason, coord.clearRearms, DUNGEON_CLEAR_WAIT_REARMS, coord.clearStopSeenAt,
-                now, DUNGEON_CLEAR_STOPPED_REARM_SECONDS))
+        if (verdict.step == OverseerDecisions::FamilyClearingStep::Grace)
             return false;
 
         // MOVEMENT IS MEASURED BEFORE THE BUSY HOLD NOW, NOT BEHIND IT (#382).
@@ -46015,14 +46039,9 @@ private:
         // A STOPPED MODULE'S YARDS ARE NOT PROGRESS, WHOEVER HOLDS THE STOP
         // (#1483). The stop text is the party-wide one read above, not the
         // leader's alone, so a stop on another member is seen here too.
-        float const movedFromMark =
-            coord.clearMarked ? leader->GetExactDist2d(coord.clearX, coord.clearY) : 0.f;
-        OverseerDecisions::RatchetVerdict const progress = OverseerDecisions::Ratchet(
-            coord.clearProgress,
-            OverseerDecisions::DungeonClearWatchdogYards(movedFromMark, stopReason),
-            now, DUNGEON_CLEAR_RATCHET);
+        coord.clearProgress = verdict.progress;
 
-        if (!coord.clearMarked || progress.progressed)
+        if (verdict.step == OverseerDecisions::FamilyClearingStep::Moved)
         {
             coord.clearMarked = true;
             coord.clearX = leader->GetPositionX();
@@ -46056,8 +46075,7 @@ private:
         // inside a run that has done neither for a quarter of an hour is not
         // being slow, and keying it this way is what a flickering combat flag
         // cannot reset. DungeonClearBusyStillHolds owns what the age means.
-        bool const busyHolds = OverseerDecisions::DungeonClearBusyStillHolds(
-            anyBusy, coord.clearAdvancedAt, now, DUNGEON_CLEAR_BUSY_CEILING_SECONDS);
+        bool const busyHolds = verdict.busyHolds;
 
         if (busyHolds)
         {
@@ -46087,11 +46105,7 @@ private:
         // because the loop above returned before ever reaching here, so the one
         // branch of this policy that mattered most could not be exercised from
         // the adapter at all. It is the bounded hold that decides it.
-        OverseerDecisions::DungeonClearStallAction const action =
-            OverseerDecisions::DungeonClearStallDecision(
-                false, busyHolds, false, progress.stalled, coord.clearSkips,
-                DUNGEON_CLEAR_SKIPS);
-        if (action == OverseerDecisions::DungeonClearStallAction::Nothing)
+        if (verdict.step == OverseerDecisions::FamilyClearingStep::Nothing)
             return false;
 
         // WHAT THE PARTY LOOKED LIKE, IN WORDS THE LOGS BELOW CAN USE WITHOUT
@@ -46113,10 +46127,18 @@ private:
         // gets a whole patience window to work in before the next thing is.
         coord.clearProgress.since = now;
 
-        if (action == OverseerDecisions::DungeonClearStallAction::Skip &&
-            OverseerDecisions::StallSkipWouldSpendLastBoss(
+        // THE LAST BOSS OF BLACKROCK DEPTHS IS READ ONLY WHEN A SKIP IS DUE, as it
+        // always was: the fact goes back into the same verdict, which then says
+        // whether the rung is spent unsent.
+        if (verdict.step == OverseerDecisions::FamilyClearingStep::Skip)
+        {
+            facts.skipWouldSpendLastBoss = OverseerDecisions::StallSkipWouldSpendLastBoss(
                 insideMapId, ExpectedEncounterMask(insideMapId, leader),
-                CompletedEncounters(leader)))
+                CompletedEncounters(leader));
+            verdict = OverseerDecisions::FamilyClearingNext(facts);
+        }
+
+        if (verdict.step == OverseerDecisions::FamilyClearingStep::SpendRung)
         {
             // THE LAST BOSS OF BLACKROCK DEPTHS IS NOT SKIPPED. The rung is
             // spent without a skip so the ladder still reaches its exit.
@@ -46134,7 +46156,7 @@ private:
             return false;
         }
 
-        if (action == OverseerDecisions::DungeonClearStallAction::Skip)
+        if (verdict.step == OverseerDecisions::FamilyClearingStep::Skip)
         {
             ++coord.clearSkips;
             Player* issuer = AuthorizedDcIssuer(leader);
@@ -46176,11 +46198,10 @@ private:
             // itself off when a skip leaves it nothing to reach, and refuses
             // every skip after that; waiting out the rest of the ladder was
             // ten minutes of standing still before the same walk out.
-            if (skipped ||
-                OverseerDecisions::DungeonClearStallDecision(
-                    false, busyHolds, false, progress.stalled, coord.clearSkips,
-                    DUNGEON_CLEAR_SKIPS, true) !=
-                    OverseerDecisions::DungeonClearStallAction::Extract)
+            facts.skips = coord.clearSkips;
+            facts.skipRefused = true;
+            if (skipped || OverseerDecisions::FamilyClearingNext(facts).step !=
+                               OverseerDecisions::FamilyClearingStep::Extract)
                 return false;
             coord.clearSkipRefused = true;
         }
@@ -46218,11 +46239,13 @@ private:
         // leader and the run was booked stalled. It is read after the refused
         // skip above, so a stop the skip itself caused is the one booked.
         std::string const endStopReason = PartyBrainStopReason(leader, states);
-        if (coord.clearSkipRefused &&
-            OverseerDecisions::DungeonModuleStopProvesComplete(
-                endStopReason,
-                OverseerDecisions::DungeonRunCompletion(
-                    ExpectedEncounterMask(insideMapId, leader), CompletedEncounters(leader))))
+        if (OverseerDecisions::FamilyClearingEndNext(
+                endStopReason, coord.clearSkipRefused,
+                coord.clearSkipRefused
+                    ? OverseerDecisions::DungeonRunCompletion(
+                          ExpectedEncounterMask(insideMapId, leader), CompletedEncounters(leader))
+                    : OverseerDecisions::DungeonCompletion::NotYet) ==
+            OverseerDecisions::FamilyClearingEnd::Complete)
         {
             coord.provedComplete = true;
             coord.stalledReason.clear();

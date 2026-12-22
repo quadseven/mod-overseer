@@ -58,12 +58,15 @@ int main()
     if (watchdog.find("DungeonBrainStopReason(") != std::string::npos)
         return Fail("the watchdog reads a stop text from the leader alone (#1483)");
 
-    std::size_t const yards = watchdog.find("DungeonClearWatchdogYards(");
-    if (yards == std::string::npos ||
-        watchdog.find("stopReason", yards) > watchdog.find(';', yards))
+    // The movement measure is DungeonClearWatchdogYards inside FamilyClearingNext (#1939),
+    // which reads the stop text out of the facts the watchdog builds: that text is the
+    // party-wide one, handed over before the verdict is asked.
+    std::size_t const facts = watchdog.find("facts.stopReason = stopReason;");
+    std::size_t const verdict = watchdog.find("FamilyClearingNext(");
+    if (facts == std::string::npos || verdict == std::string::npos || facts > verdict)
         return Fail("the movement measure takes the party-wide stop text");
 
-    std::size_t const proof = watchdog.find("DungeonModuleStopProvesComplete(");
+    std::size_t const proof = watchdog.find("FamilyClearingEndNext(");
     if (proof == std::string::npos)
         return Fail("the watchdog still asks whether the module's stop proves a clear");
     std::size_t const endRead = watchdog.rfind("PartyBrainStopReason(leader, states)", proof);
