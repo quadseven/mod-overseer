@@ -11405,6 +11405,14 @@ private:
     // How many names HoldCharacterStill remembers having refused in flight
     // before it forgets them all (#559). Far above any roster this module runs.
     static constexpr size_t FLIGHT_REFUSAL_SAID_MAX = 256;
+    // When a hold may stop a walk that has no ground under it: see
+    // OverseerDecisions::HoldGroundStep. Ten yards is the airborne guard's own
+    // bound. The longest straight walk measured was 9,597 yards, 23 minutes at
+    // run speed, so half an hour lets any one of them end by itself. Callers
+    // that keep asking do so within a minute or so; five minutes of silence is
+    // another walk.
+    static constexpr OverseerDecisions::HoldGroundLimits HOLD_GROUND_LIMITS{
+        AIRBORNE_GUARD_LIMITS.gapYards, 1800, 300};
 
     // HOW FAR A HELD CHARACTER MAY BE FROM ITS ANCHOR BEFORE THE PIN IS
     // RE-TAKEN (#358).
@@ -11770,6 +11778,55 @@ private:
             return false;
         }
         flightRefusalSaid.erase(name);
+
+        // NOR IS A WALK STOPPED OVER NOTHING. See HoldGroundStep: the walk is
+        // all that carries it there, and a stop drops it out of the world. The
+        // answer is the taxi's: no hold is recorded, and the caller asks again.
+        // On a transport or a vehicle the ship is the floor, and a flyer needs
+        // none. The four navmesh probes are paid only where no floor was found.
+        // The memory is bounded the way the taxi's is.
+        static std::map<std::string, OverseerDecisions::HoldGroundWait> groundWaits;
+        if (groundWaits.size() >= FLIGHT_REFUSAL_SAID_MAX)
+            groundWaits.clear();
+        OverseerDecisions::HoldGroundFacts ground;
+        ground.walking = who->movespline && !who->movespline->Finalized() &&
+                         !who->GetTransport() && !who->GetVehicle() && !who->CanFly();
+        if (ground.walking)
+        {
+            float const feet = who->GetPositionZ();
+            float floor = 0.f;
+            ground.floorFound =
+                SurfaceAt(who, who->GetPositionX(), who->GetPositionY(),
+                          feet + TERRAIN_RECOVERY_FOOTING_REACH_YARDS, floor);
+            ground.floorGap = feet - floor;
+            if (!OverseerDecisions::HoldHasGround(ground, HOLD_GROUND_LIMITS.floorReachYards))
+                ground.onNavmesh = HasLocalNavmesh(who);
+        }
+        OverseerDecisions::HoldGroundWait& groundWait = groundWaits[name];
+        bool const firstWait = groundWait.since == 0;
+        OverseerDecisions::HoldGroundVerdict const onGround = OverseerDecisions::HoldGroundStep(
+            groundWait, ground, HOLD_GROUND_LIMITS, static_cast<int64_t>(time(nullptr)));
+        if (onGround == OverseerDecisions::HoldGroundVerdict::Wait)
+        {
+            if (firstWait)
+                LOG_WARN("module.overseer",
+                         "overseer: '{}' is walking at map {} position ({:.1f}, {:.1f}, {:.1f}) "
+                         "with no floor and no navmesh under it, so the {} hold is not placed "
+                         "yet - a stop here would drop it out of the world. It is placed when "
+                         "the walk reaches ground or ends, and after {}s at the latest",
+                         name, static_cast<uint32>(who->GetMapId()), who->GetPositionX(),
+                         who->GetPositionY(), who->GetPositionZ(), verb ? verb : "",
+                         HOLD_GROUND_LIMITS.maxWaitSeconds);
+            return false;
+        }
+        if (onGround == OverseerDecisions::HoldGroundVerdict::PlaceOverdue)
+            LOG_ERROR("module.overseer",
+                      "overseer: '{}' has walked for {}s with no floor and no navmesh under it "
+                      "and the {} hold is placed now, at map {} position ({:.1f}, {:.1f}, "
+                      "{:.1f}) - it may fall out of the world here",
+                      name, HOLD_GROUND_LIMITS.maxWaitSeconds, verb ? verb : "",
+                      static_cast<uint32>(who->GetMapId()), who->GetPositionX(),
+                      who->GetPositionY(), who->GetPositionZ());
 
         auto& holds = HoldsInForce();
         auto const existing = holds.find(name);
