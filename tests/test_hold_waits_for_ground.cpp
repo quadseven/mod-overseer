@@ -23,7 +23,10 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
+using OverseerDecisions::FinderGroundMember;
+using OverseerDecisions::FinderGroundStep;
 using OverseerDecisions::HoldGroundFacts;
 using OverseerDecisions::HoldGroundLimits;
 using OverseerDecisions::HoldGroundStep;
@@ -124,6 +127,49 @@ void AnotherWalkIsAnotherWait()
     Check("and counts from the new walk", wait.since == START + 3600);
 }
 
+// Death 339812: queued for the finder with no ground under it, sent back to the
+// same point sixteen seconds later, dead below z -500. Standing or walking is
+// not known, and it makes no difference on the way back.
+void TheFinderWaitsToo()
+{
+    FinderGroundMember grug{"Grug", true, InTheRock()};
+    FinderGroundMember og{"Og", true, {}};
+    og.ground.floorFound = true;
+    og.ground.floorGap = 0.1f;
+
+    HoldGroundWait wait;
+    auto const first = FinderGroundStep(wait, {og, grug}, LIMITS.floorReachYards, START);
+    Check("a member in the rock keeps the family out of the queue",
+          first.step == HoldGroundVerdict::Wait && first.who == "Grug");
+
+    HoldGroundWait standingWait;
+    FinderGroundMember standing = grug;
+    standing.ground.walking = false;
+    Check("and so does one that stands there",
+          FinderGroundStep(standingWait, {og, standing}, LIMITS.floorReachYards, START).step ==
+              HoldGroundVerdict::Wait);
+
+    FinderGroundMember arrived = grug;
+    arrived.ground.floorFound = true;
+    auto const now = FinderGroundStep(wait, {og, arrived}, LIMITS.floorReachYards, START + 20);
+    Check("everybody has ground: the family is queued",
+          now.step == HoldGroundVerdict::Place && now.who.empty() && wait.since == 0);
+
+    FinderGroundMember rider = grug;
+    rider.needsGround = false;
+    Check("a member on a ship needs no ground",
+          FinderGroundStep(wait, {og, rider}, LIMITS.floorReachYards, START).step ==
+              HoldGroundVerdict::Place);
+
+    HoldGroundWait bound;
+    int64_t waited = 0;
+    HoldGroundVerdict last = HoldGroundVerdict::Wait;
+    for (; waited < 1000 && last == HoldGroundVerdict::Wait; waited += 5)
+        last = FinderGroundStep(bound, {grug}, LIMITS.floorReachYards, START + waited).step;
+    Check("after three minutes it is queued as it stands",
+          last == HoldGroundVerdict::PlaceOverdue && waited - 5 == 180);
+}
+
 void TheAdapterAsksFirst()
 {
     std::ifstream source("src/mod_overseer.cpp");
@@ -144,6 +190,9 @@ void TheAdapterAsksFirst()
     Check("and a wait returns before a strategy is taken",
           answered != std::string::npos && strategies != std::string::npos &&
               answered < strategies);
+    std::size_t const queue = text.find("if (FinderWaitsForGround(coord, leaderName, names, now))");
+    Check("the finder asks for ground before it queues the family",
+          queue != std::string::npos && queue < text.find("sLFGMgr->JoinLfg(leader,"));
     Check("a passenger and a flyer are not walking",
           before.find("!who->GetTransport() && !who->GetVehicle() && !who->CanFly()") !=
               std::string::npos);
@@ -156,6 +205,7 @@ int main()
     WhereAHoldIsPlaced();
     NobodyWaitsForEver();
     AnotherWalkIsAnotherWait();
+    TheFinderWaitsToo();
     TheAdapterAsksFirst();
     if (failures)
     {

@@ -19125,6 +19125,33 @@ bool HoldHasGround(HoldGroundFacts const& facts, float floorReachYards);
 HoldGroundVerdict HoldGroundStep(HoldGroundWait& wait, HoldGroundFacts const& facts,
                                  HoldGroundLimits const& limits, int64_t now);
 
+// THE DUNGEON FINDER TAKES NOBODY IN FROM A PLACE WITH NO GROUND.
+//
+// The core stores the exact point where the finder takes a character in and
+// sends it back there on the way out. Measured on the dev realm on 2026-12-22: a
+// leader came back to (-8637.8, 108.4) on map 0, inside a mountain, and fell out
+// of the world (death 339812). So the family is not queued while a member that
+// needs ground has none, walking or not: coming back is a stop.
+//
+// BOUNDED: after FINDER_GROUND_WAIT_SECONDS the family is queued as it stands,
+// so a member that never reaches ground does not keep it out for ever.
+struct FinderGroundMember
+{
+    std::string name;
+    bool needsGround{true};  // false in flight, on a transport or a vehicle
+    HoldGroundFacts ground;
+};
+constexpr unsigned FINDER_GROUND_WAIT_SECONDS = 180;
+
+struct FinderGroundVerdict
+{
+    HoldGroundVerdict step{HoldGroundVerdict::Place};  // Place: queue now
+    std::string who;                                   // the first one without ground
+};
+FinderGroundVerdict FinderGroundStep(HoldGroundWait& wait,
+                                     std::vector<FinderGroundMember> const& family,
+                                     float floorReachYards, int64_t now);
+
 // DID THE PIN ACTUALLY TAKE THE ACTIVE SLOT (#559)?
 //
 // The pin is a MovePoint at the character's own position, and the core returns
