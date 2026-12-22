@@ -50,6 +50,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -24645,6 +24646,14 @@ constexpr char const* NoClassSpellTrainerOnMap =
     "no trainer of this character's class on this map has a class spell to teach it now";
 constexpr char const* NoReachableClassSpellTrainer =
     "no trainer of this character's class with a class spell to teach it is reachable by a safe crossing";
+// A stranded death knight's gryphon step (#1961), each its own sentence: the
+// refusal above speaks of trainers and crossings, and neither was the cause.
+// The two about the ground are retryable, because the knight may move.
+constexpr char const* GryphonNoSpawn   = "no gryphon up to Acherus stands on this map";
+constexpr char const* GryphonNotForIt  = "the gryphon up to Acherus would not take this character";
+constexpr char const* GryphonNoWay     = "no way on foot leads from here to the gryphon up to Acherus";
+constexpr char const* GryphonCutShort  =
+    "the way on foot to the gryphon up to Acherus is too long to judge from here";
 }  // namespace ErrandWalkRefusal
 
 // The refusal a walk to `goal` gives where the mailbox walk gives `mailboxWall`.
@@ -32836,21 +32845,71 @@ struct SpellClickFacts
 // One spawn of the gryphon, as the adapter read it from the spawn table.
 // `conditionsMet` is the walker passing the spawn entry's npc_spellclick_spells
 // conditions; `reachable` is a walk path that ends at the spawn (the navmesh
-// finds one that arrives, not one that stops short under it).
+// finds one that arrives, not one that stops short under it), and `cutShort`
+// a way that was still getting nearer when the legs ran out (JudgeWayInLegs).
 struct SpellClickSpawn
 {
     uint32_t spawnId{0};
     MailWalkPoint at;
     bool conditionsMet{false};
     bool reachable{false};
+    bool cutShort{false};
 };
 
+// The words the command row carries.
 namespace SpellClickWhy
 {
-constexpr char const* NoSpawn = "the map has no gryphon spawn";
-constexpr char const* ConditionsFail = "no gryphon spawn passes its spellclick conditions";
-constexpr char const* Unreachable = "no gryphon spawn is reachable on foot from here";
+constexpr char const* NoSpawn = ErrandWalkRefusal::GryphonNoSpawn;
+constexpr char const* ConditionsFail = ErrandWalkRefusal::GryphonNotForIt;
+constexpr char const* Unreachable = ErrandWalkRefusal::GryphonNoWay;
+constexpr char const* CutShort = ErrandWalkRefusal::GryphonCutShort;
 }  // namespace SpellClickWhy
+
+// A WAY LONGER THAN ONE PATH IS JUDGED IN LEGS (#1961). The core's search stops
+// at 1024 nodes, 148 polygons or 592 yards, whichever comes first, and answers
+// with a path that ends nearer the goal than it began. Taken as the whole
+// answer, that refused 1,132 of 1,132 walks to the gryphon that began 450 yards
+// or more from it. So the next path is asked for from where the last one ended,
+// and the way is refused only when a leg gets no nearer.
+//
+// Replayed over the core's published mesh of map 609 with the bot's own filter
+// (2026-12-22): from every refused place on the gryphon's own ground the way
+// arrives in two or three legs and each leg is nearer than the last. From the
+// sunken floor of the New Avalon forge and from the decks of Acherus, which no
+// ground joins to it, the second leg gets no nearer.
+constexpr uint32_t WAY_LEGS_MAX = 12;
+constexpr float WAY_LEG_NEARER_YARDS = 5.0f;
+
+// One path the core gave: whether it gave one, whether it arrives at the goal,
+// and where it ends.
+struct WayLeg
+{
+    bool found{false};
+    bool arrives{false};
+    MailWalkPoint end;
+};
+
+enum class WayInLegs
+{
+    Arrives,
+    NoNearer,  // a leg found no path, or got no nearer: there is no way
+    LegsRanOut,
+};
+
+struct WayReading
+{
+    WayInLegs way{WayInLegs::NoNearer};
+    uint32_t legs{0};       // asked for, the last one included
+    MailWalkPoint at;       // where the last leg began, or the goal on arrival
+    float yardsLeft{0.f};   // 3D, from `at` to the goal
+};
+
+WayReading JudgeWayInLegs(MailWalkPoint const& from, MailWalkPoint const& goal,
+                          std::function<WayLeg(MailWalkPoint const&)> const& legFrom);
+
+// Where a way stopped, for the end of a log line. Empty for a reading with no
+// legs: nothing was asked, so there is no place to name.
+std::string WayStoppedText(WayReading const& way);
 
 struct SpellClickChoice
 {
