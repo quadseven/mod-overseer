@@ -157,11 +157,37 @@ int main()
               Has(releaseBranch, "GetPvPCombatRefs()"));
     Check("only a live creature in the world, not a player's, aimed at this member",
           Has(releaseBranch, "creature->IsControlledByPlayer()") &&
-              Has(releaseBranch, "creature->GetVictim() != bot") &&
+              Has(releaseBranch, "victim == bot, victim == pet, endPetFight)") &&
               Has(releaseBranch, "!creature->IsAlive()") &&
               Has(releaseBranch, "!creature->IsInWorld()"));
     Check("the release line names the creatures sent home",
           Has(releaseBranch, "sent home: {}"));
+
+    // #1944: the member's own combat stop leaves its pet fighting, and the next
+    // blow of that fight puts the owner back in combat. The release reads the
+    // pet's foes, asks the rule, sends them home, stops the pet and calls it
+    // back, all before the member's own stop.
+    Check("the plain release reads the pet's victim, attackers and references",
+          Has(releaseBranch, "petFoe(pet->GetVictim());") &&
+              Has(releaseBranch, "pet->getAttackers()") &&
+              Has(releaseBranch, "pet->GetCombatManager().GetPvECombatRefs()") &&
+              Has(releaseBranch, "pet->GetCombatManager().GetPvPCombatRefs()"));
+    Check("a player's foe and a foe in reach are both told to the rule",
+          Has(releaseBranch, "foe->IsPlayer() || foe->IsControlledByPlayer()") &&
+              Has(releaseBranch, "if (fightsInReach(foe))") &&
+              Has(releaseBranch, "ReleaseEndsPetFight(petFight)"));
+    std::size_t const petEvade = releaseBranch.find("creature->AI()->EnterEvadeMode();");
+    std::size_t const petGuard = releaseBranch.find("if (endPetFight)\n");
+    std::size_t const petStop = releaseBranch.find("pet->CombatStop(true);");
+    std::size_t const petBack = releaseBranch.find("botAI->PetFollow();");
+    std::size_t const ownStop = releaseBranch.find("bot->CombatStop(true);");
+    Check("foes home, then the pet stopped and called back, then the member's stop",
+          petEvade != std::string::npos && petGuard != std::string::npos &&
+              petStop != std::string::npos && petBack != std::string::npos &&
+              ownStop != std::string::npos && petEvade < petGuard && petGuard < petStop &&
+              petStop < petBack && petBack < ownStop);
+    Check("the release line says what became of the pet's fight",
+          Has(releaseBranch, "pet: {}"));
 
     // #1944: a member read out of combat for less than the blink grace keeps
     // its books, so a five second blink does not restart the stretch.

@@ -23,6 +23,9 @@
 
 using OverseerDecisions::DecideStaleCombat;
 using OverseerDecisions::ForgetStaleCombat;
+using OverseerDecisions::PetFightFacts;
+using OverseerDecisions::ReleaseEndsPetFight;
+using OverseerDecisions::ReleaseSendsHome;
 using OverseerDecisions::SayStaleCombatHeld;
 using OverseerDecisions::STALE_COMBAT_BLINK_SECONDS;
 using OverseerDecisions::STALE_COMBAT_REACH_YARDS;
@@ -482,6 +485,54 @@ void TwoMinutesOutRestartsTheStretch()
                  StaleCombatVerdict::Release);
 }
 
+// A member's pet keeps its own fight (#1944): the member's combat stop ends the
+// member's references only, and the next blow between the pet and its foe puts
+// the owner back in combat. Expected values are the ticket's three cases (a
+// pet out of reach of its foes, a pet in a real fight, a pet a player fights),
+// not read from the function.
+PetFightFacts OutOfReachPetFight()
+{
+    PetFightFacts f;
+    f.petAlive = true;
+    f.foes = 2;
+    return f;
+}
+
+void TheReleaseEndsAPetFightOutOfReach()
+{
+    Check("two foes, none in reach, no player: the pet's fight ends",
+          ReleaseEndsPetFight(OutOfReachPetFight()));
+}
+
+void ARealPetFightIsLeftAlone()
+{
+    PetFightFacts f = OutOfReachPetFight();
+    f.foesInReach = 1;
+    Check("one foe in reach: a real fight, left alone", !ReleaseEndsPetFight(f));
+    f = OutOfReachPetFight();
+    f.playerFoes = 1;
+    Check("one foe is a player's: left alone", !ReleaseEndsPetFight(f));
+}
+
+void NoPetFightIsNothingToEnd()
+{
+    Check("no pet: nothing to end", !ReleaseEndsPetFight(PetFightFacts()));
+    PetFightFacts f = OutOfReachPetFight();
+    f.foes = 0;
+    Check("a pet fighting nobody: nothing to end", !ReleaseEndsPetFight(f));
+    f = OutOfReachPetFight();
+    f.petAlive = false;
+    Check("a dead pet: nothing to end", !ReleaseEndsPetFight(f));
+}
+
+void WhoGoesHomeOnARelease()
+{
+    Check("aimed at the member: goes home", ReleaseSendsHome(true, false, false));
+    Check("aimed at the pet whose fight ends: goes home", ReleaseSendsHome(false, true, true));
+    Check("aimed at a pet left fighting: stays", !ReleaseSendsHome(false, true, false));
+    Check("aimed at somebody else: stays", !ReleaseSendsHome(false, false, true));
+}
+
 }  // namespace
 
 int main()
@@ -506,6 +557,10 @@ int main()
     TheBlinkGraceIsNamed();
     AFiveSecondBlinkKeepsTheStretch();
     TwoMinutesOutRestartsTheStretch();
+    TheReleaseEndsAPetFightOutOfReach();
+    ARealPetFightIsLeftAlone();
+    NoPetFightIsNothingToEnd();
+    WhoGoesHomeOnARelease();
 
     if (failures)
     {
