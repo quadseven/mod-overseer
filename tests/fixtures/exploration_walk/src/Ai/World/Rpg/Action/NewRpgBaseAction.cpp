@@ -723,13 +723,13 @@ static float GetNearestQuestPOIDistance(Player* bot, uint32 questId)
     return nearest;
 }
 
-// The Dark Iron Legacy chain (3801, 3802) is how a family earns the Shadowforge
-// Key. Both are dungeon-type quests in the Blackrock Depths zone, so the passes
-// below read them as "not capable" and "other zone" and removed them at the
-// first tidy of a nearly full log (mod-overseer#1444).
+// The Dark Iron Legacy chain (3801, 3802) earns the Shadowforge Key, and
+// Attunement to the Core (7848, 7487) sends a raid seat for a Core Fragment. All
+// are dungeon-type quests, so the passes below read them as "not capable" and
+// tidied them out of a nearly full log (mod-overseer#1444, mod-overseer#1948).
 static bool KeepsItsLogSlot(uint32 questId)
 {
-    return questId == 3801 || questId == 3802;
+    return questId == 3801 || questId == 3802 || questId == 7848 || questId == 7487;
 }
 
 bool NewRpgBaseAction::OrganizeQuestLog()

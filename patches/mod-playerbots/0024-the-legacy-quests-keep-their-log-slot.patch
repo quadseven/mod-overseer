@@ -23,9 +23,15 @@ log, and no character on the realm held any dungeon-type quest in progress.
 Zug's run then killed Fineous Darkvire with no 3802, so Ironfel could not drop
 and the family still had no Shadowforge Key.
 
+#1948: Attunement to the Core (7848 Alliance, 7487 Horde) is a dungeon-type quest
+too (QuestInfoID 81, sort 2717). Raid seats' logs sit at 22 or 23 of 25 slots, so
+the first pass took it and the seats fetched it again: 44 takes by 13 seats
+between 2026-12-11 and 2026-12-21, four of them still holding it. On 2026-12-22
+those four were the only dungeon-type quests in any log on the realm.
+
 WHAT IT CHANGES
 
-OrganizeQuestLog skips 3801 and 3802 in both passes. The unpatched function
+OrganizeQuestLog skips 3801, 3802, 7848 and 7487 in both passes. The unpatched function
 has three; the two 0023 trim patches merge the last two into one trim, so this
 copy has two skips. Every other quest is
 removed exactly as before, and the quest still obeys every other rule (a
@@ -50,13 +56,13 @@ index 103f303..9a2dfa7 100644
      return nearest;
  }
  
-+// The Dark Iron Legacy chain (3801, 3802) is how a family earns the Shadowforge
-+// Key. Both are dungeon-type quests in the Blackrock Depths zone, so the passes
-+// below read them as "not capable" and "other zone" and removed them at the
-+// first tidy of a nearly full log (mod-overseer#1444).
++// The Dark Iron Legacy chain (3801, 3802) earns the Shadowforge Key, and
++// Attunement to the Core (7848, 7487) sends a raid seat for a Core Fragment. All
++// are dungeon-type quests, so the passes below read them as "not capable" and
++// tidied them out of a nearly full log (mod-overseer#1444, mod-overseer#1948).
 +static bool KeepsItsLogSlot(uint32 questId)
 +{
-+    return questId == 3801 || questId == 3802;
++    return questId == 3801 || questId == 3802 || questId == 7848 || questId == 7487;
 +}
 +
  bool NewRpgBaseAction::OrganizeQuestLog()
