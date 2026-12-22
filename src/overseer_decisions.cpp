@@ -21170,6 +21170,18 @@ char const* MailWalkGate(MailWalkGateFacts const& facts)
     return "";
 }
 
+bool DestinationIsTheOtherSides(uint32_t others, uint32_t strongestOther,
+                                std::vector<uint32_t> const& ownFighters)
+{
+    if (!others)
+        return false;
+    uint32_t const defenders = static_cast<uint32_t>(
+        std::count_if(ownFighters.begin(), ownFighters.end(),
+                      [strongestOther](uint32_t level)
+                      { return level >= strongestOther + OWN_TOWN_LEVELS_ABOVE; }));
+    return defenders < OWN_TOWN_DEFENDERS;
+}
+
 MailboxChoice ChooseNearestMailbox(std::vector<MailboxCandidate> const& candidates,
                                    float x, float y, float z, float capYards)
 {

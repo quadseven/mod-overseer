@@ -24196,7 +24196,8 @@ char const* MailWalkGate(MailWalkGateFacts const& facts);
 
 // One spawned mailbox on the character's map, as the adapter read it from the
 // world's gameobject spawns. `otherSidesGround` is true when the other
-// faction's people stand within threat range of it.
+// faction's people stand within threat range of it and the walker's own side
+// does not hold the place (DestinationIsTheOtherSides).
 struct MailboxCandidate
 {
     float x{0.f};
@@ -24204,6 +24205,22 @@ struct MailboxCandidate
     float z{0.f};
     bool otherSidesGround{false};
 };
+
+// A TOWN OF THE WALKER'S OWN SIDE IS NOT THE OTHER SIDE'S GROUND FOR A FEW OF
+// THEIR PEOPLE IN IT (#1962). Level 48 Alliance miners stand all over Stonard,
+// among grunts of level 65, and closed every class trainer there to the Horde.
+// The town is held when at least OWN_TOWN_DEFENDERS of the walker's own side's
+// fighters, standing as near the destination, are OWN_TOWN_LEVELS_ABOVE or more
+// over the strongest of the others: ten levels is where this module's own
+// `??` rule stops calling a fight a fight.
+constexpr uint32_t OWN_TOWN_DEFENDERS = 2;
+constexpr uint32_t OWN_TOWN_LEVELS_ABOVE = 10;
+
+// Whether a destination is the other side's ground: `others` of their people
+// stand by it, the strongest of level `strongestOther`, and `ownFighters` are
+// the levels of the walker's own side's fighters standing as near.
+bool DestinationIsTheOtherSides(uint32_t others, uint32_t strongestOther,
+                                std::vector<uint32_t> const& ownFighters);
 
 struct MailboxChoice
 {
