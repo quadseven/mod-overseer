@@ -29871,6 +29871,17 @@ WayReading JudgeWayInLegs(MailWalkPoint const& from, MailWalkPoint const& goal,
     return reading;
 }
 
+std::string WayStoppedText(WayReading const& way)
+{
+    if (!way.legs)
+        return {};
+    return "; leg " + std::to_string(way.legs) + " of the way got no further than (" +
+           std::to_string(static_cast<int>(way.at.x)) + ", " +
+           std::to_string(static_cast<int>(way.at.y)) + ", " +
+           std::to_string(static_cast<int>(way.at.z)) + "), " +
+           std::to_string(static_cast<int>(way.yardsLeft)) + " yards short";
+}
+
 SpellClickChoice ChooseSpellClickSpawn(SpellClickFacts const& facts,
                                        std::vector<SpellClickSpawn> const& spawns,
                                        MailWalkPoint const& from)

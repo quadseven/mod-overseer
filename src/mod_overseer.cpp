@@ -92612,19 +92612,13 @@ private:
             if (pick.index < 0)
             {
                 ev.spellClick = false;
-                std::ostringstream stopped;
-                if (ev.gryphonWay.legs)
-                    stopped << "; leg " << ev.gryphonWay.legs << " of the way got no further than ("
-                            << static_cast<int>(ev.gryphonWay.at.x) << ", "
-                            << static_cast<int>(ev.gryphonWay.at.y) << ", "
-                            << static_cast<int>(ev.gryphonWay.at.z) << "), "
-                            << static_cast<int>(ev.gryphonWay.yardsLeft) << " yards short";
                 LOG_INFO("module.overseer",
                          "overseer: spellclick walk {} - '{}' at z {:.1f} stays: {} (nearest "
                          "gryphon spawn {:.0f} yards off, {} spawn(s) of entry {}{}); its class "
                          "step and crossing are walled and nothing is added for it",
                          id, ev.character, who->GetPositionZ(), pick.why, pick.nearestYards,
-                         gryphons.size(), D::DEATH_KNIGHT_GRYPHON_ENTRY, stopped.str());
+                         gryphons.size(), D::DEATH_KNIGHT_GRYPHON_ENTRY,
+                         D::WayStoppedText(ev.gryphonWay));
                 if (spawns.empty())
                     return refuse(pick.why);
             }

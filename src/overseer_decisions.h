@@ -32817,6 +32817,10 @@ struct WayReading
 WayReading JudgeWayInLegs(MailWalkPoint const& from, MailWalkPoint const& goal,
                           std::function<WayLeg(MailWalkPoint const&)> const& legFrom);
 
+// Where a way stopped, for the end of a log line. Empty for a reading with no
+// legs: nothing was asked, so there is no place to name.
+std::string WayStoppedText(WayReading const& way);
+
 struct SpellClickChoice
 {
     bool applies{false};        // a stranded death knight with both ways shut

@@ -174,6 +174,18 @@ int main()
                "the reading says where it stopped and how far short");
     }
     {
+        // The rim of the forge again, written out by hand.
+        WayReading stopped;
+        stopped.legs = 2;
+        stopped.at = at(1831.7f, -5980.0f, 116.3f);
+        stopped.yardsLeft = 626.4f;
+        expect(WayStoppedText(stopped) ==
+                   "; leg 2 of the way got no further than (1831, -5980, 116), 626 yards short",
+               "the log line says where the way stopped");
+        // No spawn passed the conditions, so no leg was ever asked for.
+        expect(WayStoppedText(WayReading{}).empty(), "a reading with no legs names no place");
+    }
+    {
         // On the deck of Acherus two ends take turns and neither gets nearer.
         int asked = 0;
         WayReading const way =
