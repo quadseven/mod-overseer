@@ -90565,6 +90565,9 @@ private:
         // a spawn of the death knight gryphon, and arriving clicks it instead of
         // buying (see OverseerDecisions::ChooseSpellClickSpawn).
         bool spellClick{false};
+        // How the way to the gryphon was judged, for the one that came nearest
+        // (#1961): `legs` is 0 when nobody asked.
+        OverseerDecisions::WayReading gryphonWay;
 
         // A vendor walk's request: an item, or any vendor that buys.
         uint32 item{0};
@@ -90730,6 +90733,13 @@ private:
           << ",\"waited_ms\":" << ev.waitedMs
           << ",\"legs\":" << ev.legs
           << ",\"ground_refusals\":" << ev.groundRefusals;
+        // The way to the gryphon as it was judged before the walk (#1961): a
+        // refusal says which leg failed and where that leg began.
+        if (ev.gryphonWay.legs)
+            o << ",\"gryphon_way\":{\"legs\":" << ev.gryphonWay.legs
+              << ",\"at\":{\"x\":" << ev.gryphonWay.at.x << ",\"y\":" << ev.gryphonWay.at.y
+              << ",\"z\":" << ev.gryphonWay.at.z << "}"
+              << ",\"yards_left\":" << ev.gryphonWay.yardsLeft << "}";
         if (!ev.reachedName.empty())
             o << ",\"reached\":{\"name\":" << J(ev.reachedName)
               << ",\"yards\":" << ev.reachedYards
@@ -90879,24 +90889,35 @@ private:
         return false;
     }
 
-    // Does a walk on foot end at this point? The navmesh must find a path that
-    // arrives, not one that stops short or comes to nothing: a knight on the
-    // ground under a spawn 37 yards up gets no path to it.
-    static bool SpellClickPathReaches(Player* who, float x, float y, float z)
+    // One leg of the way on foot to a gryphon (#1961): the core's path from
+    // `from`, which the walker need not stand at. The navmesh must find a path
+    // that arrives, not one that stops short or comes to nothing: a knight on
+    // the ground under a spawn 37 yards up gets no path to it.
+    //
+    // CORNERS, NOT THE SMOOTHED POINTS. A smoothed path of 592 yards or more is
+    // answered with a two point shortcut to the goal itself, which would read as
+    // arriving; the corners say where the path really ends.
+    static OverseerDecisions::WayLeg SpellClickLeg(Player* who,
+                                                   OverseerDecisions::MailWalkPoint const& from,
+                                                   OverseerDecisions::MailWalkPoint const& to)
     {
+        OverseerDecisions::WayLeg leg;
         PathGenerator path(who);
-        if (!path.CalculatePath(x, y, z))
-            return false;
-        if (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE))
-            return false;
+        path.SetUseStraightPath(true);
+        if (!path.CalculatePath(from.x, from.y, from.z, to.x, to.y, to.z, false))
+            return leg;
+        PathType const type = path.GetPathType();
         auto const& points = path.GetPath();
-        if (points.size() < 2)
-            return false;
+        if ((type & (PATHFIND_NOPATH | PATHFIND_SHORT)) || points.size() < 2)
+            return leg;
         G3D::Vector3 const& end = points.back();
-        float const dx = end.x - x;
-        float const dy = end.y - y;
-        float const dz = end.z - z;
-        return dx * dx + dy * dy + dz * dz <= 6.f * 6.f;
+        float const dx = end.x - to.x;
+        float const dy = end.y - to.y;
+        float const dz = end.z - to.z;
+        leg.found = true;
+        leg.end = OverseerDecisions::MailWalkPoint{end.x, end.y, end.z};
+        leg.arrives = !(type & PATHFIND_INCOMPLETE) && dx * dx + dy * dy + dz * dz <= 6.f * 6.f;
+        return leg;
     }
 
     static bool CreatureServesWalk(Player* who, MailWalkEvidence const& ev, uint32 entry)
@@ -92445,8 +92466,17 @@ private:
                 candidate.spawnId = static_cast<uint32>(data.spawnId);
                 candidate.at = D::MailWalkPoint{data.posX, data.posY, data.posZ};
                 candidate.conditionsMet = gryphonServes[data.id];
-                candidate.reachable = candidate.conditionsMet &&
-                                      SpellClickPathReaches(who, data.posX, data.posY, data.posZ);
+                if (candidate.conditionsMet)
+                {
+                    D::WayReading const way = D::JudgeWayInLegs(
+                        StandingPoint(who), candidate.at,
+                        [who, &candidate](D::MailWalkPoint const& from)
+                        { return SpellClickLeg(who, from, candidate.at); });
+                    candidate.reachable = way.way == D::WayInLegs::Arrives;
+                    candidate.cutShort = way.way == D::WayInLegs::LegsRanOut;
+                    if (!ev.gryphonWay.legs || way.yardsLeft < ev.gryphonWay.yardsLeft)
+                        ev.gryphonWay = way;
+                }
                 gryphons.push_back(candidate);
                 gryphonSpawns.push_back(Spawn{candidate.spawnId, data.id, data.posX, data.posY,
                                               data.posZ});
@@ -92456,14 +92486,21 @@ private:
             if (pick.index < 0)
             {
                 ev.spellClick = false;
+                std::ostringstream stopped;
+                if (ev.gryphonWay.legs)
+                    stopped << "; leg " << ev.gryphonWay.legs << " of the way got no further than ("
+                            << static_cast<int>(ev.gryphonWay.at.x) << ", "
+                            << static_cast<int>(ev.gryphonWay.at.y) << ", "
+                            << static_cast<int>(ev.gryphonWay.at.z) << "), "
+                            << static_cast<int>(ev.gryphonWay.yardsLeft) << " yards short";
                 LOG_INFO("module.overseer",
                          "overseer: spellclick walk {} - '{}' at z {:.1f} stays: {} (nearest "
-                         "gryphon spawn {:.0f} yards off, {} spawn(s) of entry {}); its class "
+                         "gryphon spawn {:.0f} yards off, {} spawn(s) of entry {}{}); its class "
                          "step and crossing are walled and nothing is added for it",
                          id, ev.character, who->GetPositionZ(), pick.why, pick.nearestYards,
-                         gryphons.size(), D::DEATH_KNIGHT_GRYPHON_ENTRY);
+                         gryphons.size(), D::DEATH_KNIGHT_GRYPHON_ENTRY, stopped.str());
                 if (spawns.empty())
-                    return refuse(D::ErrandWalkRefusal::NoReachableClassSpellTrainer);
+                    return refuse(pick.why);
             }
             else
                 spawns.assign(1, gryphonSpawns[static_cast<std::size_t>(pick.index)]);

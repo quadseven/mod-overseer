@@ -21759,6 +21759,7 @@ bool ErrandWalkRefusalRetryable(std::string const& reason)
         || reason == E::VendorFlight || reason == E::VendorTimedOut
         || reason == E::VendorStalled || reason == E::TaughtNothing
         || reason == E::TalentsCannotAfford
+        || reason == E::GryphonNoWay || reason == E::GryphonCutShort
         || reason == S::SpawnTooFar || reason == S::SpawnGround || reason == S::SpawnCombat
         || reason == S::SpawnFirstStepDrop
         || reason == S::SpawnDied || reason == S::SpawnLeftWorld || reason == S::SpawnLeftMap
@@ -22548,6 +22549,10 @@ std::vector<WalkRefusalRow> const& WalkRefusalCatalogue()
         {"errand", E::NoClassTrainerOnMap, false, false},
         {"errand", E::NoClassSpellTrainerOnMap, false, false},
         {"errand", E::NoReachableClassSpellTrainer, false, false},
+        {"errand", E::GryphonNoSpawn, false, false},
+        {"errand", E::GryphonNotForIt, false, false},
+        {"errand", E::GryphonNoWay, false, false},
+        {"errand", E::GryphonCutShort, false, false},
         {"spawn", S::MalformedSpawn, false, false},
         {"spawn", S::NoSuchSpawn, false, false},
         {"spawn", S::SpawnOtherMap, false, false},
@@ -29818,6 +29823,36 @@ bool OnAPaddedLevel(std::vector<TeleportPad> const& pads, MailWalkPoint const& a
     return false;
 }
 
+WayReading JudgeWayInLegs(MailWalkPoint const& from, MailWalkPoint const& goal,
+                          std::function<WayLeg(MailWalkPoint const&)> const& legFrom)
+{
+    WayReading reading;
+    reading.at = from;
+    reading.yardsLeft = PadYards(from, goal);
+    while (reading.legs < WAY_LEGS_MAX)
+    {
+        WayLeg const leg = legFrom(reading.at);
+        ++reading.legs;
+        if (leg.found && leg.arrives)
+        {
+            reading.way = WayInLegs::Arrives;
+            reading.at = goal;
+            reading.yardsLeft = 0.f;
+            return reading;
+        }
+        float const left = PadYards(leg.end, goal);
+        if (!leg.found || left > reading.yardsLeft - WAY_LEG_NEARER_YARDS)
+        {
+            reading.way = WayInLegs::NoNearer;
+            return reading;
+        }
+        reading.at = leg.end;
+        reading.yardsLeft = left;
+    }
+    reading.way = WayInLegs::LegsRanOut;
+    return reading;
+}
+
 SpellClickChoice ChooseSpellClickSpawn(SpellClickFacts const& facts,
                                        std::vector<SpellClickSpawn> const& spawns,
                                        MailWalkPoint const& from)
@@ -29833,6 +29868,7 @@ SpellClickChoice ChooseSpellClickSpawn(SpellClickFacts const& facts,
         return choice;
     }
     bool anyConditions = false;
+    bool anyCutShort = false;
     for (std::size_t i = 0; i < spawns.size(); ++i)
     {
         SpellClickSpawn const& spawn = spawns[i];
@@ -29842,6 +29878,7 @@ SpellClickChoice ChooseSpellClickSpawn(SpellClickFacts const& facts,
         if (!spawn.conditionsMet)
             continue;
         anyConditions = true;
+        anyCutShort = anyCutShort || spawn.cutShort;
         if (!spawn.reachable)
             continue;
         bool const nearer = choice.index < 0 || yards < choice.yards ||
@@ -29854,7 +29891,9 @@ SpellClickChoice ChooseSpellClickSpawn(SpellClickFacts const& facts,
         }
     }
     if (choice.index < 0)
-        choice.why = anyConditions ? SpellClickWhy::Unreachable : SpellClickWhy::ConditionsFail;
+        choice.why = !anyConditions ? SpellClickWhy::ConditionsFail
+                     : anyCutShort  ? SpellClickWhy::CutShort
+                                    : SpellClickWhy::Unreachable;
     return choice;
 }
 

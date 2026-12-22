@@ -133,6 +133,84 @@ int main()
                "no spawn on the map says so");
     }
 
+    // A way that was still getting nearer when the legs ran out is its own
+    // refusal, and one spawn cut short is enough to say so.
+    {
+        std::vector<SpellClickSpawn> s = gryphons(true, false);
+        s[1].cutShort = true;
+        SpellClickChoice const c = ChooseSpellClickSpawn(stranded(), s, brug);
+        expect(c.index < 0 && std::strcmp(c.why, SpellClickWhy::CutShort) == 0,
+               "a way too long to judge says so");
+    }
+
+    // THE WAY IN LEGS (#1961). The places are the knights' own, from their
+    // command rows; each leg's end is where the core's search stops on the
+    // published mesh of map 609 with the bot's filter, replayed on 2026-12-22.
+    MailWalkPoint const gryphon = at(2402.9f, -5727.0f, 154.0f);
+    {
+        // Saevor, 804 yards off on open ground: the first path is cut at the
+        // node limit 199 yards short, the second arrives.
+        MailWalkPoint const start = at(1646.4f, -5997.7f, 133.5f);
+        MailWalkPoint const cut = at(2228.8f, -5808.3f, 102.4f);
+        std::vector<MailWalkPoint> asked;
+        WayReading const way = JudgeWayInLegs(start, gryphon, [&](MailWalkPoint const& from) {
+            asked.push_back(from);
+            return asked.size() == 1 ? WayLeg{true, false, cut} : WayLeg{true, true, gryphon};
+        });
+        expect(way.way == WayInLegs::Arrives && way.legs == 2,
+               "a path cut for its length goes on and arrives");
+        expect(asked.size() == 2 && asked[0].x == start.x && asked[1].x == cut.x,
+               "the next leg goes on from where the last one ended");
+    }
+    {
+        // Saevor in the sunken floor of the New Avalon forge, 632 yards off:
+        // the path ends at the rim, and so does the next one.
+        MailWalkPoint const rim = at(1831.7f, -5980.0f, 116.3f);
+        WayReading const way =
+            JudgeWayInLegs(at(1826.5f, -5984.6f, 116.1f), gryphon,
+                           [&](MailWalkPoint const&) { return WayLeg{true, false, rim}; });
+        expect(way.way == WayInLegs::NoNearer && way.legs == 2, "a pit has no way out");
+        expect(way.at.x == rim.x && way.yardsLeft > 620.f && way.yardsLeft < 630.f,
+               "the reading says where it stopped and how far short");
+    }
+    {
+        // On the deck of Acherus two ends take turns and neither gets nearer.
+        int asked = 0;
+        WayReading const way =
+            JudgeWayInLegs(at(2358.0f, -5652.0f, 377.0f), gryphon, [&](MailWalkPoint const&) {
+                return WayLeg{true, false, ++asked % 2 ? at(2389.3f, -5668.3f, 377.1f)
+                                                       : at(2385.6f, -5670.4f, 378.7f)};
+            });
+        expect(way.way == WayInLegs::NoNearer && way.legs == 2, "a deck has no way down");
+    }
+    {
+        WayReading const way = JudgeWayInLegs(brug, gryphon,
+                                              [](MailWalkPoint const&) { return WayLeg{}; });
+        expect(way.way == WayInLegs::NoNearer && way.legs == 1, "no path at all is no way");
+    }
+    {
+        // Ten yards nearer each time never arrives, and is not asked for ever.
+        WayReading const way = JudgeWayInLegs(brug, gryphon, [](MailWalkPoint const& from) {
+            return WayLeg{true, false, at(from.x + 10.f, from.y, from.z)};
+        });
+        expect(way.way == WayInLegs::LegsRanOut && way.legs == WAY_LEGS_MAX,
+               "the legs run out");
+    }
+
+    // The row's words name the gryphon, never a trainer; the bridge holds a
+    // member on the map for a refusal that is not retryable, so the two that
+    // end when the knight moves are.
+    for (char const* why : {SpellClickWhy::NoSpawn, SpellClickWhy::ConditionsFail,
+                            SpellClickWhy::Unreachable, SpellClickWhy::CutShort})
+        expect(has(why, "gryphon") && !has(why, "trainer") && !WalkRefusalTransient(why),
+               "a refused gryphon step names the gryphon");
+    expect(ErrandWalkRefusalRetryable(SpellClickWhy::Unreachable) &&
+               ErrandWalkRefusalRetryable(SpellClickWhy::CutShort),
+           "the ground's two refusals are retryable");
+    expect(!ErrandWalkRefusalRetryable(SpellClickWhy::NoSpawn) &&
+               !ErrandWalkRefusalRetryable(SpellClickWhy::ConditionsFail),
+           "a map with no gryphon for it is not");
+
     // It is asked of nobody else.
     {
         SpellClickFacts f = stranded();
@@ -183,6 +261,15 @@ int main()
     expect(has(src, "npc->HandleSpellClick(bot)"), "the click is HandleSpellClick");
     expect(has(src, "D::ChooseSpellClickSpawn("), "the adapter asks the decision");
     expect(has(src, "overseer: spellclick walk"), "an attempt logs a line");
+    // The way in legs (#1961).
+    expect(has(src, "D::WayReading const way = D::JudgeWayInLegs("),
+           "the adapter judges the way in legs");
+    expect(has(src, "path.CalculatePath(from.x, from.y, from.z, to.x, to.y, to.z, false)"),
+           "a leg is asked for from where the last one ended");
+    expect(has(src, "if ((type & (PATHFIND_NOPATH | PATHFIND_SHORT)) || points.size() < 2)"),
+           "a shortcut that stands for a path too long is no path");
+    expect(has(src, "return refuse(pick.why);"), "the row names the gryphon's own cause");
+    expect(has(src, "gryphon_way"), "the row says how the way was judged");
     expect(!has(src, "AddCreature") && !has(src, "SummonCreature(D::DEATH_KNIGHT_GRYPHON"),
            "no creature is added");
 
