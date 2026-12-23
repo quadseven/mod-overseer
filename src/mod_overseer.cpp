@@ -6998,6 +6998,9 @@ public:
         bool flightSaid{false};
         // Why the last ConsiderFlight answered no; "" when it issued a flight.
         char const* noFlight{""};
+        // The raid door this errand walks a guild seat to, whose dead landings
+        // the flight leaves out (wow-overseer ticket 765); null for every other errand.
+        OverseerDecisions::RaidDoor const* raidDoor{nullptr};
         // THE ROAD THIS ERRAND WAS PLANNED ALONG, JUDGED (#836). Read once per
         // planned route (`roadReadSerial` against `routeSerial`), because it is
         // one pass over every creature spawn in the world. `roadSaid` is the
@@ -21503,6 +21506,36 @@ private:
         uint32 fare{0};
     };
 
+    // The phase of the raid run this character heads, IDLE when it heads none.
+    OverseerDecisions::RaidRunPhase RaidPhaseHeadedBy(std::string const& name) const
+    {
+        for (auto const& [family, run] : _raidRuns)
+        {
+            (void)family;
+            if (run.head == name)
+                return run.phase;
+        }
+        return OverseerDecisions::RaidRunPhase::Idle;
+    }
+
+    // Is this member a guild seat its raid leaves out of the leader's flight?
+    // The rule is OverseerDecisions::RaidLeavesSeatOutOfFlight; this reads the
+    // facts. A member whose session cannot be read is not taken for a bot, so
+    // it grounds the flight as before.
+    bool RaidLeavesOutOfFlight(Player* leader, Player* member, bool steerable) const
+    {
+        Group const* const group = leader->GetGroup();
+        WorldSession const* const session = member->GetSession();
+        OverseerDecisions::RaidFlightSeatFacts facts;
+        facts.headPhase = RaidPhaseHeadedBy(leader->GetName());
+        facts.inRaidGroup = group && group->isRaidGroup() && member->GetGroup() == group;
+        facts.rosterKnown = g_rosterKnown.load(std::memory_order_relaxed);
+        facts.onRoster = OnRoster(member->GetName());
+        facts.botSession = session && OverseerCompat::SessionIsHeadless(*session);
+        facts.steerable = steerable;
+        return OverseerDecisions::RaidLeavesSeatOutOfFlight(facts);
+    }
+
     // READ ONE FOLLOWER AGAINST ONE CANDIDATE LANDING (#360).
     //
     // EVERY QUESTION IS ASKED OF THE MEMBER AND NOT OF THE LEADER, which is the
@@ -21572,6 +21605,8 @@ private:
         // carry `new rpg`, on purpose; boarding lends it for the flight and
         // DriveCatchUp takes it back on landing. See ReadFlightLoan.
         seat.read.steerable = seat.ai != nullptr;
+        seat.read.raidLeavesOut =
+            RaidLeavesOutOfFlight(leader, member, seat.read.steerable);
         if (!seat.read.steerable)
             return;
 
@@ -21936,6 +21971,8 @@ private:
             // the DBC.
             if (id == fromNode || !bot->m_taxi.IsTaximaskNodeKnown(id))
                 continue;
+            if (state.raidDoor && OverseerDecisions::RaidLandingIsDead(*state.raidDoor, id))
+                continue;
             TaxiNodesEntry const* const node = sTaxiNodesStore.LookupEntry(id);
             if (!node || node->map_id != dest.GetMapId())
                 continue;
@@ -22248,6 +22285,14 @@ private:
                              "is what the rule against flying away from them was for "
                              "(#360)",
                              name, flying, toNode);
+                // Once per flight, because a flight that starts leaves this
+                // function a few lines below.
+                if (plan.raidSeatsLeftOut)
+                    LOG_INFO("module.overseer",
+                             "overseer: '{}' heads a raid and flies to node {} without {} "
+                             "guild seat(s) on its map: this module does not steer them, so "
+                             "they neither board nor ground it",
+                             name, toNode, plan.raidSeatsLeftOut);
             }
 
             // NewRpgInfo.h:107. From here the errand belongs to upstream's
@@ -44768,6 +44813,26 @@ private:
                 bot->GetPositionY(), bot->GetPositionZ()};
     }
 
+    // WHERE THIS MEMBER COMES OUT, for the stone's withhold. Read again on every
+    // poll and never kept: see ExitLandingMapFor. Asked of a member that stands
+    // on a map.
+    static void ReadExitLanding(Player* bot, OverseerDecisions::ExitHearthFacts& facts)
+    {
+        Group* const group = bot->GetGroup();
+        // GetEntryPoint  Player.h:2428  WorldLocation const& GetEntryPoint() const
+        uint32 const entryMap = bot->GetEntryPoint().GetMapId();
+        OverseerDecisions::ExitLandingFacts landing;
+        landing.inFinderGroup = group && group->isLFGGroup();
+        landing.inDungeon = bot->GetMap() && bot->GetMap()->IsDungeon();
+        landing.entryPointKnown = entryMap != MAPID_INVALID;
+        landing.entryPointMapId = entryMap;
+        landing.bindMapId = static_cast<uint32_t>(bot->m_homebindMapId);
+        OverseerDecisions::ExitLandingMap const own =
+            OverseerDecisions::ExitLandingMapFor(landing);
+        facts.ownLandingKnown = own.known;
+        facts.ownLandingMapId = own.mapId;
+    }
+
     // PREFLIGHT THE FAMILY BEFORE A HEARTH: every proposed landing is checked
     // against where the leader will be after this pass. The catch-up walk cannot
     // reunite a member beyond its foot limit, so that stone is withheld. Returns
@@ -44813,6 +44878,7 @@ private:
                 member.facts.pending = HearthPendingFor(name);
                 member.facts.attempts = episode.attempts[name];
                 member.facts.bindMapId = static_cast<uint32_t>(bot->m_homebindMapId);
+                ReadExitLanding(bot, member.facts);
                 member.facts.failedWalkSeconds = episode.walkFailingSince
                     ? std::time(nullptr) - episode.walkFailingSince
                     : 0;
@@ -44861,9 +44927,10 @@ private:
                             LOG_WARN("module.overseer",
                                      "overseer: EXIT HEARTH - '{}' is sealed in: the walk out of "
                                      "map {} has failed for {} seconds, so the stone bound on "
-                                     "map {} is no longer withheld for the door's map {} (#1478)",
+                                     "map {} is no longer withheld for map {}, where this member "
+                                     "comes out (#1478)",
                                      name, episode.mapId, facts.failedWalkSeconds,
-                                     facts.bindMapId, facts.doorMapId);
+                                     facts.bindMapId, OverseerDecisions::ExitComesOutOnMap(facts));
                         LOG_WARN("module.overseer",
                                  "overseer: EXIT HEARTH - '{}' is hearthing out of map {} "
                                  "(attempt {} of {}) because {}; the campaign stays as it is "
@@ -47468,6 +47535,7 @@ private:
                     facts.doorMapKnown = episode.doorMapKnown;
                     facts.doorMapId = episode.doorMapId;
                     facts.bindMapId = static_cast<uint32_t>(bot->m_homebindMapId);
+                    ReadExitLanding(bot, facts);
                     facts.failedWalkSeconds = now - episode.walkFailingSince;
                     facts.standinGuest = IsStandinGuest(name);
                 }
@@ -58013,13 +58081,15 @@ private:
         EndLoneCrossing(name, "its cross-to-map row has ended");
     }
 
-    // Ends a job's walk to the berth, if one is under way, with its hold.
-    void CancelCrossBerthWalk(std::string const& name, Player* p, char const* why)
+    // Ends a job's walk to the berth, if one is under way, with its hold. A
+    // raid's walk to its door ends the same way, under its own `row`.
+    void CancelCrossBerthWalk(std::string const& name, Player* p, char const* why,
+                              uint32 row = 0)
     {
         bool had = false;
         for (auto it = _pendingMailWalks.begin(); it != _pendingMailWalks.end();)
         {
-            if (it->targetName == name && it->id == 0)
+            if (it->targetName == name && it->id == row)
             {
                 it = _pendingMailWalks.erase(it);
                 had = true;
@@ -61094,6 +61164,13 @@ private:
         // upstream's follow cannot drag them along while the head walks; only
         // these are released.
         std::set<std::string> seatsStayed;
+        // The guild seats this run sends to the door by the guild far walk
+        // (wow-overseer ticket 765): what each has had, and how long ASSEMBLE had held
+        // when one was last on its way.
+        std::map<std::string, OverseerDecisions::RaidSeatWalkMemo> guildSeats;
+        long seatsComingAt{0};
+        bool guildSeatsOut{false};  // ASSEMBLE drives them now
+        bool headLateSaid{false};   // the head outlasted the ordinary wait, said once
         bool enterAwaySaid{false};
         // The seat walks above are the inside phases' walk back to the door
         // (#1753), not ASSEMBLE's walk to the staging point; and the raiders
@@ -61573,6 +61650,7 @@ private:
         for (std::string const& name : run.seatsWalking)
             _travelAims.Release(name, "the raid order ended");
         run.seatsWalking.clear();
+        EndRaidSeatWalks(run, "the raid order ended");
         ReleaseStayedSeats(run);
         run.stoneRowSource.clear();
         run.stoneRowTarget.clear();
@@ -62314,6 +62392,300 @@ private:
             ReleaseStayedSeat(run, name);
     }
 
+    static bool AtRaidDoor(Player const* member, OverseerDecisions::RaidDoor const* door)
+    {
+        return member->GetMapId() == door->outsideMapId &&
+               member->GetDistance(door->stageX, door->stageY, door->stageZ) <=
+                   OverseerDecisions::RAID_ASSEMBLE_YARDS;
+    }
+
+    // A seat the travel column cannot walk: it has no row on the roster.
+    static bool IsRaidGuildSeat(OverseerDecisions::FamilyRoster const& roster,
+                                std::string const& name)
+    {
+        for (OverseerDecisions::FamilyMember const& member : roster.members)
+            if (member.name == name)
+                return false;
+        return !OnRoster(name);
+    }
+
+    // Is a raid's walk under way for this seat?
+    bool RaidSeatWalkUnderWay(std::string const& name) const
+    {
+        for (MailWalkCheck const& check : _pendingMailWalks)
+            if (check.id == OverseerDecisions::RAID_SEAT_WALK_ROW && check.targetName == name)
+                return true;
+        return false;
+    }
+
+    // THE WALLS A ROW'S WALK MEETS IN DoWalk, asked here for a walk that has no
+    // row, and the door's own landing wall. "" when the seat may set off.
+    char const* RaidSeatWall(Player* member, std::string const& name,
+                             OverseerDecisions::RaidDoor const* door,
+                             OverseerDecisions::RaidRunPhase phase)
+    {
+        namespace D = OverseerDecisions;
+        if (D::Classic::IsOutsideClassic(member->GetMapId(), member->GetZoneId()))
+            return D::MailWalkRefusal::ExpansionContinent;
+        WorldSession* const session = member->GetSession();
+        Map* const map = member->GetMap();
+        D::MailWalkGateFacts gate;
+        gate.hasBotAI = GET_PLAYERBOT_AI(member) != nullptr;
+        gate.inWorld = member->IsInWorld() && map;
+        gate.loggingOut = !session || SessionIsLoggingOut(session);
+        gate.alive = member->IsAlive();
+        gate.inFlight = member->IsInFlight();
+        gate.inCombat = member->IsInCombat();
+        gate.inInstance = map && map->Instanceable();
+        gate.onRoster = OnRoster(name);
+        gate.sittingOut = IsStandinSittingOut(name);
+        Group* const group = member->GetGroup();
+        gate.groupedFollower = D::FollowerWallStands(
+            group && group->GetLeaderGUID() != member->GetGUID(), true, phase);
+        gate.alreadyWalking = WalkUnderWay(name) || _loneCrossings.count(name) != 0;
+        auto const& holds = HoldsInForce();
+        auto const hold = holds.find(name);
+        gate.heldByAnother = HeldStill(name) && hold != holds.end() &&
+                             hold->second.verb != MAIL_WALK_HOLD_VERB &&
+                             !D::HoldYieldsToWalk(hold->second.verb);
+        if (char const* const wall = D::MailWalkGate(gate); *wall)
+            return D::WalkRefusalFor(D::WalkGoal::Spawn, wall);
+        if (member->GetMapId() != door->outsideMapId)
+            return "";
+        if (!D::FarWalkAllowedAt(member->GetMapId(), member->GetZoneId()))
+            return D::FarWalkRefusal::NotOnAContinent;
+
+        bool knowsDead = false;
+        float other = -1.f;
+        for (uint32 id = 1; id < sTaxiNodesStore.GetNumRows(); ++id)
+        {
+            if (!member->m_taxi.IsTaximaskNodeKnown(id))
+                continue;
+            TaxiNodesEntry const* const node = sTaxiNodesStore.LookupEntry(id);
+            if (!node || node->map_id != door->outsideMapId)
+                continue;
+            if (D::RaidLandingIsDead(*door, id))
+            {
+                knowsDead = true;
+                continue;
+            }
+            float const yards = std::hypot(node->x - door->stageX, node->y - door->stageY);
+            if (other < 0.f || yards < other)
+                other = yards;
+        }
+        return D::RaidSeatLandingWall(
+            member->GetExactDist2d(door->stageX, door->stageY), knowsDead, other,
+            TRAVEL_FLIGHT_SAVING_YARDS);
+    }
+
+    // The far walk of a guild seat to the raid's staging point: the walk
+    // DriveCrossJobWalk starts for a berth, under the raid's own row id. "" when
+    // it set off.
+    char const* StartRaidSeatWalk(Player* member, std::string const& name,
+                                  OverseerDecisions::RaidDoor const* door)
+    {
+        namespace D = OverseerDecisions;
+        MailWalkEvidence ev;
+        ev.goal = D::WalkGoal::Spawn;
+        ev.character = name;
+        ev.request = "raid door";
+        ev.mapId = door->outsideMapId;
+        ev.fromX = member->GetPositionX();
+        ev.fromY = member->GetPositionY();
+        ev.fromZ = member->GetPositionZ();
+        ev.haveMailbox = true;
+        ev.mailboxName = std::string("the ") + door->name + " door";
+        ev.boxX = door->stageX;
+        ev.boxY = door->stageY;
+        ev.boxZ = door->stageZ;
+        ev.startYards = ev.bestYards = ev.nowYards =
+            member->GetExactDist(ev.boxX, ev.boxY, ev.boxZ);
+        ev.far = true;
+        ev.travel.target = ev.mailboxName;
+        ev.travel.mapId = ev.mapId;
+        ev.travel.x = ev.boxX;
+        ev.travel.y = ev.boxY;
+        ev.travel.z = ev.boxZ;
+        ev.travel.errandSince = std::time(nullptr);
+        ev.travel.progress.since = std::time(nullptr);
+        ev.travel.raidDoor = door;
+        ev.timeoutMs = D::FarWalkTimeoutSeconds(ev.startYards) * 1000u;
+
+        LetAWalkTakeOverASettle(name, member);
+        ReleaseHold(name, member, "the walk to the raid's door replaces it", MAIL_WALK_HOLD_VERB);
+        HoldStillAndReport(member, name, MAIL_WALK_HOLD_VERB, ev.hold,
+                           ev.timeoutMs / 1000u + MAIL_WALK_HOLD_MARGIN_SECONDS, false);
+        // `applied` is true for any hold that stands, so the verb is read too.
+        auto const& holds = HoldsInForce();
+        auto const hold = holds.find(name);
+        if (!ev.hold.applied || hold == holds.end() ||
+            hold->second.verb != MAIL_WALK_HOLD_VERB)
+            return D::WalkRefusalFor(D::WalkGoal::Spawn, D::MailWalkRefusal::HeldByAnother);
+        if (!IssueMailWalkLeg(member, ev, true))
+        {
+            ReleaseHold(name, member, "the ground toward the raid's door gave no step",
+                        MAIL_WALK_HOLD_VERB);
+            return D::WalkRefusalFor(D::WalkGoal::Spawn, D::MailWalkRefusal::GroundRefused);
+        }
+        FarWalkStarts()[name].push_back(static_cast<int64_t>(std::time(nullptr)));
+        MailWalkCheck check;
+        check.id = D::RAID_SEAT_WALK_ROW;
+        check.targetName = name;
+        check.ev = ev;
+        _pendingMailWalks.push_back(check);
+        return "";
+    }
+
+    // ONE GUILD SEAT, ONE POLL OF ASSEMBLE. True for a seat that is given no
+    // `+stay`: its walk is under way, or a person plays it. Every answer is said
+    // once, by name.
+    bool DriveRaidGuildSeat(std::string const& family, RaidRunState& run,
+                            OverseerDecisions::RaidDoor const* door, Player* member,
+                            std::string const& name)
+    {
+        namespace D = OverseerDecisions;
+        run.guildSeatsOut = true;
+        D::RaidSeatWalkMemo& memo = run.guildSeats[name];
+        int64_t const now = static_cast<int64_t>(std::time(nullptr));
+
+        D::RaidSeatWayFacts facts;
+        facts.now = now;
+        facts.playedByAPerson = D::PlayedByAPerson(GET_PLAYERBOT_AI(member) != nullptr,
+                                                   ClientAttached(member), OnRoster(name));
+        // Somebody took the seat over while its bot walked or stood.
+        if (facts.playedByAPerson)
+        {
+            EndRaidSeatWalk(name, "a person plays it");
+            ReleaseStayedSeat(run, name);
+        }
+        facts.underWay = RaidSeatWalkUnderWay(name);
+        facts.onDoorMap = member->GetMapId() == door->outsideMapId;
+        if (!facts.underWay && now >= memo.askAgainAt)
+        {
+            facts.wall = RaidSeatWall(member, name, door, run.phase);
+            uint32 farUnderWay = 0;
+            for (MailWalkCheck const& check : _pendingMailWalks)
+            {
+                if (check.ev.far)
+                    ++farUnderWay;
+                if (check.id == D::RAID_SEAT_WALK_ROW)
+                    ++facts.raidWalksUnderWay;
+            }
+            PruneFarWalkBudget(now);
+            auto const mine = FarWalkStarts().find(name);
+            facts.budget = D::FarWalkBudgetGate(
+                mine == FarWalkStarts().end() ? std::vector<int64_t>() : mine->second, now,
+                farUnderWay, FarWalkAtOnce(), FarWalkStartsPerBot());
+        }
+        D::RaidSeatWayStep step = D::DecideRaidSeatWay(facts, memo);
+
+        if (step.way == D::RaidSeatWay::Walk)
+        {
+            // THE RAID'S `+stay` COMES OFF FIRST. The walk's own hold would find
+            // it there, not count it as its own, and leave it on for the flight.
+            ReleaseStayedSeat(run, name);
+            if (char const* const refusal = StartRaidSeatWalk(member, name, door); *refusal)
+                step = D::RaidSeatMeetsWall(refusal);
+            else
+            {
+                D::NoteRaidSeatStart(memo);
+                memo.said.clear();
+                LOG_INFO("module.overseer",
+                         "overseer: raid run for family '{}' sends '{}' to the {} door by the "
+                         "guild far walk, {:.0f} yards on map {} (walk {} of {}, {} of {} seats "
+                         "walking)",
+                         family, name, door->name,
+                         member->GetExactDist(door->stageX, door->stageY, door->stageZ),
+                         member->GetMapId(), memo.walks, D::RAID_SEAT_WALK_TRIES,
+                         facts.raidWalksUnderWay + 1, D::RAID_SEAT_WALKS_AT_ONCE);
+            }
+        }
+
+        if (step.way == D::RaidSeatWay::Refused)
+            D::NoteRaidSeatRefusal(memo, now);
+        if (D::RaidSeatAnswerIsNews(step, memo))
+        {
+            memo.said = step.why;
+            char const* const what =
+                step.way == D::RaidSeatWay::GivenUp   ? "no longer sends"
+                : step.way == D::RaidSeatWay::Refused ? "cannot send"
+                                                      : "does not send yet";
+            LOG_INFO("module.overseer",
+                     "overseer: raid run for family '{}' {} '{}' to the {} door from map {}: {}",
+                     family, what, name, door->name, member->GetMapId(), step.why);
+        }
+        if (D::RaidSeatIsComing(step.way, memo))
+            run.seatsComingAt = std::max(1L, long(std::time(nullptr) - run.phaseSince));
+        return facts.playedByAPerson || step.way == D::RaidSeatWay::OnItsWay ||
+               step.way == D::RaidSeatWay::Walk;
+    }
+
+    // A raid's walk is over: the run that sent the seat is told.
+    void RaidSeatWalkEnded(std::string const& name, bool arrived, bool died,
+                           char const* reason)
+    {
+        namespace D = OverseerDecisions;
+        for (auto& [family, run] : _raidRuns)
+        {
+            auto const seat = run.guildSeats.find(name);
+            if (!run.guildSeatsOut || seat == run.guildSeats.end())
+                continue;
+            D::NoteRaidSeatEnd(seat->second, arrived, died,
+                               static_cast<int64_t>(std::time(nullptr)));
+            if (arrived)
+            {
+                LOG_INFO("module.overseer",
+                         "overseer: raid run for family '{}' - '{}' has reached the raid's "
+                         "door",
+                         family, name);
+                // HELD AT ONCE. The walk has just let go and given `follow` back, and the
+                // raid's next poll is up to five seconds off.
+                Player* const member = ObjectAccessor::FindPlayerByName(name);
+                D::RaidDoor const* const door = D::RaidDoorFor(run.keyword);
+                if (member && door && run.phase == D::RaidRunPhase::Assemble)
+                    HoldAtRaidDoor(family, door->name, member, name);
+            }
+            else
+                LOG_WARN("module.overseer",
+                         "overseer: raid run for family '{}' - '{}' ended its walk short of "
+                         "the raid's door: {} (walk {} of {}, {} of {} deaths; asked again "
+                         "after {}s)",
+                         family, name, reason, seat->second.walks, D::RAID_SEAT_WALK_TRIES,
+                         seat->second.deaths, D::RAID_SEAT_WALK_DEATHS,
+                         D::RAID_SEAT_ASK_AGAIN_SECONDS);
+            return;
+        }
+    }
+
+    // Ends one seat's walk with its hold. A flight leg that has not left the
+    // ground is called off with it; one in the air lands where it was going.
+    void EndRaidSeatWalk(std::string const& name, char const* why)
+    {
+        namespace D = OverseerDecisions;
+        Player* const p = ObjectAccessor::FindPlayerByName(name);
+        for (MailWalkCheck const& check : _pendingMailWalks)
+            if (check.id == D::RAID_SEAT_WALK_ROW && check.targetName == name &&
+                check.ev.travel.flightSince && p && !p->IsInFlight())
+                if (PlayerbotAI* const ai = GET_PLAYERBOT_AI(p))
+                    if (ai->rpgInfo.GetStatus() == RPG_TRAVEL_FLIGHT)
+                        ai->rpgInfo.ChangeToIdle();
+        CancelCrossBerthWalk(name, p, why, D::RAID_SEAT_WALK_ROW);
+    }
+
+    // ASSEMBLE is over for this run, whatever ended it.
+    void EndRaidSeatWalks(RaidRunState& run, char const* why)
+    {
+        if (!run.guildSeatsOut)
+            return;
+        for (auto& [name, memo] : run.guildSeats)
+        {
+            EndRaidSeatWalk(name, why);
+            OverseerDecisions::NoteRaidSeatAssembleEnds(memo);
+        }
+        run.guildSeatsOut = false;
+        run.seatsComingAt = 0;
+    }
+
     // THE RAID'S SEAT WALKS. In ASSEMBLE (#765) every raider in the world is
     // walked to the staging point. Inside the door (`toDoor`, #1753), every
     // living raider off the raid map is walked back the same way, and then
@@ -62347,6 +62719,18 @@ private:
                     away += (away.empty() ? "" : ", ") + name;
                 }
             }
+            for (auto const& [name, memo] : run.guildSeats)
+            {
+                (void)memo;
+                Player const* const seat =
+                    run.guildSeatsOut ? ObjectAccessor::FindPlayerByName(name) : nullptr;
+                if (seat && seat->IsInWorld() && seat->GetMapId() != door->insideMapId &&
+                    !AtRaidDoor(seat, door))
+                {
+                    ++stillAway;
+                    away += (away.empty() ? "" : ", ") + name;
+                }
+            }
             if (!wasToDoor && run.phase == OverseerDecisions::RaidRunPhase::Enter &&
                 stillAway && !run.enterAwaySaid)
                 LOG_INFO("module.overseer",
@@ -62356,6 +62740,10 @@ private:
             if (!wasToDoor)
                 run.enterAwaySaid =
                     run.phase == OverseerDecisions::RaidRunPhase::Enter;
+            // A head whose client is gone for a moment stops this drive, not the
+            // ASSEMBLE; the walks under way go on.
+            if (run.phase != OverseerDecisions::RaidRunPhase::Assemble)
+                EndRaidSeatWalks(run, "the raid left ASSEMBLE");
             run.seatsWalking.clear();
             run.doorStepSaid.clear();
             run.doorStepRefusedSaid.clear();
@@ -62377,15 +62765,22 @@ private:
             toDoor ? sObjectMgr->GetAreaTrigger(door->entryTriggerId) : nullptr;
         if (toDoor && !trigger)
             return;
+        // A SEAT THAT LEFT THE RAID IS NOT WALKED ON for it (wow-overseer ticket 765).
+        if (run.guildSeatsOut)
+            for (auto const& [name, memo] : run.guildSeats)
+            {
+                (void)memo;
+                Player const* const seat = ObjectAccessor::FindPlayerByName(name);
+                if (!seat || seat->GetGroup() != group)
+                    EndRaidSeatWalk(name, "it is no longer in the raid");
+            }
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
             if (!member || member == head || !member->IsInWorld() || !member->IsAlive())
                 continue;
             std::string const name = member->GetName();
-            bool const atDoor = member->GetMapId() == door->outsideMapId &&
-                                member->GetDistance(door->stageX, door->stageY, door->stageZ) <=
-                                    OverseerDecisions::RAID_ASSEMBLE_YARDS;
+            bool const atDoor = AtRaidDoor(member, door);
             if (toDoor)
             {
                 // Inside already, on the trigger (the knock takes it this
@@ -62441,6 +62836,17 @@ private:
                                  roster.family, name, door->entryTriggerId, door->name);
                     continue;
                 }
+                // NOBODY WALKS A SEAT THAT IS NOT ON THE ROSTER BACK, so no aim is
+                // written for it and the line does not say that somebody does.
+                if (IsRaidGuildSeat(roster, name))
+                {
+                    if (run.seatsWalking.insert(name).second)
+                        LOG_INFO("module.overseer",
+                                 "overseer: raid run for family '{}' has '{}' alive outside {} "
+                                 "on map {} and no walk back for it: it is not on the roster",
+                                 roster.family, name, door->name, member->GetMapId());
+                    continue;
+                }
                 _travelAims.Claim(name, aim, OverseerDecisions::TravelOwner::Run);
                 if (run.seatsWalking.insert(name).second)
                     LOG_INFO("module.overseer",
@@ -62456,7 +62862,26 @@ private:
                 ReleaseStayedSeat(run, name);
                 continue;
             }
-            _travelAims.Claim(name, aim, OverseerDecisions::TravelOwner::Run);
+            // A FIGHT LED IT OFF THE DOOR. In the fight its hold is left alone; after it
+            // the hold ends here, before the seat is sent back or given the raid's
+            // `+stay`: two holds over one `stay` would take it off twice.
+            if (HasRaidDoorHold(name))
+            {
+                if (member->IsInCombat())
+                    continue;
+                ReleaseHold(name, member, "a fight led it off its raid's door",
+                            RAID_DOOR_HOLD_VERB);
+            }
+            if (IsRaidGuildSeat(roster, name))
+            {
+                // THE GUILD FAR WALK BRINGS IT (wow-overseer ticket 765). While that runs
+                // the seat carries no `+stay`; until it does, and after it, it is
+                // held below so that upstream's follow does not drag it.
+                if (DriveRaidGuildSeat(roster.family, run, door, member, name))
+                    continue;
+            }
+            else
+                _travelAims.Claim(name, aim, OverseerDecisions::TravelOwner::Run);
             // A SEAT THE MODULE CANNOT STEER IS HELD, NOT WALKED: no drive here
             // moves it, so upstream's own follow would drag it after the head
             // wherever the head goes. `+stay` until the head is at the door.
@@ -62470,7 +62895,7 @@ private:
                                  "while ASSEMBLE walks the head: the module cannot steer it",
                                  roster.family, name);
                     }
-            if (run.seatsWalking.insert(name).second)
+            if (!IsRaidGuildSeat(roster, name) && run.seatsWalking.insert(name).second)
                 LOG_INFO("module.overseer",
                          "overseer: raid run for family '{}' is walking '{}' to the {} door "
                          "from map {}",
@@ -62534,6 +62959,7 @@ private:
             facts.heldSeconds = run.phaseSince ? long(std::time(nullptr) - run.phaseSince) : 0;
             facts.headApproachFailures = run.headApproachFailures;
             facts.stoneSummonPending = !run.stoneRowSource.empty();
+            facts.seatsComingAt = run.seatsComingAt;
 
             std::map<std::string, unsigned> seats;
             std::map<std::string, std::string> seatRoles;
@@ -63113,6 +63539,7 @@ private:
                 run.phaseSince = std::time(nullptr);
                 run.lastWhy = step.why;
                 run.preparedSaid = false;
+                run.headLateSaid = false;
                 if (step.phase == RaidRunPhase::Clear)
                 {
                     // A fresh ladder for every stay in CLEAR.
@@ -63209,6 +63636,27 @@ private:
 
             if (step.form)
                 FormRaidFromSeats(roster.family, head, seats, run);
+
+            // SEATS ON THEIR WAY STRETCH THE WAIT, AND THE HEAD'S WITH IT, so a head
+            // that is late by the ordinary wait is named (wow-overseer ticket 765).
+            if (run.phase == RaidRunPhase::Assemble && !facts.headAssembled &&
+                !run.headLateSaid &&
+                facts.heldSeconds >=
+                    OverseerDecisions::RaidAssembleWaitSeconds(facts.awayOnOtherMap))
+            {
+                run.headLateSaid = true;
+                LOG_WARN("module.overseer",
+                         "overseer: raid run for family '{}' - its head '{}' is not at the {} "
+                         "door after {} minutes: {}; the raid waits on for the seats on their "
+                         "way, up to {} minutes",
+                         roster.family, roster.leader, door->name, facts.heldSeconds / 60,
+                         head->GetMapId() == door->outsideMapId
+                             ? std::to_string(uint32(head->GetDistance(
+                                   door->stageX, door->stageY, door->stageZ))) +
+                                   " yards away"
+                             : "on map " + std::to_string(head->GetMapId()),
+                         OverseerDecisions::RAID_ASSEMBLE_SEATS_CEILING_SECONDS / 60);
+            }
 
             if (step.headHolds)
             {
@@ -63369,7 +63817,7 @@ private:
             }
 
             if (!run.seatsWalking.empty() || run.seatsToDoor || step.aimSeats ||
-                step.seatsToDoor)
+                step.seatsToDoor || run.guildSeatsOut)
                 DriveRaidSeatWalks(roster, run, group, head, door,
                                    step.aimSeats || step.seatsToDoor, step.seatsToDoor,
                                    misSavedNow);
@@ -63420,7 +63868,153 @@ private:
 
             WriteRaidTimeline(roster, run, door);
         }
+        // WHATEVER ENDED ASSEMBLE, no seat walks on for it (wow-overseer ticket 765): a
+        // poll that left the loop early never reached the seats' own drive.
+        //
+        // THE WALKS END BEFORE THE DOOR HOLDS ARE DRIVEN, because one character has one
+        // hold: a walk's hold that still stood would keep the door's off its seat for a
+        // whole poll, and that poll is spent on a ledge over lava.
+        for (auto& [family, run] : _raidRuns)
+        {
+            (void)family;
+            if (run.phase != RaidRunPhase::Assemble)
+                EndRaidSeatWalks(run, "the raid is no longer assembling");
+        }
+        DriveRaidDoorHolds();
         ReturnRaidStayLeases(ghostsWalked);
+    }
+
+    // ------------------------------- the hold at a raid's door (ticket 765) --
+    //
+    // One pass over every run, after all of them have stepped. A hold not named by
+    // this pass is released in it, so ASSEMBLE's end needs no path of its own,
+    // whatever ended it. In memory like every hold: a restart forgets it, and a
+    // login builds the strategies anew. See OverseerDecisions::RaidDoorHoldFor.
+    static constexpr char const* RAID_DOOR_HOLD_VERB = "raid door";
+
+    // The strategies this hold took so that nobody walks off after a target. Kept
+    // here and not in _travelFocus, which gives back to roster characters only.
+    std::map<std::string, std::vector<std::string>> _raidDoorStoodDown;
+
+    static bool HasRaidDoorHold(std::string const& name)
+    {
+        auto const hold = HoldsInForce().find(name);
+        return hold != HoldsInForce().end() && hold->second.verb == RAID_DOOR_HOLD_VERB;
+    }
+
+    // The raid this run converted: its head's, or while he is out of the world the
+    // group of anybody it still holds.
+    static Group* RaidGroupOf(RaidRunState const& run)
+    {
+        Player* const head = ObjectAccessor::FindPlayerByName(run.head);
+        Group* group = head ? head->GetGroup() : nullptr;
+        if (!group && run.groupId)
+            for (auto const& [name, record] : HoldsInForce())
+            {
+                Player* const held = record.verb == RAID_DOOR_HOLD_VERB
+                                         ? ObjectAccessor::FindPlayerByName(name)
+                                         : nullptr;
+                Group* const theirs = held ? held->GetGroup() : nullptr;
+                if (theirs && theirs->GetGUID().GetRawValue() == run.groupId)
+                    group = theirs;
+            }
+        return group && group->isRaidGroup() ? group : nullptr;
+    }
+
+    void DriveRaidDoorHolds()
+    {
+        namespace D = OverseerDecisions;
+        std::set<std::string> keep;
+        for (auto const& [family, run] : _raidRuns)
+        {
+            D::RaidDoor const* const door = D::RaidDoorFor(run.keyword);
+            if (run.phase != D::RaidRunPhase::Assemble || !door)
+                continue;
+            Group* const group = RaidGroupOf(run);
+            if (!group)
+                continue;
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* const member = ref->GetSource();
+                if (!member || !member->IsInWorld())
+                    continue;
+                std::string const name = member->GetName();
+                auto const other = HoldsInForce().find(name);
+                D::RaidDoorHoldFacts facts;
+                facts.assembling = true;
+                facts.playedByAPerson = D::PlayedByAPerson(
+                    GET_PLAYERBOT_AI(member) != nullptr, ClientAttached(member), OnRoster(name));
+                facts.atDoor = member->GetMapId() == door->outsideMapId &&
+                               member->GetDistance(door->stageX, door->stageY, door->stageZ) <=
+                                   D::RAID_ASSEMBLE_YARDS;
+                facts.alive = member->IsAlive();
+                facts.inLethalLiquid = FeetInLethalLiquid(member);
+                facts.inCombat = member->IsInCombat();
+                facts.inFlight = member->IsInFlight();
+                // Its own walk counts too, also while a fight has its hold off: the
+                // walk takes it back, and would end on finding the door's instead.
+                facts.heldByAnother = RaidSeatWalkUnderWay(name) ||
+                                      (HeldStill(name) && other != HoldsInForce().end() &&
+                                       other->second.verb != RAID_DOOR_HOLD_VERB);
+                D::RaidDoorHold const step = D::RaidDoorHoldFor(facts);
+                if (step == D::RaidDoorHold::LetGo)
+                    continue;
+                keep.insert(name);
+                if (step == D::RaidDoorHold::Hold)
+                    HoldAtRaidDoor(family, door->name, member, name);
+            }
+        }
+
+        std::vector<std::string> over;
+        for (auto const& [name, record] : HoldsInForce())
+            if (record.verb == RAID_DOOR_HOLD_VERB && !keep.count(name))
+                over.push_back(name);
+        for (std::string const& name : over)
+            ReleaseHold(name, ObjectAccessor::FindPlayerByName(name, false),
+                        "it no longer waits at its raid's door", RAID_DOOR_HOLD_VERB);
+        // AFTER THE HOLDS, so one that ended at its ceiling gives back here too.
+        for (auto it = _raidDoorStoodDown.begin(); it != _raidDoorStoodDown.end();)
+        {
+            if (HasRaidDoorHold(it->first))
+            {
+                ++it;
+                continue;
+            }
+            Player* const bot = ObjectAccessor::FindPlayerByName(it->first);
+            if (PlayerbotAI* const ai = bot ? GET_PLAYERBOT_AI(bot) : nullptr)
+                for (std::string const& strategy : it->second)
+                    ai->ChangeStrategy(("+" + strategy).c_str(), BOT_STATE_NON_COMBAT);
+            it = _raidDoorStoodDown.erase(it);
+        }
+    }
+
+    void HoldAtRaidDoor(std::string const& family, char const* where, Player* member,
+                        std::string const& name)
+    {
+        PlayerbotAI* const ai = GET_PLAYERBOT_AI(member);
+        if (!ai)
+            return;
+        // Not for a cast: a raider who waits may sit and eat, and keep its mount.
+        bool const placed = HoldCharacterStill(
+            member, ai, name, RAID_DOOR_HOLD_VERB,
+            OverseerDecisions::RAID_DOOR_HOLD_CEILING_SECONDS, false);
+        // Refused in the air or over missing ground: asked again on the next poll.
+        if (!HasRaidDoorHold(name))
+            return;
+        if (placed)
+            LOG_INFO("module.overseer",
+                     "overseer: raid run for family '{}' holds '{}' at the {} door until the "
+                     "raid goes in",
+                     family, name, where);
+        std::vector<std::string>& taken = _raidDoorStoodDown[name];
+        for (char const* const strategy : ESCORT_DIVERT_STRATEGIES)
+        {
+            if (!StrategyPresent(ai, StrategyItem{strategy, false}))
+                continue;
+            ai->ChangeStrategy((std::string("-") + strategy).c_str(), BOT_STATE_NON_COMBAT);
+            if (std::find(taken.begin(), taken.end(), strategy) == taken.end())
+                taken.push_back(strategy);
+        }
     }
 
     // -------------------------------------------- family stand-ins (2026-10-05) --
@@ -72675,6 +73269,16 @@ private:
                          "overseer: command {} ('{}' from {}) for '{}' refused - {}", id,
                          command, source.empty() ? std::string("an unnamed source") : source,
                          targetName, leaderRefusal);
+                detail = leaderRefusal.c_str();
+            }
+            // A RAIDER HELD AT ITS RAID'S DOOR KEEPS ITS SAVED STRATEGIES (ticket
+            // 765): see RaidDoorCommandRefusal.
+            else if (!(leaderRefusal = OverseerDecisions::RaidDoorCommandRefusal(
+                           HasRaidDoorHold(player->GetName()), source, command))
+                          .empty())
+            {
+                LOG_INFO("module.overseer", "overseer: command {} ('{}') for '{}' refused - {}", id,
+                         command, targetName, leaderRefusal);
                 detail = leaderRefusal.c_str();
             }
             else if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
@@ -93304,6 +93908,7 @@ private:
         flight.far = ev.far;
         flight.askedThisStretch = ev.flightAskedThisStretch;
         flight.grouped = bot->GetGroup() != nullptr;
+        flight.raidSeat = check.id == D::RAID_SEAT_WALK_ROW;
         flight.yardsToGo = ev.nowYards;
         flight.flights = ev.travel.flights;
         if (!botAI || !D::FarWalkMayAskFlight(flight))
@@ -93482,6 +94087,13 @@ private:
             // Write the row's ending, whatever it is.
             auto finish = [&](char const* status, char const* reason, char const* word)
             {
+                // A raid's walk has no row: its run is told instead (wow-overseer ticket 765).
+                if (check.id == D::RAID_SEAT_WALK_ROW)
+                {
+                    RaidSeatWalkEnded(check.targetName, state == D::MailWalkState::Arrived,
+                                      state == D::MailWalkState::Died, reason);
+                    return;
+                }
                 WriteCommandRow(check.id,
                                 status,
                                 reason,

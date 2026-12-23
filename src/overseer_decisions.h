@@ -19523,6 +19523,10 @@ char const* HearthStayedDetail(bool castWasSeen, bool castWasQueued);
 //     is following in every sense that matters here and is exactly the
 //     character #360 measured 4100 yards behind.
 //
+// One more since the raid run: a GUILD SEAT OF A RAID THAT IS FORMING OR
+// ASSEMBLING, which this module does not steer. See RaidLeavesSeatOutOfFlight
+// for who that is and who it is not.
+//
 // WHAT HAPPENS TO A MEMBER THAT IS DEAD, IN COMBAT, OR STRANDED WHEN THE REST
 // DEPART - the question #360 asks to have answered explicitly:
 //
@@ -19614,6 +19618,10 @@ struct PartyFlightMember
     // every other aimed errand is gated on, asked of the member rather than
     // assumed from the leader.
     bool steerable{true};
+    // A guild seat the raid run leaves out of its head's flight, as
+    // RaidLeavesSeatOutOfFlight answers it. It neither boards nor grounds.
+    // Never true of the leader; the plan does not read it there.
+    bool raidLeavesOut{false};
     // The four halves of "in reach", each answered by the adapter.
     bool hasDepartureNode{false};
     bool masterInReach{false};
@@ -19656,6 +19664,9 @@ struct PartyFlightPlan
     PartyFlightBlock block{PartyFlightBlock::None};
     // The node `blockedBy` has never discovered, when that is what stopped it.
     std::uint32_t blockedNode{0};
+    // How many members behind the leader were left out as guild seats of its
+    // raid, for the one line the caller writes when the flight starts.
+    unsigned raidSeatsLeftOut{0};
 };
 
 // `members` is the whole group including the leader, as read this poll. The
@@ -22217,6 +22228,12 @@ struct RaidDoor
     // the Upper Spire. Below RAID_SIZE the door quorum is cut to the order
     // (RaidQuorumForOrder, #1950).
     unsigned fullSeats;
+    // Flight points no seat is landed at on its way to this door
+    // (wow-overseer ticket 765), 0 for none. Flame Crest (70) and Morgan's Vigil (71)
+    // lie south of the mountain: of ten guild walks to the Molten Core door that
+    // landed there none arrived, against 32 of 52 from Thorium Point in the
+    // north. The Upper Spire's door is reached over the same southern road.
+    unsigned deadLandings[2];
 };
 
 // THE UPPER SPIRE'S DOOR IS THE SPIRE'S ONLY PORTAL (mod-overseer#1187). Read
@@ -22345,7 +22362,17 @@ static_assert(RAID_HEAD_APPROACH_MAX_FAILURES == 3,
 // the world stands on a map that is neither the door's outside map nor its
 // inside map (wow-overseer#765). Bounded, so one lost seat cannot hold forty.
 constexpr long RAID_ASSEMBLE_CROSSING_EXTRA_SECONDS = 30 * 60;
-long RaidAssembleWaitSeconds(unsigned awayOnOtherMap);
+// AND WHILE GUILD SEATS ARE STILL ON THEIR WAY (wow-overseer ticket 765), up to this
+// ceiling and never past it. A far walk to the door took 13 minutes at the
+// median and 32 at the longest, about half of them arrive, and only
+// RAID_SEAT_WALKS_AT_ONCE run at a time, so a raid's seats need several rounds.
+constexpr long RAID_ASSEMBLE_SEATS_CEILING_SECONDS = 90 * 60;
+// How long the wait outlives the last poll that saw a seat coming, so one poll
+// with every walker dead or resting does not end it.
+constexpr long RAID_ASSEMBLE_SEATS_GRACE_SECONDS = 60;
+// `seatsComingAt` is how long ASSEMBLE had held when a guild seat was last on
+// its way (RaidSeatIsComing); 0 leaves the wait what it was.
+long RaidAssembleWaitSeconds(unsigned awayOnOtherMap, long seatsComingAt = 0);
 constexpr long RAID_ENTER_WAIT_SECONDS = 3 * 60;
 
 // THE QUORUM AT THE DOOR (#1457). The wait above ends ASSEMBLE, but it does not
@@ -22442,6 +22469,36 @@ char const* RaidRunPhaseName(RaidRunPhase phase);
 // neither open nor go on then, as a dungeon run already ends one. In FORM the
 // run's own pre-form bag gate deals with bag room, and IDLE is no run.
 bool RaidRunOwnsTheParty(RaidRunPhase phase);
+
+// DOES THE RAID LEAVE THIS MEMBER OUT OF ITS HEAD'S FLIGHT? A raid is formed
+// wherever its seats stand, so on the head's map there are guild seats this
+// module does not steer. PlanPartyFlight grounds a party for such a member, and
+// so one guild seat put a raid's head on foot while his family flew (measured
+// 2026-12-22 on the dev realm: node 2 to node 74 refused twice, both times for
+// a guild seat). While the run is in FORM or ASSEMBLE such a seat is left out:
+// it does not board and it does not ground the head. A seat left out here is
+// brought to the door by the raid run's own means or not at all.
+//
+// EVERY OTHER MEMBER KEEPS THE RULE IT HAD:
+//   * outside those two phases, or in a group that is not a raid, nobody is
+//     left out;
+//   * a roster character is never left out, steered or not: the family boards
+//     with its head or grounds him;
+//   * while the roster is not known nobody is left out, because then nobody can
+//     be told from the family;
+//   * a PERSON is never left out. A session with a client behind it grounds the
+//     head as before, because nobody else brings that player along;
+//   * a seat this module does steer is asked the same questions as anybody.
+struct RaidFlightSeatFacts
+{
+    RaidRunPhase headPhase{RaidRunPhase::Idle};  // of the run this leader heads
+    bool inRaidGroup{false};
+    bool rosterKnown{false};  // the last read of the roster named somebody
+    bool onRoster{false};
+    bool botSession{false};   // a session with no client socket behind it
+    bool steerable{false};    // what PartyFlightMember::steerable reads
+};
+bool RaidLeavesSeatOutOfFlight(RaidFlightSeatFacts const& facts);
 
 // DOES THIS FAMILY MEMBER WALK TO ITS RAID'S DOOR BY ITSELF (wow-overseer ticket
 // 765)? In ASSEMBLE the run writes each member's own walk into the travel column,
@@ -22553,6 +22610,10 @@ struct RaidRunFacts
     // back in. Set by the adapter from the poll whose release did not finish
     // until the one whose release does.
     bool attemptEnding{false};
+
+    // ASSEMBLE: `heldSeconds` as it stood when a guild seat was last on its way
+    // to the door (RaidSeatIsComing); 0 when none was.
+    long seatsComingAt{0};
 };
 
 struct RaidRunStep
@@ -22586,6 +22647,49 @@ struct RaidRunStep
     bool quorumEnds{false};
     char const* why{""};
 };
+
+// WHO HAS REACHED THE DOOR STANDS THERE (wow-overseer ticket 765). The run used to
+// write a line saying that its head holds, and held nobody, so raiders came to the
+// door and strolled off again. The staging point is a ledge over lava: most of the
+// deaths recorded beside it are characters standing in magma just below, idle, and
+// none is by a creature within 60 yards.
+//
+// From its arrival until ASSEMBLE ends each raider is held by the module's own
+// register. The hold lets go of a fight, leaves a sitting character eating, and
+// is over for the dead, so that release and revival go their way.
+struct RaidDoorHoldFacts
+{
+    bool assembling{false};     // its raid's run is in ASSEMBLE
+    bool atDoor{false};         // within RAID_ASSEMBLE_YARDS of the staging point
+    bool alive{false};
+    bool inLethalLiquid{false};
+    bool inCombat{false};
+    bool inFlight{false};
+    bool heldByAnother{false};  // another verb's hold stands on it
+    // A person plays it: no bot AI, or a game client on a character that is not
+    // the roster's. The family is streamed through clients too and is still held.
+    bool playedByAPerson{false};
+};
+
+enum class RaidDoorHold : std::uint8_t
+{
+    LetGo,    // release a hold that stands; place none
+    LeaveBe,  // place none, and leave one that stands: a fight, another's hold
+    Hold,     // place it, or assert it again
+};
+
+RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts);
+
+// The hold's own end if the raid's poll never comes back: longer than ASSEMBLE
+// can last (90 minutes for seats on their way, 15 more short of a quorum).
+constexpr std::uint32_t RAID_DOOR_HOLD_CEILING_SECONDS = 107 * 60;
+
+// A STRATEGY CHANGE WAITS WHILE THE HOLD IS ON. Upstream saves a character's live
+// strategies on every `nc` and `co` command and loads them at each login, so one
+// that lands now would save the hold's `stay` and lose its `follow` for good. ""
+// when the command may pass; the operator's own always does.
+std::string RaidDoorCommandRefusal(bool heldAtRaidDoor, std::string const& source,
+                                   std::string const& command);
 
 // Is the raid at the door a quorum? And when it is not, what is short, by duty.
 bool RaidQuorumMet(RaidRunFacts const& facts);
@@ -25681,6 +25785,11 @@ struct FarWalkFlightFacts
     bool far{false};
     bool askedThisStretch{false};
     bool grouped{false};
+    // A guild seat a raid run walks to its door (wow-overseer ticket 765). It follows
+    // nobody there: the raid's head is on his own way and boards without it, so
+    // the group is no reason to walk a continent. Only the raid's own walk sets
+    // this.
+    bool raidSeat{false};
     float yardsToGo{0.f};
     uint32_t flights{0};
 };
@@ -25718,6 +25827,124 @@ enum class FarFlightLoanStep : std::uint8_t
     Forget,
 };
 FarFlightLoanStep ReadFarFlightLoan(FarFlightLoanFacts const& facts);
+
+// ----------------- a raid's guild seats walk to the door (wow-overseer ticket 765) --
+//
+// Of forty seats only the family's own can be walked by the travel column, which
+// holds the roster and nobody else. The other seats were told to stand still for
+// the whole of ASSEMBLE, so no raid could have more than the family at its door.
+// Such a seat now takes the guild far walk to the staging point. One on another
+// map is named and not walked: its crossing comes later. Every refusal a guild
+// walk meets is asked of it unchanged; only the follower wall and the group's flight rule
+// open, because both speak of a follower and this seat follows nobody yet.
+
+// The row id a raid's walks carry. No row has it, and it is not 0,
+// which is the mark of a crossing's own walk to its berth.
+constexpr uint32_t RAID_SEAT_WALK_ROW = 0xFFFFFFFFu;
+
+// THE RAID'S OWN CAP, so a raid never takes every far walk the realm allows.
+// The dev realm allows twelve; four are left for everybody else. The realm's
+// own ceiling is asked as well.
+constexpr unsigned RAID_SEAT_WALKS_AT_ONCE = 8;
+// Walks one seat gets in one ASSEMBLE, and the deaths after which it is not sent again for the rest of the order.
+constexpr unsigned RAID_SEAT_WALK_TRIES = 3;
+constexpr unsigned RAID_SEAT_WALK_DEATHS = 2;
+// A refused seat, or one whose walk ended short of the door, is asked again
+// after this long, not on the next poll.
+constexpr int64_t RAID_SEAT_ASK_AGAIN_SECONDS = 5 * 60;
+
+// Does the follower wall stand for this character? It opens for a seat of the
+// raid that is assembling, and for nobody else.
+bool FollowerWallStands(bool groupedFollower, bool seatOfThisRaid, RaidRunPhase phase);
+
+// What the run remembers of one guild seat.
+struct RaidSeatWalkMemo
+{
+    unsigned walks{0};
+    unsigned deaths{0};
+    int64_t askAgainAt{0};
+    // The last answer was a refusal, not a walk that ended.
+    bool refused{false};
+    // The last thing said about it, so each answer is said once.
+    std::string said;
+};
+
+enum class RaidSeatWay : std::uint8_t
+{
+    OnItsWay,         // its walk is under way
+    Walk,             // start its walk now
+    WaitsItsTurn,     // the raid or the realm has as many walks as it may
+    WaitsToAskAgain,  // refused or ended short; its clock has not run out
+    WaitsToPass,      // a wall stands that goes by itself (WalkRefusalTransient)
+    Refused,          // a wall stands that does not
+    GivenUp,          // out of tries, or it died too often
+};
+
+struct RaidSeatWayFacts
+{
+    // A person plays it: no bot AI, or a game client on a character that is not
+    // the roster's. Such a seat is not walked and is given no strategy.
+    bool playedByAPerson{false};
+    bool underWay{false};
+    bool onDoorMap{false};
+    // MailWalkGate's answer, "" when no wall stands.
+    char const* wall{""};
+    // FarWalkBudgetGate's answer, "" when the budget allows a walk.
+    char const* budget{""};
+    unsigned raidWalksUnderWay{0};
+    int64_t now{0};
+};
+
+struct RaidSeatWayStep
+{
+    RaidSeatWay way{RaidSeatWay::Refused};
+    // Why, for the seat's one line; "" for a seat on its way or setting off.
+    char const* why{""};
+};
+
+RaidSeatWayStep DecideRaidSeatWay(RaidSeatWayFacts const& facts, RaidSeatWalkMemo const& memo);
+
+// The answer to a wall. A fight, a flight, a logout or another job's hold passes
+// within moments: the seat is asked again on the next poll and ASSEMBLE goes on
+// waiting for it. Any other wall is a refusal, and starts the seat's clock.
+RaidSeatWayStep RaidSeatMeetsWall(char const* wall);
+
+// Is there a line to say about this answer? Every new reason once; a wall that
+// passes only when nothing was said yet, or each fight would bring a line.
+bool RaidSeatAnswerIsNews(RaidSeatWayStep const& step, RaidSeatWalkMemo const& memo);
+
+// Is this flight point one of the door's dead landings?
+bool RaidLandingIsDead(RaidDoor const& door, unsigned node);
+
+namespace RaidSeatRefusal
+{
+constexpr char const* OnlyDeadLanding =
+    "the only flight point near the door it knows lies on the side nobody has arrived from";
+constexpr char const* PlayedByAPerson = "a person plays it, and it is theirs to walk";
+constexpr char const* OtherMap =
+    "it stands on another map, and a raid seat is not walked across the sea yet";
+}  // namespace RaidSeatRefusal
+
+// THE LANDING WALL. A seat too far to walk that knows a dead landing, and no
+// other flight point that would bring it nearer to the door, is not sent: its
+// flight would land there. `otherLandingYards` is the way from the nearest other
+// known flight point to the door, negative when it knows none; `savingYards` is
+// how much nearer a flight has to bring it. "" when it may go.
+char const* RaidSeatLandingWall(float walkYards, bool knowsDeadLanding, float otherLandingYards,
+                                float savingYards);
+
+// Does ASSEMBLE wait for this seat? For one on its way, waiting for its turn or
+// for a wall to pass, and for one that rests between two walks. Not for a
+// refused or given up seat: nothing is bringing it.
+bool RaidSeatIsComing(RaidSeatWay way, RaidSeatWalkMemo const& memo);
+
+// What an answer costs the seat. A start spends a try; a refusal or an end short
+// of the door starts the clock; an arrival gives the tries back, never the deaths.
+void NoteRaidSeatStart(RaidSeatWalkMemo& memo);
+void NoteRaidSeatRefusal(RaidSeatWalkMemo& memo, int64_t now);
+void NoteRaidSeatEnd(RaidSeatWalkMemo& memo, bool arrived, bool died, int64_t now);
+// ASSEMBLE is over: a new one starts with fresh tries. The deaths stay.
+void NoteRaidSeatAssembleEnds(RaidSeatWalkMemo& memo);
 
 // ------------------------------------- a far walk reads its road (2026-10-10) --
 //
@@ -26610,6 +26837,15 @@ struct ExitHearthFacts
     bool doorMapKnown{false};
     uint32_t doorMapId{0};
     uint32_t bindMapId{0};
+    // WHERE THIS MEMBER COMES OUT, WHEN THAT IS NOT WHERE THE DOOR LEADS. The
+    // core sends a dungeon finder group's member back to its own entry point.
+    // Measured on the dev realm 2026-12-23: three members left Dire Maul East,
+    // whose door leads to map 1, and came out on map 0, where the finder had
+    // taken them in. The two left inside, bound on map 0, were refused their
+    // stones for the door's map 1. Read from ExitLandingMapFor. Unknown means
+    // the door's map, and it is not asked while `doorMapKnown` is false.
+    bool ownLandingKnown{false};
+    uint32_t ownLandingMapId{0};
     // HOW LONG THE WALK OUT HAS BEEN FAILING (#1202). The withhold above is a
     // preference for the walk, so it holds only while the walk can still
     // succeed. Past OFF_CONTINENT_HEARTH_AFTER_SECONDS the stone is the only way
@@ -26636,6 +26872,33 @@ struct ExitHearthFacts
     bool landingWithinLeaderWalkRange{true};
 };
 
+// WHERE ONE MEMBER COMES OUT WHEN IT LEAVES THROUGH THE DOOR, as the core
+// decides it for a member of a dungeon finder group that stands in a dungeon:
+// at its entry point, or at its hearthstone's bind when it has none. For
+// everybody else the door's own target counts, and the answer is unknown.
+// Asked on every poll: the entry point is each member's own, and the core
+// empties it when it is used.
+struct ExitLandingFacts
+{
+    bool inFinderGroup{false};
+    bool inDungeon{false};
+    bool entryPointKnown{false};
+    uint32_t entryPointMapId{0};
+    uint32_t bindMapId{0};
+};
+
+struct ExitLandingMap
+{
+    bool known{false};  // false: the map the door leads to
+    uint32_t mapId{0};
+};
+
+ExitLandingMap ExitLandingMapFor(ExitLandingFacts const& facts);
+
+// The map a stone is measured against: the member's own landing map when it is
+// known, the door's otherwise.
+uint32_t ExitComesOutOnMap(ExitHearthFacts const& facts);
+
 // How long a walk out must have failed before a stone bound off the door's
 // continent is let through. The same ten minutes EVACUATION_WALK_BOUND_SECONDS
 // gives a walk, which is the module's measure of a walk that is not coming back.
@@ -26661,7 +26924,7 @@ enum class ExitHearthStep
     StopFirst,   // moving: hold it still this poll, cast on a later one
     Waiting,     // a hearth is in flight, or combat has to end first
     Impossible   // dead, no stone, stone on cooldown, the attempts are spent,
-                 // or the stone is bound off the door's map (#1142)
+                 // or the stone is bound off the map it comes out on (#1142)
 };
 
 // How many casts one episode may ask of one character. A cast that never
@@ -26714,8 +26977,8 @@ bool HearthMovingIsStale(bool splineInFlight, MoveGenerator generator);
 char const* ExitHearthStepWord(ExitHearthStep step);
 
 // Why a member cannot hearth, in the words the log and the timeline use; empty
-// for a member that can, or is not inside. A stone bound off the door's map
-// names both maps and says it is withheld.
+// for a member that can, or is not inside. A stone bound off the map the member
+// comes out on names both maps and says it is withheld.
 // Whether a stone bound off the door's continent is let through anyway. It was
 // true once the walk had failed for OFF_CONTINENT_HEARTH_AFTER_SECONDS or the
 // family had hearthed out (#1202, #1316); it is never true since #1388, which
@@ -26755,8 +27018,9 @@ bool ExitHearthHoldsAdoption(std::vector<ExitHearthStep> const& steps,
 // module owns which step each member takes, including the two-pass landing
 // preflight against the leader, and whether the episode holds adoption.
 
-// One member as read this poll. `facts` carries what is the member's own; the
-// module fills in the door map, the family's hearth state and the landing check.
+// One member as read this poll. `facts` carries what is the member's own, the
+// map it comes out on included; the module fills in the door map, the family's
+// hearth state and the landing check.
 struct ExitMemberReading
 {
     std::string name;
