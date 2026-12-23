@@ -28888,10 +28888,31 @@ private:
     // Said once per flight: the names the last poll found airborne.
     std::set<std::string> _roamAirborneSaid;
 
+    // A family member on its raid's walk to the door: OverseerDecisions::RaidWalkSteers.
+    // The phase book is rebuilt on every raid poll and the claim is the run's own, so
+    // this is false the moment ASSEMBLE ends or the member stands at the door.
+    bool WalksToItsRaid(std::string const& name) const
+    {
+        namespace D = OverseerDecisions;
+        auto const phase = _raidRunPhaseByMember.find(name);
+        if (phase == _raidRunPhaseByMember.end())
+            return false;
+        std::string const aim = _travelAims.TargetFor(name);
+        D::TravelOwner owner = D::TravelOwner::CatchUp;
+        bool const runsAim = !aim.empty() && _travelAims.RunOwns(name, aim) &&
+                             _travelAims.ClaimedBy(name, aim, owner) &&
+                             owner == D::TravelOwner::Run;
+        Player* const member = ObjectAccessor::FindPlayerByName(name);
+        return D::RaidWalkSteers(
+            phase->second, runsAim,
+            D::PlayedByAPerson(member && GET_PLAYERBOT_AI(member), ClientAttached(member),
+                               OnRoster(name)));
+    }
+
     bool MaySteerItself(std::string const& name) const
     {
         return IsEscorted(name) || WalksItsGuard(name) || WalksItsOwnErrand(name) ||
-               RoamsAlone(name) ||
+               RoamsAlone(name) || WalksToItsRaid(name) ||
                (SplitFromLeader(name) &&
                 OverseerDecisions::CutOffFollowerRoams(TownJobFor(name),
                                                        _travelAims.TargetFor(name)));
@@ -30426,6 +30447,9 @@ private:
                                   member.name == FetchTargetOf(leaderName);
             // ITS OWN ERRAND (#1517): the leader is never held for it.
             member.onItsOwnErrand = WalksItsOwnErrand(member.name);
+            // Nor for one its raid walks to the door (wow-overseer ticket 765).
+            if (WalksToItsRaid(member.name))
+                member.onItsOwnErrand = true;
             // NOR FOR A MEMBER ROAMING ALONE INSIDE ITS BAND (#1518).
             member.roamsAlone = RoamsAlone(member.name);
             members.push_back(member);
@@ -30794,6 +30818,7 @@ private:
                                     target->GetGroup() == group &&
                                     target->GetMapId() == leader->GetMapId() &&
                                     !WalksItsOwnErrand(fetch.target) &&
+                                    !WalksToItsRaid(fetch.target) &&
                                     !RoamsAlone(fetch.target);
             if (facts.targetFetchable)
                 facts.targetYards = target->GetDistance2d(leader);
@@ -30959,6 +30984,9 @@ private:
             member.stoodDown = WithinFetchStandDown(member.name);
             // ITS OWN ERRAND (#1517): the leader never goes back for it.
             member.onItsOwnErrand = WalksItsOwnErrand(member.name);
+            // Nor for one its raid walks to the door (wow-overseer ticket 765).
+            if (WalksToItsRaid(member.name))
+                member.onItsOwnErrand = true;
             // NOR FOR A MEMBER ROAMING ALONE INSIDE ITS BAND (#1518).
             member.roamsAlone = RoamsAlone(member.name);
             auto const stallIt = _followStall.find(member.name);

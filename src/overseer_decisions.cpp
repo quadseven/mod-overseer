@@ -18853,6 +18853,11 @@ char const* RaidRunPhaseName(RaidRunPhase phase)
     return "IDLE";
 }
 
+bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool playedByAPerson)
+{
+    return phase == RaidRunPhase::Assemble && runHoldsItsAim && !playedByAPerson;
+}
+
 bool RaidRunOwnsTheParty(RaidRunPhase phase)
 {
     return phase != RaidRunPhase::Idle && phase != RaidRunPhase::Form &&
@@ -20787,6 +20792,11 @@ bool MayPlayHeadless(std::string const& name, bool requireClient,
                      std::vector<std::string> const& headless)
 {
     return !requireClient || NamedInHeadlessRoster(name, headless);
+}
+
+bool PlayedByAPerson(bool hasBotAI, bool clientAttached, bool onRoster)
+{
+    return !hasBotAI || (clientAttached && !onRoster);
 }
 
 bool RosterCharacterIsSteerable(bool clientAttached, bool inWorld,

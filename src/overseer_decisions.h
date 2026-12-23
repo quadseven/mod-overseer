@@ -22443,6 +22443,17 @@ char const* RaidRunPhaseName(RaidRunPhase phase);
 // run's own pre-form bag gate deals with bag room, and IDLE is no run.
 bool RaidRunOwnsTheParty(RaidRunPhase phase);
 
+// DOES THIS FAMILY MEMBER WALK TO ITS RAID'S DOOR BY ITSELF (wow-overseer ticket
+// 765)? In ASSEMBLE the run writes each member's own walk into the travel column,
+// but a follower with `new rpg` and no escort had it taken off by the next party
+// poll, and the travel drive then refused the walk: "nothing walks it anywhere".
+//
+// So while the raid assembles and the run itself holds the claim on the aim, the
+// member may steer itself, as one on an errand of its own may. Leaving ASSEMBLE or
+// reaching the door ends the claim, and with it this. Never for a person's
+// character: nothing is lent to somebody who plays by hand.
+bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool playedByAPerson);
+
 // MAY A MEMBER LEAVE ITS FAMILY'S RAID FOR A GUILD FINDER RUN? A raid run does
 // not own its party in IDLE, FORM and RESTAGE (#1789), so a member whose group
 // is a raid group whose leader has a raid run may leave it for the run then;
@@ -23874,6 +23885,11 @@ bool DungeonMapHeldByAnotherFamily(std::string const& family, unsigned insideMap
 // answer is the larger of the table's next id and one past every id a
 // coordinator in this process already holds.
 unsigned NextCampaignId(unsigned tableNext, std::vector<unsigned> const& heldInProcess);
+
+// DOES A PERSON PLAY THIS RAIDER? A character without a bot AI is played by hand. So
+// is one with a game client that is not the roster's: the family is streamed through
+// clients of its own, everybody else's client has somebody sitting at it.
+bool PlayedByAPerson(bool hasBotAI, bool clientAttached, bool onRoster);
 
 bool RosterCharacterIsSteerable(bool clientAttached, bool inWorld,
                                 bool isBotSession, std::string const& name,
