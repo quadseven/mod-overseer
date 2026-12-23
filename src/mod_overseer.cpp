@@ -21503,6 +21503,35 @@ private:
         uint32 fare{0};
     };
 
+    // The phase of the raid run this character heads, IDLE when it heads none.
+    OverseerDecisions::RaidRunPhase RaidPhaseHeadedBy(std::string const& name) const
+    {
+        for (auto const& [family, run] : _raidRuns)
+        {
+            (void)family;
+            if (run.head == name)
+                return run.phase;
+        }
+        return OverseerDecisions::RaidRunPhase::Idle;
+    }
+
+    // Is this member a guild seat its raid leaves out of the leader's flight?
+    // The rule is OverseerDecisions::RaidLeavesSeatOutOfFlight; this reads the
+    // facts. A member whose session cannot be read is not taken for a bot, so
+    // it grounds the flight as before.
+    bool RaidLeavesOutOfFlight(Player* leader, Player* member, bool steerable) const
+    {
+        Group const* const group = leader->GetGroup();
+        WorldSession const* const session = member->GetSession();
+        OverseerDecisions::RaidFlightSeatFacts facts;
+        facts.headPhase = RaidPhaseHeadedBy(leader->GetName());
+        facts.inRaidGroup = group && group->isRaidGroup() && member->GetGroup() == group;
+        facts.onRoster = OnRoster(member->GetName());
+        facts.botSession = session && OverseerCompat::SessionIsHeadless(*session);
+        facts.steerable = steerable;
+        return OverseerDecisions::RaidLeavesSeatOutOfFlight(facts);
+    }
+
     // READ ONE FOLLOWER AGAINST ONE CANDIDATE LANDING (#360).
     //
     // EVERY QUESTION IS ASKED OF THE MEMBER AND NOT OF THE LEADER, which is the
@@ -21572,6 +21601,8 @@ private:
         // carry `new rpg`, on purpose; boarding lends it for the flight and
         // DriveCatchUp takes it back on landing. See ReadFlightLoan.
         seat.read.steerable = seat.ai != nullptr;
+        seat.read.raidLeavesOut =
+            RaidLeavesOutOfFlight(leader, member, seat.read.steerable);
         if (!seat.read.steerable)
             return;
 
@@ -22248,6 +22279,14 @@ private:
                              "is what the rule against flying away from them was for "
                              "(#360)",
                              name, flying, toNode);
+                // Once per flight, because a flight that starts leaves this
+                // function a few lines below.
+                if (plan.raidSeatsLeftOut)
+                    LOG_INFO("module.overseer",
+                             "overseer: '{}' heads a raid and flies to node {} without {} "
+                             "guild seat(s) on its map: this module does not steer them, so "
+                             "they neither board nor ground it",
+                             name, toNode, plan.raidSeatsLeftOut);
             }
 
             // NewRpgInfo.h:107. From here the errand belongs to upstream's
