@@ -164,6 +164,17 @@ void ASeatOnAnotherMapIsNamedAndNotWalked()
     Check("and ASSEMBLE does not wait for it", !RaidSeatIsComing(step.way, RaidSeatWalkMemo{}));
 }
 
+void WhoIsAPerson()
+{
+    // The task's table: a player who sits in the raid must be able to walk, and
+    // the streamed family, which has clients too, is the module's to move.
+    Check("a character with no bot is a person", PlayedByAPerson(false, true, false));
+    Check("on the roster too", PlayedByAPerson(false, true, true));
+    Check("a guest at a client is a person, bot or not", PlayedByAPerson(true, true, false));
+    Check("the streamed family is not", !PlayedByAPerson(true, true, true));
+    Check("a guild bot without a client is not", !PlayedByAPerson(true, false, false));
+}
+
 void APersonIsLeftAlone()
 {
     RaidSeatWayFacts facts = Clear();
@@ -392,8 +403,7 @@ void TheAdapterCarriesItOut()
     std::size_t const sets = seat.find("StartRaidSeatWalk(member, name, door)");
     Check("the raid's stay comes off before the walk starts",
           stayOff != std::string::npos && sets != std::string::npos && stayOff < sets);
-    Check("a client is a person only off the roster",
-          Has(seat, "!GET_PLAYERBOT_AI(member) || (ClientAttached(member) && !OnRoster(name))"));
+    Check("the seat's drive asks who is a person", Has(seat, "PlayedByAPerson("));
     Check("a person is given no stay", Has(seat, "return facts.playedByAPerson ||"));
     Check("only a refusal starts the clock",
           Has(seat, "if (step.way == D::RaidSeatWay::Refused)\n"
@@ -426,6 +436,7 @@ int main()
     ARaidWalkEndsLikeAnyOther();
     TheRaidWalksInWaves();
     ASeatOnAnotherMapIsNamedAndNotWalked();
+    WhoIsAPerson();
     APersonIsLeftAlone();
     TriesAndDeathsEnd();
     AWallThatPassesCostsNothing();

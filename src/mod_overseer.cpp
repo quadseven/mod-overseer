@@ -62459,8 +62459,8 @@ private:
 
         D::RaidSeatWayFacts facts;
         facts.now = now;
-        facts.playedByAPerson =
-            !GET_PLAYERBOT_AI(member) || (ClientAttached(member) && !OnRoster(name));
+        facts.playedByAPerson = D::PlayedByAPerson(GET_PLAYERBOT_AI(member) != nullptr,
+                                                   ClientAttached(member), OnRoster(name));
         // Somebody took the seat over while its bot walked or stood.
         if (facts.playedByAPerson)
         {
@@ -63707,8 +63707,8 @@ private:
                 }
             }
 
-            if (!run.seatsWalking.empty() || run.guildSeatsOut || run.seatsToDoor ||
-                step.aimSeats || step.seatsToDoor)
+            if (!run.seatsWalking.empty() || run.seatsToDoor || step.aimSeats ||
+                step.seatsToDoor || run.guildSeatsOut)
                 DriveRaidSeatWalks(roster, run, group, head, door,
                                    step.aimSeats || step.seatsToDoor, step.seatsToDoor,
                                    misSavedNow);
