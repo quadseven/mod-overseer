@@ -23918,6 +23918,11 @@ bool DungeonMapHeldByAnotherFamily(std::string const& family, unsigned insideMap
 // coordinator in this process already holds.
 unsigned NextCampaignId(unsigned tableNext, std::vector<unsigned> const& heldInProcess);
 
+// DOES A PERSON PLAY THIS RAIDER? A character without a bot AI is played by hand. So
+// is one with a game client that is not the roster's: the family is streamed through
+// clients of its own, everybody else's client has somebody sitting at it.
+bool PlayedByAPerson(bool hasBotAI, bool clientAttached, bool onRoster);
+
 bool RosterCharacterIsSteerable(bool clientAttached, bool inWorld,
                                 bool isBotSession, std::string const& name,
                                 bool requireClient,

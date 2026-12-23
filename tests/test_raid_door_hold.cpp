@@ -75,6 +75,17 @@ void ARaiderAtTheDoorIsHeld()
     Check("nobody is held in the air", RaidDoorHoldFor(flying) == RaidDoorHold::LeaveBe);
 }
 
+void WhoIsAPerson()
+{
+    // The task's table: a player who sits in the raid must be able to walk, and
+    // the streamed family, which has clients too, is the module's to move.
+    Check("a character with no bot is a person", PlayedByAPerson(false, true, false));
+    Check("on the roster too", PlayedByAPerson(false, true, true));
+    Check("a guest at a client is a person, bot or not", PlayedByAPerson(true, true, false));
+    Check("the streamed family is not", !PlayedByAPerson(true, true, true));
+    Check("a guild bot without a client is not", !PlayedByAPerson(true, false, false));
+}
+
 void ItFightsAndIsRevived()
 {
     RaidDoorHoldFacts fight = AtTheDoor();
@@ -118,6 +129,11 @@ void AStrategyChangeIsNotSavedUnderTheHold()
           RaidDoorCommandRefusal(true, "web:overseer", "nc +gather").empty());
 }
 
+// WHERE THESE TEXTS COME FROM. The rules above are driven as functions. What is left
+// is the wiring, and that cannot be compiled without the whole core, so it is read as
+// text. Each check is one sentence of the task: a hold ends with ASSEMBLE for whatever
+// reason, what was taken is given back, a raider may sit and eat, a strategy command
+// waits. The names searched for are this module's; the order between them is the claim.
 void TheAdapterCarriesItOut()
 {
     std::ifstream in("src/mod_overseer.cpp");
@@ -129,8 +145,7 @@ void TheAdapterCarriesItOut()
     Check("the holds are driven after every run has stepped", holds != std::string::npos);
 
     std::string const drive = Body(text, "    void DriveRaidDoorHolds()");
-    Check("a client is a person only off the roster, so the streamed family is held",
-          Has(drive, "!GET_PLAYERBOT_AI(member) || (ClientAttached(member) && !OnRoster(name))"));
+    Check("the holds ask who is a person", Has(drive, "PlayedByAPerson("));
     std::size_t const kept = drive.find("!keep.count(name)");
     std::size_t const released = drive.find("ReleaseHold(name");
     std::size_t const given = drive.find("ChangeStrategy((\"+\" + strategy)");
@@ -158,6 +173,7 @@ void TheAdapterCarriesItOut()
 int main()
 {
     ARaiderAtTheDoorIsHeld();
+    WhoIsAPerson();
     ItFightsAndIsRevived();
     ItEndsWithAssemble();
     AStrategyChangeIsNotSavedUnderTheHold();

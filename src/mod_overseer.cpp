@@ -63454,8 +63454,8 @@ private:
                 auto const other = HoldsInForce().find(name);
                 D::RaidDoorHoldFacts facts;
                 facts.assembling = true;
-                facts.playedByAPerson =
-                    !GET_PLAYERBOT_AI(member) || (ClientAttached(member) && !OnRoster(name));
+                facts.playedByAPerson = D::PlayedByAPerson(
+                    GET_PLAYERBOT_AI(member) != nullptr, ClientAttached(member), OnRoster(name));
                 facts.atDoor = member->GetMapId() == door->outsideMapId &&
                                member->GetDistance(door->stageX, door->stageY, door->stageZ) <=
                                    D::RAID_ASSEMBLE_YARDS;

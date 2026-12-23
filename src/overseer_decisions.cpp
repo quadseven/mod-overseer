@@ -20804,6 +20804,11 @@ bool MayPlayHeadless(std::string const& name, bool requireClient,
     return !requireClient || NamedInHeadlessRoster(name, headless);
 }
 
+bool PlayedByAPerson(bool hasBotAI, bool clientAttached, bool onRoster)
+{
+    return !hasBotAI || (clientAttached && !onRoster);
+}
+
 bool RosterCharacterIsSteerable(bool clientAttached, bool inWorld,
                                 bool isBotSession, std::string const& name,
                                 bool requireClient,
