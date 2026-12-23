@@ -22217,6 +22217,12 @@ struct RaidDoor
     // the Upper Spire. Below RAID_SIZE the door quorum is cut to the order
     // (RaidQuorumForOrder, #1950).
     unsigned fullSeats;
+    // Flight points no seat is landed at on its way to this door
+    // (wow-overseer ticket 765), 0 for none. Flame Crest (70) and Morgan's Vigil (71)
+    // lie south of the mountain: of ten guild walks to the Molten Core door that
+    // landed there none arrived, against 32 of 52 from Thorium Point in the
+    // north. The Upper Spire's door is reached over the same southern road.
+    unsigned deadLandings[2];
 };
 
 // THE UPPER SPIRE'S DOOR IS THE SPIRE'S ONLY PORTAL (mod-overseer#1187). Read
@@ -22345,7 +22351,17 @@ static_assert(RAID_HEAD_APPROACH_MAX_FAILURES == 3,
 // the world stands on a map that is neither the door's outside map nor its
 // inside map (wow-overseer#765). Bounded, so one lost seat cannot hold forty.
 constexpr long RAID_ASSEMBLE_CROSSING_EXTRA_SECONDS = 30 * 60;
-long RaidAssembleWaitSeconds(unsigned awayOnOtherMap);
+// AND WHILE GUILD SEATS ARE STILL ON THEIR WAY (wow-overseer ticket 765), up to this
+// ceiling and never past it. A far walk to the door took 13 minutes at the
+// median and 32 at the longest, about half of them arrive, and only
+// RAID_SEAT_WALKS_AT_ONCE run at a time, so a raid's seats need several rounds.
+constexpr long RAID_ASSEMBLE_SEATS_CEILING_SECONDS = 90 * 60;
+// How long the wait outlives the last poll that saw a seat coming, so one poll
+// with every walker dead or resting does not end it.
+constexpr long RAID_ASSEMBLE_SEATS_GRACE_SECONDS = 60;
+// `seatsComingAt` is how long ASSEMBLE had held when a guild seat was last on
+// its way (RaidSeatIsComing); 0 leaves the wait what it was.
+long RaidAssembleWaitSeconds(unsigned awayOnOtherMap, long seatsComingAt = 0);
 constexpr long RAID_ENTER_WAIT_SECONDS = 3 * 60;
 
 // THE QUORUM AT THE DOOR (#1457). The wait above ends ASSEMBLE, but it does not
@@ -22542,6 +22558,10 @@ struct RaidRunFacts
     // back in. Set by the adapter from the poll whose release did not finish
     // until the one whose release does.
     bool attemptEnding{false};
+
+    // ASSEMBLE: `heldSeconds` as it stood when a guild seat was last on its way
+    // to the door (RaidSeatIsComing); 0 when none was.
+    long seatsComingAt{0};
 };
 
 struct RaidRunStep
@@ -25713,6 +25733,11 @@ struct FarWalkFlightFacts
     bool far{false};
     bool askedThisStretch{false};
     bool grouped{false};
+    // A guild seat a raid run walks to its door (wow-overseer ticket 765). It follows
+    // nobody there: the raid's head is on his own way and boards without it, so
+    // the group is no reason to walk a continent. Only the raid's own walk sets
+    // this.
+    bool raidSeat{false};
     float yardsToGo{0.f};
     uint32_t flights{0};
 };
@@ -25750,6 +25775,124 @@ enum class FarFlightLoanStep : std::uint8_t
     Forget,
 };
 FarFlightLoanStep ReadFarFlightLoan(FarFlightLoanFacts const& facts);
+
+// ----------------- a raid's guild seats walk to the door (wow-overseer ticket 765) --
+//
+// Of forty seats only the family's own can be walked by the travel column, which
+// holds the roster and nobody else. The other seats were told to stand still for
+// the whole of ASSEMBLE, so no raid could have more than the family at its door.
+// Such a seat now takes the guild far walk to the staging point. One on another
+// map is named and not walked: its crossing comes later. Every refusal a guild
+// walk meets is asked of it unchanged; only the follower wall and the group's flight rule
+// open, because both speak of a follower and this seat follows nobody yet.
+
+// The row id a raid's walks carry. No row has it, and it is not 0,
+// which is the mark of a crossing's own walk to its berth.
+constexpr uint32_t RAID_SEAT_WALK_ROW = 0xFFFFFFFFu;
+
+// THE RAID'S OWN CAP, so a raid never takes every far walk the realm allows.
+// The dev realm allows twelve; four are left for everybody else. The realm's
+// own ceiling is asked as well.
+constexpr unsigned RAID_SEAT_WALKS_AT_ONCE = 8;
+// Walks one seat gets in one ASSEMBLE, and the deaths after which it is not sent again for the rest of the order.
+constexpr unsigned RAID_SEAT_WALK_TRIES = 3;
+constexpr unsigned RAID_SEAT_WALK_DEATHS = 2;
+// A refused seat, or one whose walk ended short of the door, is asked again
+// after this long, not on the next poll.
+constexpr int64_t RAID_SEAT_ASK_AGAIN_SECONDS = 5 * 60;
+
+// Does the follower wall stand for this character? It opens for a seat of the
+// raid that is assembling, and for nobody else.
+bool FollowerWallStands(bool groupedFollower, bool seatOfThisRaid, RaidRunPhase phase);
+
+// What the run remembers of one guild seat.
+struct RaidSeatWalkMemo
+{
+    unsigned walks{0};
+    unsigned deaths{0};
+    int64_t askAgainAt{0};
+    // The last answer was a refusal, not a walk that ended.
+    bool refused{false};
+    // The last thing said about it, so each answer is said once.
+    std::string said;
+};
+
+enum class RaidSeatWay : std::uint8_t
+{
+    OnItsWay,         // its walk is under way
+    Walk,             // start its walk now
+    WaitsItsTurn,     // the raid or the realm has as many walks as it may
+    WaitsToAskAgain,  // refused or ended short; its clock has not run out
+    WaitsToPass,      // a wall stands that goes by itself (WalkRefusalTransient)
+    Refused,          // a wall stands that does not
+    GivenUp,          // out of tries, or it died too often
+};
+
+struct RaidSeatWayFacts
+{
+    // A person plays it: no bot AI, or a game client on a character that is not
+    // the roster's. Such a seat is not walked and is given no strategy.
+    bool playedByAPerson{false};
+    bool underWay{false};
+    bool onDoorMap{false};
+    // MailWalkGate's answer, "" when no wall stands.
+    char const* wall{""};
+    // FarWalkBudgetGate's answer, "" when the budget allows a walk.
+    char const* budget{""};
+    unsigned raidWalksUnderWay{0};
+    int64_t now{0};
+};
+
+struct RaidSeatWayStep
+{
+    RaidSeatWay way{RaidSeatWay::Refused};
+    // Why, for the seat's one line; "" for a seat on its way or setting off.
+    char const* why{""};
+};
+
+RaidSeatWayStep DecideRaidSeatWay(RaidSeatWayFacts const& facts, RaidSeatWalkMemo const& memo);
+
+// The answer to a wall. A fight, a flight, a logout or another job's hold passes
+// within moments: the seat is asked again on the next poll and ASSEMBLE goes on
+// waiting for it. Any other wall is a refusal, and starts the seat's clock.
+RaidSeatWayStep RaidSeatMeetsWall(char const* wall);
+
+// Is there a line to say about this answer? Every new reason once; a wall that
+// passes only when nothing was said yet, or each fight would bring a line.
+bool RaidSeatAnswerIsNews(RaidSeatWayStep const& step, RaidSeatWalkMemo const& memo);
+
+// Is this flight point one of the door's dead landings?
+bool RaidLandingIsDead(RaidDoor const& door, unsigned node);
+
+namespace RaidSeatRefusal
+{
+constexpr char const* OnlyDeadLanding =
+    "the only flight point near the door it knows lies on the side nobody has arrived from";
+constexpr char const* PlayedByAPerson = "a person plays it, and it is theirs to walk";
+constexpr char const* OtherMap =
+    "it stands on another map, and a raid seat is not walked across the sea yet";
+}  // namespace RaidSeatRefusal
+
+// THE LANDING WALL. A seat too far to walk that knows a dead landing, and no
+// other flight point that would bring it nearer to the door, is not sent: its
+// flight would land there. `otherLandingYards` is the way from the nearest other
+// known flight point to the door, negative when it knows none; `savingYards` is
+// how much nearer a flight has to bring it. "" when it may go.
+char const* RaidSeatLandingWall(float walkYards, bool knowsDeadLanding, float otherLandingYards,
+                                float savingYards);
+
+// Does ASSEMBLE wait for this seat? For one on its way, waiting for its turn or
+// for a wall to pass, and for one that rests between two walks. Not for a
+// refused or given up seat: nothing is bringing it.
+bool RaidSeatIsComing(RaidSeatWay way, RaidSeatWalkMemo const& memo);
+
+// What an answer costs the seat. A start spends a try; a refusal or an end short
+// of the door starts the clock; an arrival gives the tries back, never the deaths.
+void NoteRaidSeatStart(RaidSeatWalkMemo& memo);
+void NoteRaidSeatRefusal(RaidSeatWalkMemo& memo, int64_t now);
+void NoteRaidSeatEnd(RaidSeatWalkMemo& memo, bool arrived, bool died, int64_t now);
+// ASSEMBLE is over: a new one starts with fresh tries. The deaths stay.
+void NoteRaidSeatAssembleEnds(RaidSeatWalkMemo& memo);
 
 // ------------------------------------- a far walk reads its road (2026-10-10) --
 //
