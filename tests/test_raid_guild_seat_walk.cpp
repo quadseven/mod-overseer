@@ -425,7 +425,26 @@ void TheAdapterCarriesItOut()
           Has(Body(text, "    bool ReleaseRaidRun("), "EndRaidSeatWalks(run"));
     Check("so does the end of ASSEMBLE", Has(walks, "EndRaidSeatWalks(run"));
     std::string const drive = Body(text, "    void DriveRaidRun()");
-    Check("and a poll that never reached the seats", Has(drive, "EndRaidSeatWalks(run"));
+    std::size_t const sweep = drive.find("EndRaidSeatWalks(run");
+    std::size_t const holds = drive.find("\n        DriveRaidDoorHolds();");
+    Check("and a poll that never reached the seats", sweep != std::string::npos);
+
+    // THE WALK AND THE HOLD AT THE DOOR, one seat's way through both. Each check is a
+    // sentence of the task: over before the door takes the seat, no poll without a
+    // hold after the arrival, never under both.
+    Check("the walks end before the door holds are driven",
+          holds != std::string::npos && sweep < holds);
+    std::string const ended = Body(text, "    void RaidSeatWalkEnded(");
+    std::size_t const reached = ended.find("if (arrived)");
+    std::size_t const held = ended.find("HoldAtRaidDoor(");
+    std::size_t const fellShort = ended.find("ended its walk short of");
+    Check("a seat that arrives is held at once",
+          reached != std::string::npos && reached < held && held < fellShort);
+    Check("the door leaves a seat alone whose walk is under way",
+          Has(Body(text, "    void DriveRaidDoorHolds()"), "RaidSeatWalkUnderWay(name)"));
+    std::size_t const off = walks.find("if (HasRaidDoorHold(name))");
+    Check("a seat a fight led off the door loses that hold before it is sent or stayed",
+          off != std::string::npos && walks.find("ReleaseHold(name", off) < guild && off < guild);
 }
 }  // namespace
 

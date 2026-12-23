@@ -22596,6 +22596,49 @@ struct RaidRunStep
     char const* why{""};
 };
 
+// WHO HAS REACHED THE DOOR STANDS THERE (wow-overseer ticket 765). The run used to
+// write a line saying that its head holds, and held nobody, so raiders came to the
+// door and strolled off again. The staging point is a ledge over lava: most of the
+// deaths recorded beside it are characters standing in magma just below, idle, and
+// none is by a creature within 60 yards.
+//
+// From its arrival until ASSEMBLE ends each raider is held by the module's own
+// register. The hold lets go of a fight, leaves a sitting character eating, and
+// is over for the dead, so that release and revival go their way.
+struct RaidDoorHoldFacts
+{
+    bool assembling{false};     // its raid's run is in ASSEMBLE
+    bool atDoor{false};         // within RAID_ASSEMBLE_YARDS of the staging point
+    bool alive{false};
+    bool inLethalLiquid{false};
+    bool inCombat{false};
+    bool inFlight{false};
+    bool heldByAnother{false};  // another verb's hold stands on it
+    // A person plays it: no bot AI, or a game client on a character that is not
+    // the roster's. The family is streamed through clients too and is still held.
+    bool playedByAPerson{false};
+};
+
+enum class RaidDoorHold : std::uint8_t
+{
+    LetGo,    // release a hold that stands; place none
+    LeaveBe,  // place none, and leave one that stands: a fight, another's hold
+    Hold,     // place it, or assert it again
+};
+
+RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts);
+
+// The hold's own end if the raid's poll never comes back: longer than ASSEMBLE
+// can last (90 minutes for seats on their way, 15 more short of a quorum).
+constexpr std::uint32_t RAID_DOOR_HOLD_CEILING_SECONDS = 107 * 60;
+
+// A STRATEGY CHANGE WAITS WHILE THE HOLD IS ON. Upstream saves a character's live
+// strategies on every `nc` and `co` command and loads them at each login, so one
+// that lands now would save the hold's `stay` and lose its `follow` for good. ""
+// when the command may pass; the operator's own always does.
+std::string RaidDoorCommandRefusal(bool heldAtRaidDoor, std::string const& source,
+                                   std::string const& command);
+
 // Is the raid at the door a quorum? And when it is not, what is short, by duty.
 bool RaidQuorumMet(RaidRunFacts const& facts);
 std::string RaidQuorumShortfall(RaidRunFacts const& facts);
