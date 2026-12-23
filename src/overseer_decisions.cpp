@@ -18714,10 +18714,10 @@ RaidDoor const* RaidDoorFor(std::string const& keyword)
     static RaidDoor const doors[] = {
         {"moltencore", "Molten Core", 0, 3529, 409, 2890,
          -7508.32f, -1039.74f, 180.912f, 50, "moltencore", {179584, 179585},
-         "Blackrock Mountain", "", {0, 0, 0, 0}, RAID_SIZE},
+         "Blackrock Mountain", "", {0, 0, 0, 0}, RAID_SIZE, {70, 71}},
         {"ubrs", "Upper Blackrock Spire", 0, 1468, 229, 1470,
          -7524.7f, -1228.41f, 287.204f, 45, "", {179585, 179584},
-         "Blackrock Mountain", "ubrs", {9, 10, 12, 13}, 10},
+         "Blackrock Mountain", "ubrs", {9, 10, 12, 13}, 10, {70, 71}},
     };
     for (RaidDoor const& door : doors)
         if (keyword == door.keyword)
@@ -19326,10 +19326,15 @@ RaidRunStep StepRaidRunRecover(RaidRunPhase current, RaidRunFacts const& facts)
 }
 }  // namespace
 
-long RaidAssembleWaitSeconds(unsigned awayOnOtherMap)
+long RaidAssembleWaitSeconds(unsigned awayOnOtherMap, long seatsComingAt)
 {
-    return RAID_ASSEMBLE_WAIT_SECONDS +
-           (awayOnOtherMap > 0 ? RAID_ASSEMBLE_CROSSING_EXTRA_SECONDS : 0);
+    long const ordinary = RAID_ASSEMBLE_WAIT_SECONDS +
+                          (awayOnOtherMap > 0 ? RAID_ASSEMBLE_CROSSING_EXTRA_SECONDS : 0);
+    if (seatsComingAt <= 0)
+        return ordinary;
+    long const stretched = std::min(seatsComingAt + RAID_ASSEMBLE_SEATS_GRACE_SECONDS,
+                                    RAID_ASSEMBLE_SEATS_CEILING_SECONDS);
+    return std::max(ordinary, stretched);
 }
 
 bool RaidQuorumMet(RaidRunFacts const& facts)
@@ -19513,9 +19518,13 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
             }
             // A seat whose character logged in since is still invited.
             step.form = facts.addable > 0;
-            long const assembleWait = RaidAssembleWaitSeconds(facts.awayOnOtherMap);
-            bool const waitOver = facts.heldSeconds >= assembleWait;
             bool const quorum = RaidQuorumMet(facts);
+            // SEATS ON THEIR WAY STRETCH THE WAIT ONLY WHILE THEY ARE NEEDED
+            // (wow-overseer ticket 765): with the head and a quorum at the door the raid
+            // goes in after the ordinary wait, as before.
+            long const assembleWait = RaidAssembleWaitSeconds(
+                facts.awayOnOtherMap, facts.headAssembled && quorum ? 0 : facts.seatsComingAt);
+            bool const waitOver = facts.heldSeconds >= assembleWait;
             bool const allPresent = facts.assembled >= facts.inWorld;
             // A far-held seat is waiting on the head. Keep the ordinary wait
             // if a summon or a new invitation can still bring someone in.
@@ -22820,7 +22829,7 @@ bool FarWalkMayAskFlight(FarWalkFlightFacts const& facts)
 
 char const* FarWalkFlightRefusal(FarWalkFlightFacts const& facts)
 {
-    if (facts.grouped)
+    if (facts.grouped && !facts.raidSeat)
         return "it is in a group, and a group's flight is its leader's to call";
     if (facts.flights >= FAR_WALK_FLIGHTS_MAX)
         return "it has taken every flight one walk may";
@@ -22839,6 +22848,122 @@ FarFlightLoanStep ReadFarFlightLoan(FarFlightLoanFacts const& facts)
     if (!facts.inWorld || facts.legOpen || facts.inFlight)
         return FarFlightLoanStep::Keep;
     return FarFlightLoanStep::GiveBack;
+}
+
+bool FollowerWallStands(bool groupedFollower, bool seatOfThisRaid, RaidRunPhase phase)
+{
+    return groupedFollower && !(seatOfThisRaid && phase == RaidRunPhase::Assemble);
+}
+
+RaidSeatWayStep DecideRaidSeatWay(RaidSeatWayFacts const& facts, RaidSeatWalkMemo const& memo)
+{
+    if (facts.underWay)
+        return {RaidSeatWay::OnItsWay, ""};
+    if (memo.deaths >= RAID_SEAT_WALK_DEATHS)
+        return {RaidSeatWay::GivenUp, "it died on the way as often as a seat may"};
+    if (memo.walks >= RAID_SEAT_WALK_TRIES)
+        return {RaidSeatWay::GivenUp, "it has had every try a seat gets"};
+    if (facts.now < memo.askAgainAt)
+        return {RaidSeatWay::WaitsToAskAgain, ""};
+    RaidSeatWayStep const met = RaidSeatMeetsWall(facts.wall);
+    if (*facts.wall && met.way == RaidSeatWay::Refused)
+        return met;
+    if (!facts.onDoorMap)
+        return {RaidSeatWay::Refused, RaidSeatRefusal::OtherMap};
+    if (*facts.wall)
+        return met;
+    // THE REALM BEING FULL IS A TURN TO WAIT FOR, like the raid being full, and in
+    // the same words, so a seat that waits says so once. Its own hour is a wall.
+    if (facts.raidWalksUnderWay >= RAID_SEAT_WALKS_AT_ONCE ||
+        std::string(facts.budget) == FarWalkRefusal::RealmFull)
+        return {RaidSeatWay::WaitsItsTurn, "as many are walking as may walk at once"};
+    if (*facts.budget)
+        return {RaidSeatWay::Refused, facts.budget};
+    return {RaidSeatWay::Walk, ""};
+}
+
+RaidSeatWayStep RaidSeatMeetsWall(char const* wall)
+{
+    return {WalkRefusalTransient(wall) ? RaidSeatWay::WaitsToPass : RaidSeatWay::Refused, wall};
+}
+
+bool RaidSeatAnswerIsNews(RaidSeatWayStep const& step, RaidSeatWalkMemo const& memo)
+{
+    if (!*step.why)
+        return false;
+    return step.way == RaidSeatWay::WaitsToPass ? memo.said.empty() : memo.said != step.why;
+}
+
+bool RaidLandingIsDead(RaidDoor const& door, unsigned node)
+{
+    if (!node)
+        return false;
+    for (unsigned const dead : door.deadLandings)
+        if (dead == node)
+            return true;
+    return false;
+}
+
+char const* RaidSeatLandingWall(float walkYards, bool knowsDeadLanding, float otherLandingYards,
+                                float savingYards)
+{
+    if (walkYards < FAR_WALK_FLIGHT_MIN_YARDS || !knowsDeadLanding)
+        return "";
+    bool const otherHelps =
+        otherLandingYards >= 0.f && otherLandingYards + savingYards < walkYards;
+    return otherHelps ? "" : RaidSeatRefusal::OnlyDeadLanding;
+}
+
+bool RaidSeatIsComing(RaidSeatWay way, RaidSeatWalkMemo const& memo)
+{
+    switch (way)
+    {
+        case RaidSeatWay::OnItsWay:
+        case RaidSeatWay::Walk:
+        case RaidSeatWay::WaitsItsTurn:
+        case RaidSeatWay::WaitsToPass:
+            return true;
+        case RaidSeatWay::WaitsToAskAgain:
+            return !memo.refused;
+        case RaidSeatWay::Refused:
+        case RaidSeatWay::GivenUp:
+            return false;
+    }
+    return false;
+}
+
+void NoteRaidSeatStart(RaidSeatWalkMemo& memo)
+{
+    ++memo.walks;
+    memo.refused = false;
+}
+
+void NoteRaidSeatRefusal(RaidSeatWalkMemo& memo, int64_t now)
+{
+    memo.refused = true;
+    memo.askAgainAt = now + RAID_SEAT_ASK_AGAIN_SECONDS;
+}
+
+void NoteRaidSeatEnd(RaidSeatWalkMemo& memo, bool arrived, bool died, int64_t now)
+{
+    memo.refused = false;
+    memo.said.clear();
+    if (arrived)
+    {
+        memo.walks = 0;
+        memo.askAgainAt = 0;
+        return;
+    }
+    if (died)
+        ++memo.deaths;
+    memo.askAgainAt = now + RAID_SEAT_ASK_AGAIN_SECONDS;
+}
+
+void NoteRaidSeatAssembleEnds(RaidSeatWalkMemo& memo)
+{
+    unsigned const deaths = memo.deaths;
+    memo = RaidSeatWalkMemo{};
+    memo.deaths = deaths;
 }
 
 RoadSamples RoadSamplesAlong(std::vector<RoutePoint> const& route, std::size_t from,
