@@ -18862,9 +18862,19 @@ char const* RaidRunPhaseName(RaidRunPhase phase)
     return "IDLE";
 }
 
-bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool playedByAPerson)
+bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool inItsRaid,
+                    bool playedByAPerson)
 {
-    return phase == RaidRunPhase::Assemble && runHoldsItsAim && !playedByAPerson;
+    return phase == RaidRunPhase::Assemble && runHoldsItsAim && inItsRaid && !playedByAPerson;
+}
+
+RaidWalkLoan ReadRaidWalkLoan(RaidWalkLoanFacts const& facts)
+{
+    if (!facts.online)
+        return RaidWalkLoan::Forget;
+    if (facts.assembles || facts.flies || facts.held)
+        return RaidWalkLoan::Keep;
+    return facts.steersAnyway ? RaidWalkLoan::Forget : RaidWalkLoan::TakeBack;
 }
 
 bool RaidRunOwnsTheParty(RaidRunPhase phase)
@@ -19348,6 +19358,11 @@ RaidRunStep StepRaidRunRecover(RaidRunPhase current, RaidRunFacts const& facts)
 }
 }  // namespace
 
+bool RaidAssemblyIsAbandoned(RaidRunPhase phase, long unsteppedSeconds)
+{
+    return phase == RaidRunPhase::Assemble && unsteppedSeconds >= RAID_HEAD_AWAY_SECONDS;
+}
+
 long RaidAssembleWaitSeconds(unsigned awayOnOtherMap, long seatsComingAt)
 {
     long const ordinary = RAID_ASSEMBLE_WAIT_SECONDS +
@@ -19475,6 +19490,13 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
 
     if (!facts.headStreaming)
     {
+        if (current == RaidRunPhase::Assemble && facts.headAwaySeconds >= RAID_HEAD_AWAY_SECONDS)
+        {
+            step.phase = RaidRunPhase::Restage;
+            step.why = "the head has been away for five minutes; the raid lets go of "
+                       "everybody and assembles again when he is back";
+            return step;
+        }
         step.phase = current;
         step.why = "the head is not in the world with a game client attached, so "
                    "the raid holds where it is";

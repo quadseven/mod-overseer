@@ -22357,6 +22357,15 @@ static_assert(RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS == 2 * 60 * 60,
               "the capped rest is the two-hour rest");
 static_assert(RAID_HEAD_APPROACH_MAX_FAILURES == 3,
               "the budget is the three walks the cap allows");
+// AN ASSEMBLY WITHOUT ITS HEAD ENDS TOO (wow-overseer ticket 765). While the head is
+// out of the world, or in it without the client the run asks for, no other limit of
+// ASSEMBLE is read, and its walks and the holds at the door would stand for as long
+// as he is away. After this long in one absence the raid goes to RESTAGE: the order
+// and the raid stay, everybody is let go, and his return assembles it again. An
+// absence that ends sooner changes nothing, and starting again with the next one
+// cannot stretch ASSEMBLE for good: its own clock runs on and ends it on the first
+// poll that sees him.
+constexpr long RAID_HEAD_AWAY_SECONDS = 5 * 60;
 // A raider still on another continent is on a boat or a zeppelin with a long
 // road behind it, so ASSEMBLE waits this much longer while any raid member in
 // the world stands on a map that is neither the door's outside map nor its
@@ -22464,6 +22473,12 @@ enum class RaidRunPhase : std::uint8_t
 
 char const* RaidRunPhaseName(RaidRunPhase phase);
 
+// AN ASSEMBLY NOBODY STEPS ANY MORE ENDS TOO. A run is stepped through its family's
+// roster: with the leader's row switched off, or the family gone, no poll reaches it and
+// no clock of its own counts. RAID_HEAD_AWAY_SECONDS again, so that one roster that
+// could not be read changes nothing; a run that is stepped again counts anew.
+bool RaidAssemblyIsAbandoned(RaidRunPhase phase, long unsteppedSeconds);
+
 // DOES THE RAID RUN OWN ITS PARTY? (#1789) From ASSEMBLE on, the run walks the
 // head to the door and then plays the instance; a town trip for bag room must
 // neither open nor go on then, as a dungeon run already ends one. In FORM the
@@ -22507,9 +22522,30 @@ bool RaidLeavesSeatOutOfFlight(RaidFlightSeatFacts const& facts);
 //
 // So while the raid assembles and the run itself holds the claim on the aim, the
 // member may steer itself, as one on an errand of its own may. Leaving ASSEMBLE or
-// reaching the door ends the claim, and with it this. Never for a person's
-// character: nothing is lent to somebody who plays by hand.
-bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool playedByAPerson);
+// reaching the door ends the claim, and with it this; so does leaving the raid. Never
+// for a person's character: nothing is lent to somebody who plays by hand.
+bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool inItsRaid,
+                    bool playedByAPerson);
+
+// `new rpg` LENT FOR THAT WALK, AND WHEN IT IS TAKEN BACK. Only what the walk lent is
+// ever taken, and not while something else needs it or owes it.
+struct RaidWalkLoanFacts
+{
+    bool online{false};
+    bool assembles{false};     // its raid is in ASSEMBLE and it is in that raid
+    bool flies{false};         // in the air, or lent the strategy for a flight
+    bool held{false};          // another hold stands on it and may give it back
+    bool steersAnyway{false};  // an errand, an escort or the lead of its group
+};
+
+enum class RaidWalkLoan : std::uint8_t
+{
+    Keep,      // asked again on the next poll
+    Forget,    // no longer the walk's to take
+    TakeBack,
+};
+
+RaidWalkLoan ReadRaidWalkLoan(RaidWalkLoanFacts const& facts);
 
 // MAY A MEMBER LEAVE ITS FAMILY'S RAID FOR A GUILD FINDER RUN? A raid run does
 // not own its party in IDLE, FORM and RESTAGE (#1789), so a member whose group
@@ -22526,6 +22562,8 @@ struct RaidRunFacts
     // The head is in the world with a game client attached. The operator's rule
     // for any instance run: a family member is logged in and streaming.
     bool headStreaming{false};
+    // How long he has been missing without a break, in seconds; 0 while he is there.
+    long headAwaySeconds{0};
     // The head's group is a raid.
     bool raidFormed{false};
     // Seats whose character is in the world, not yet in the raid, and could be
@@ -22681,8 +22719,9 @@ enum class RaidDoorHold : std::uint8_t
 RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts);
 
 // The hold's own end if the raid's poll never comes back: longer than ASSEMBLE
-// can last (90 minutes for seats on their way, 15 more short of a quorum).
-constexpr std::uint32_t RAID_DOOR_HOLD_CEILING_SECONDS = 107 * 60;
+// can last (90 minutes for seats on their way, 15 more short of a quorum, and
+// RAID_HEAD_AWAY_SECONDS if the head goes missing at the end of that).
+constexpr std::uint32_t RAID_DOOR_HOLD_CEILING_SECONDS = 112 * 60;
 
 // A STRATEGY CHANGE WAITS WHILE THE HOLD IS ON. Upstream saves a character's live
 // strategies on every `nc` and `co` command and loads them at each login, so one

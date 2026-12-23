@@ -110,9 +110,73 @@ void ItEndsWithAssemble()
     Check("the end of ASSEMBLE lets go", RaidDoorHoldFor(over) == RaidDoorHold::LetGo);
     over.inCombat = true;
     Check("in a fight too", RaidDoorHoldFor(over) == RaidDoorHold::LetGo);
-    // Ninety minutes for seats on their way and fifteen short of a quorum.
+    // Ninety minutes for seats on their way, fifteen short of a quorum, and five in
+    // which the head may be missing.
     Check("the ceiling is longer than ASSEMBLE can last",
-          RAID_DOOR_HOLD_CEILING_SECONDS > (90 + 15) * 60);
+          RAID_DOOR_HOLD_CEILING_SECONDS > (90 + 15 + 5) * 60);
+}
+
+void AnAssemblyWithoutItsHeadEnds()
+{
+    // The task's cases: his client goes in ASSEMBLE, for good, in turns, and he is back
+    // after the end. Without a head there is no group to count, so nobody is counted.
+    RaidRunFacts facts;
+    facts.ordered = true;
+    facts.headAwaySeconds = 299;
+    facts.heldSeconds = 4000;
+    RaidRunStep step = StepRaidRun(RaidRunPhase::Assemble, facts);
+    Check("under five minutes the raid holds", step.phase == RaidRunPhase::Assemble);
+
+    facts.headAwaySeconds = 300;
+    step = StepRaidRun(RaidRunPhase::Assemble, facts);
+    Check("at five minutes ASSEMBLE ends", step.phase == RaidRunPhase::Restage);
+    Check("the order and the raid stay", !step.release && !step.quorumEnds);
+    Check("and it is no missed approach of his", !step.releaseHeadAim);
+    std::string const named = step.why;
+    Check("the end is named", named.find("head has been away") != std::string::npos);
+
+    RaidDoorHoldFacts held = AtTheDoor();
+    held.assembling = step.phase == RaidRunPhase::Assemble;
+    Check("so a raider at the door is let go", RaidDoorHoldFor(held) == RaidDoorHold::LetGo);
+    Check("and a family member no longer walks there by itself",
+          !RaidWalkSteers(step.phase, true, true, false));
+
+    facts.headAwaySeconds = 9000;
+    step = StepRaidRun(RaidRunPhase::Restage, facts);
+    Check("while he stays away nothing assembles again", step.phase == RaidRunPhase::Restage);
+    Check("and the end is named once", named != step.why);
+    for (RaidRunPhase const phase : {RaidRunPhase::Idle, RaidRunPhase::Form, RaidRunPhase::Enter})
+        Check("no other phase ends by it", StepRaidRun(phase, facts).phase == phase);
+
+    // He is back, the five minutes of the rest long over.
+    facts.headStreaming = true;
+    facts.headAwaySeconds = 0;
+    facts.raidFormed = true;
+    facts.heldSeconds = 9000;
+    Check("his return assembles the same raid again",
+          StepRaidRun(RaidRunPhase::Restage, facts).phase == RaidRunPhase::Assemble);
+
+    // In turns: each absence is short, and ASSEMBLE's own clock ran on.
+    facts.heldSeconds = 90 * 60;
+    facts.seatsComingAt = 90 * 60 - 5;
+    Check("one look at him past the ceiling ends it",
+          StepRaidRun(RaidRunPhase::Assemble, facts).phase == RaidRunPhase::Restage);
+}
+
+void AnAssemblyNobodyStepsEnds()
+{
+    // The task's cases: the leader's row is switched off, or the family is gone.
+    Check("one roster that was not read changes nothing",
+          !RaidAssemblyIsAbandoned(RaidRunPhase::Assemble, 5));
+    Check("nor does anything under five minutes",
+          !RaidAssemblyIsAbandoned(RaidRunPhase::Assemble, 299));
+    Check("at five minutes it ends", RaidAssemblyIsAbandoned(RaidRunPhase::Assemble, 300));
+    Check("a run that is stepped again counts anew",
+          !RaidAssemblyIsAbandoned(RaidRunPhase::Assemble, 0));
+    for (RaidRunPhase const phase :
+         {RaidRunPhase::Idle, RaidRunPhase::Form, RaidRunPhase::Restage, RaidRunPhase::Enter,
+          RaidRunPhase::Hold, RaidRunPhase::Clear, RaidRunPhase::Recover})
+        Check("no other phase is touched", !RaidAssemblyIsAbandoned(phase, 9000));
 }
 
 void AStrategyChangeIsNotSavedUnderTheHold()
@@ -145,7 +209,40 @@ void TheAdapterCarriesItOut()
     Check("the holds are driven after every run has stepped", holds != std::string::npos);
 
     std::string const drive = Body(text, "    void DriveRaidDoorHolds()");
-    Check("the holds ask who is a person", Has(drive, "PlayedByAPerson("));
+    Check("the holds ask the rule", Has(drive, "D::RaidDoorHoldFor("));
+    // The arrival asks the same facts, and says that its walk is over.
+    std::string const read =
+        Body(text, "    OverseerDecisions::RaidDoorHoldFacts RaidDoorFactsOf(");
+    Check("the facts ask who is a person", Has(read, "PlayedByAPerson("));
+    Check("and for lava", Has(read, "FeetInLethalLiquid(member)"));
+    std::string const ended = Body(text, "    void RaidSeatWalkEnded(");
+    std::size_t const asks =
+        ended.find("D::RaidDoorHoldFor(RaidDoorFactsOf(run, *door, member, name, false))");
+    std::size_t const holdsIt = ended.find("HoldAtRaidDoor(");
+    Check("an arrival is held only when the rule says so",
+          asks != std::string::npos && holdsIt != std::string::npos && asks < holdsIt);
+    // Without a head the seats' own drive is not reached, so the end is carried out there.
+    std::size_t const gone = run.find("            if (!head)\n");
+    std::size_t const ends = run.find("DriveRaidSeatWalks(roster, run, group, head, door, false");
+    std::size_t const forms = run.find("            if (step.form)\n");
+    Check("the family's walks end without a head too",
+          gone != std::string::npos && gone < ends && ends < forms);
+    std::size_t const settles = run.find("\n        SettleRaidWalkLoans();");
+    Check("and the strategy lent for them comes off after the holds gave it back",
+          settles != std::string::npos && holds < settles);
+    // A family without its leader is not stepped, so its end comes after the families.
+    std::size_t const stepped = run.find("run.steppedAt = std::time(nullptr);");
+    std::size_t const abandoned = run.find("EndAbandonedAssembly(family, run);");
+    Check("a run nobody steps ends before the holds are driven",
+          stepped != std::string::npos && stepped < abandoned && abandoned < holds);
+    std::string const ending = Body(text, "    void EndAbandonedAssembly(");
+    std::size_t const leaves = ending.find("run.phase = OverseerDecisions::RaidRunPhase::Restage;");
+    Check("it leaves ASSEMBLE before its walks are ended",
+          leaves != std::string::npos && leaves < ending.find("DriveRaidSeatWalks(gone, run,") &&
+              Has(ending, "DriveRaidSeatWalks(gone, run,"));
+    std::size_t const headAim = run.find("\"the raid's head has been away too long\"");
+    Check("his own walk ends before that way out too",
+          headAim != std::string::npos && headAim < gone);
     std::size_t const kept = drive.find("!keep.count(name)");
     std::size_t const released = drive.find("ReleaseHold(name");
     std::size_t const given = drive.find("ChangeStrategy((\"+\" + strategy)");
@@ -176,6 +273,8 @@ int main()
     WhoIsAPerson();
     ItFightsAndIsRevived();
     ItEndsWithAssemble();
+    AnAssemblyWithoutItsHeadEnds();
+    AnAssemblyNobodyStepsEnds();
     AStrategyChangeIsNotSavedUnderTheHold();
     TheAdapterCarriesItOut();
     if (failures == 0)

@@ -50,15 +50,50 @@ unsigned Count(std::string const& text, std::string const& needle)
 void OnlyOnTheRaidsOwnWalk()
 {
     Check("a member on the run's walk steers itself",
-          RaidWalkSteers(RaidRunPhase::Assemble, true, false));
+          RaidWalkSteers(RaidRunPhase::Assemble, true, true, false));
     Check("an aim the run does not hold gives it nothing",
-          !RaidWalkSteers(RaidRunPhase::Assemble, false, false));
+          !RaidWalkSteers(RaidRunPhase::Assemble, false, true, false));
     for (RaidRunPhase const phase :
          {RaidRunPhase::Idle, RaidRunPhase::Form, RaidRunPhase::Restage, RaidRunPhase::Enter,
           RaidRunPhase::Hold, RaidRunPhase::Clear, RaidRunPhase::Recover})
-        Check("nor does any other phase", !RaidWalkSteers(phase, true, false));
+        Check("nor does any other phase", !RaidWalkSteers(phase, true, true, false));
     Check("a person's character is lent nothing",
-          !RaidWalkSteers(RaidRunPhase::Assemble, true, true));
+          !RaidWalkSteers(RaidRunPhase::Assemble, true, true, true));
+}
+
+void WhoLeftTheRaidDoesNotWalkToIt()
+{
+    Check("a member that was put out of the raid gets nothing for its walk",
+          !RaidWalkSteers(RaidRunPhase::Assemble, true, false, false));
+}
+
+void OnlyTheLoanIsTakenBack()
+{
+    // The review's cases: a true walker after its hold, one lent the strategy for a
+    // flight, and one that steers by another right.
+    RaidWalkLoanFacts facts;
+    facts.online = true;
+    facts.assembles = true;
+    Check("while its raid assembles it keeps the loan",
+          ReadRaidWalkLoan(facts) == RaidWalkLoan::Keep);
+    facts.assembles = false;
+    Check("however that ended, it is taken back",
+          ReadRaidWalkLoan(facts) == RaidWalkLoan::TakeBack);
+    RaidWalkLoanFacts other = facts;
+    other.flies = true;
+    Check("not before a flight is over", ReadRaidWalkLoan(other) == RaidWalkLoan::Keep);
+    other.steersAnyway = true;
+    Check("whatever else it does", ReadRaidWalkLoan(other) == RaidWalkLoan::Keep);
+    other = facts;
+    other.held = true;
+    Check("nor from under a hold that owes it", ReadRaidWalkLoan(other) == RaidWalkLoan::Keep);
+    other = facts;
+    other.steersAnyway = true;
+    Check("an errand or the lead of its group keeps the strategy",
+          ReadRaidWalkLoan(other) == RaidWalkLoan::Forget);
+    other = facts;
+    other.online = false;
+    Check("who is gone owes nothing", ReadRaidWalkLoan(other) == RaidWalkLoan::Forget);
 }
 
 void TheHeadDoesNotStopForIt()
@@ -90,6 +125,18 @@ void ThePlacesThatAsk()
     Check("the claim must be the raid run's", walks.find("TravelOwner::Run") != std::string::npos);
     Check("and a person is asked for", walks.find("PlayedByAPerson(") != std::string::npos);
 
+    Check("and its raid's own group",
+          walks.find("InAnAssemblingRaid(member)") != std::string::npos);
+    // Only a grant this module has just made for that walk is written down as lent.
+    std::size_t const lends = text.find("_raidWalkLoans.insert(name);");
+    std::size_t const grants = text.rfind("botAI->ChangeStrategy(\"+new rpg\"", lends);
+    Check("the loan is noted where the travel drive lends it",
+          lends != std::string::npos && grants != std::string::npos && lends - grants < 1500);
+    Check("and nowhere else", Count(text, "_raidWalkLoans.insert(") == 1);
+    std::string const drive = Body(text, "    void DriveRaidSeatWalks(");
+    Check("a member that left the raid loses its aim",
+          drive.find("_travelAims.ReleaseRunAim(*it, aim") != std::string::npos);
+
     // The party poll, the quest drive and the travel drive ask MaySteerItself.
     std::string const steers = Body(text, "    bool MaySteerItself(std::string const& name) const");
     Check("whoever may steer itself may walk to its raid",
@@ -105,6 +152,8 @@ void ThePlacesThatAsk()
 int main()
 {
     OnlyOnTheRaidsOwnWalk();
+    WhoLeftTheRaidDoesNotWalkToIt();
+    OnlyTheLoanIsTakenBack();
     TheHeadDoesNotStopForIt();
     ThePlacesThatAsk();
     if (failures == 0)
