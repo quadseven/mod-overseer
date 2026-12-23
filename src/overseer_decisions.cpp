@@ -22857,6 +22857,8 @@ bool FollowerWallStands(bool groupedFollower, bool seatOfThisRaid, RaidRunPhase 
 
 RaidSeatWayStep DecideRaidSeatWay(RaidSeatWayFacts const& facts, RaidSeatWalkMemo const& memo)
 {
+    if (facts.playedByAPerson)
+        return {RaidSeatWay::Refused, RaidSeatRefusal::PlayedByAPerson};
     if (facts.underWay)
         return {RaidSeatWay::OnItsWay, ""};
     if (memo.deaths >= RAID_SEAT_WALK_DEATHS)

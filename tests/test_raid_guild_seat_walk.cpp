@@ -164,6 +164,16 @@ void ASeatOnAnotherMapIsNamedAndNotWalked()
     Check("and ASSEMBLE does not wait for it", !RaidSeatIsComing(step.way, RaidSeatWalkMemo{}));
 }
 
+void APersonIsLeftAlone()
+{
+    RaidSeatWayFacts facts = Clear();
+    facts.playedByAPerson = true;
+    RaidSeatWayStep const step = DecideRaidSeatWay(facts, RaidSeatWalkMemo{});
+    Check("a seat a person plays is not walked", step.way == RaidSeatWay::Refused);
+    Check("and says why", std::string(step.why) == RaidSeatRefusal::PlayedByAPerson);
+    Check("ASSEMBLE does not wait for it", !RaidSeatIsComing(step.way, RaidSeatWalkMemo{}));
+}
+
 void TriesAndDeathsEnd()
 {
     RaidSeatWayFacts facts = Clear();
@@ -382,6 +392,9 @@ void TheAdapterCarriesItOut()
     std::size_t const sets = seat.find("StartRaidSeatWalk(member, name, door)");
     Check("the raid's stay comes off before the walk starts",
           stayOff != std::string::npos && sets != std::string::npos && stayOff < sets);
+    Check("a client is a person only off the roster",
+          Has(seat, "!GET_PLAYERBOT_AI(member) || (ClientAttached(member) && !OnRoster(name))"));
+    Check("a person is given no stay", Has(seat, "return facts.playedByAPerson ||"));
     Check("only a refusal starts the clock",
           Has(seat, "if (step.way == D::RaidSeatWay::Refused)\n"
                     "            D::NoteRaidSeatRefusal(memo, now);"));
@@ -413,6 +426,7 @@ int main()
     ARaidWalkEndsLikeAnyOther();
     TheRaidWalksInWaves();
     ASeatOnAnotherMapIsNamedAndNotWalked();
+    APersonIsLeftAlone();
     TriesAndDeathsEnd();
     AWallThatPassesCostsNothing();
     ARefusedSeatRests();

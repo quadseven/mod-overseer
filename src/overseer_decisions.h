@@ -25782,6 +25782,9 @@ enum class RaidSeatWay : std::uint8_t
 
 struct RaidSeatWayFacts
 {
+    // A person plays it: no bot AI, or a game client on a character that is not
+    // the roster's. Such a seat is not walked and is given no strategy.
+    bool playedByAPerson{false};
     bool underWay{false};
     bool onDoorMap{false};
     // MailWalkGate's answer, "" when no wall stands.
@@ -25817,6 +25820,7 @@ namespace RaidSeatRefusal
 {
 constexpr char const* OnlyDeadLanding =
     "the only flight point near the door it knows lies on the side nobody has arrived from";
+constexpr char const* PlayedByAPerson = "a person plays it, and it is theirs to walk";
 constexpr char const* OtherMap =
     "it stands on another map, and a raid seat is not walked across the sea yet";
 }  // namespace RaidSeatRefusal

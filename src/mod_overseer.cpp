@@ -62445,8 +62445,9 @@ private:
         return "";
     }
 
-    // ONE GUILD SEAT, ONE POLL OF ASSEMBLE. True while its walk is under way, and
-    // the seat then carries no `+stay`. Every answer is said once, by name.
+    // ONE GUILD SEAT, ONE POLL OF ASSEMBLE. True for a seat that is given no
+    // `+stay`: its walk is under way, or a person plays it. Every answer is said
+    // once, by name.
     bool DriveRaidGuildSeat(std::string const& family, RaidRunState& run,
                             OverseerDecisions::RaidDoor const* door, Player* member,
                             std::string const& name)
@@ -62458,6 +62459,14 @@ private:
 
         D::RaidSeatWayFacts facts;
         facts.now = now;
+        facts.playedByAPerson =
+            !GET_PLAYERBOT_AI(member) || (ClientAttached(member) && !OnRoster(name));
+        // Somebody took the seat over while its bot walked or stood.
+        if (facts.playedByAPerson)
+        {
+            EndRaidSeatWalk(name, "a person plays it");
+            ReleaseStayedSeat(run, name);
+        }
         facts.underWay = RaidSeatWalkUnderWay(name);
         facts.onDoorMap = member->GetMapId() == door->outsideMapId;
         if (!facts.underWay && now >= memo.askAgainAt)
@@ -62516,7 +62525,8 @@ private:
         }
         if (D::RaidSeatIsComing(step.way, memo))
             run.seatsComingAt = std::max(1L, long(std::time(nullptr) - run.phaseSince));
-        return step.way == D::RaidSeatWay::OnItsWay || step.way == D::RaidSeatWay::Walk;
+        return facts.playedByAPerson || step.way == D::RaidSeatWay::OnItsWay ||
+               step.way == D::RaidSeatWay::Walk;
     }
 
     // A raid's walk is over: the run that sent the seat is told.
