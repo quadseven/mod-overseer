@@ -18862,6 +18862,11 @@ char const* RaidRunPhaseName(RaidRunPhase phase)
     return "IDLE";
 }
 
+bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool playedByAPerson)
+{
+    return phase == RaidRunPhase::Assemble && runHoldsItsAim && !playedByAPerson;
+}
+
 bool RaidRunOwnsTheParty(RaidRunPhase phase)
 {
     return phase != RaidRunPhase::Idle && phase != RaidRunPhase::Form &&

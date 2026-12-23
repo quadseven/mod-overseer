@@ -22500,6 +22500,17 @@ struct RaidFlightSeatFacts
 };
 bool RaidLeavesSeatOutOfFlight(RaidFlightSeatFacts const& facts);
 
+// DOES THIS FAMILY MEMBER WALK TO ITS RAID'S DOOR BY ITSELF (wow-overseer ticket
+// 765)? In ASSEMBLE the run writes each member's own walk into the travel column,
+// but a follower with `new rpg` and no escort had it taken off by the next party
+// poll, and the travel drive then refused the walk: "nothing walks it anywhere".
+//
+// So while the raid assembles and the run itself holds the claim on the aim, the
+// member may steer itself, as one on an errand of its own may. Leaving ASSEMBLE or
+// reaching the door ends the claim, and with it this. Never for a person's
+// character: nothing is lent to somebody who plays by hand.
+bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool playedByAPerson);
+
 // MAY A MEMBER LEAVE ITS FAMILY'S RAID FOR A GUILD FINDER RUN? A raid run does
 // not own its party in IDLE, FORM and RESTAGE (#1789), so a member whose group
 // is a raid group whose leader has a raid run may leave it for the run then;
