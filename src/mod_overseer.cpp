@@ -13213,11 +13213,13 @@ private:
         return hold != HoldsInForce().end() && hold->second.verb == COUNTER_HOLD_VERB;
     }
 
-    static void HoldAtTheCounter(Player* member, std::string const& name)
+    // False when it does not stand yet: a hold waits while a walk crosses ground that
+    // is not there, and whoever clears an aim on this answer asks again first.
+    static bool HoldAtTheCounter(Player* member, std::string const& name)
     {
         PlayerbotAI* botAI = member ? GET_PLAYERBOT_AI(member) : nullptr;
         if (!botAI)
-            return;
+            return true;  // nothing here to hold
         // `false` IS "THIS HOLD IS NOT FOR A CAST", the same answer the staging
         // and inn holds give and for the same two reasons. Selling, repairing
         // and banking are packets this module hands to the core's own handlers
@@ -13244,6 +13246,7 @@ private:
         // reason that sentence is true now and was not before.
         HoldCharacterStill(member, botAI, name, COUNTER_HOLD_VERB,
                            COUNTER_HOLD_CEILING_SECONDS, false);
+        return HeldStill(name);
     }
 
     static void ReleaseCounterHold(std::string const& name, char const* why)
@@ -34172,7 +34175,23 @@ private:
                         OverseerDecisions::CounterArrivalStep(counter, inReach,
                                                               oneIsNearby);
 
-                    if (arrival == OverseerDecisions::CounterArrival::CloseTheGap)
+                    // THE HOLD IS TAKEN BEFORE THE RELEASE AND NOT AFTER, because the
+                    // release IS the signal. It clears `travel_npc`, which is what the
+                    // pass that wrote the aim reads as "arrived" before it writes a
+                    // single row, and a character not already pinned by then has an AI
+                    // tick in which to roll RPG_IDLE into something that walks. So where
+                    // the hold does not stand yet the aim stays, and the next poll asks
+                    // again under the drive's own backstop.
+                    bool const waitsForItsHold =
+                        arrival == OverseerDecisions::CounterArrival::StandAndTrade &&
+                        !HoldAtTheCounter(bot, name);
+
+                    if (waitsForItsHold)
+                    {
+                        // Not released, like the gap below: the walk that carries it
+                        // over that ground goes on.
+                    }
+                    else if (arrival == OverseerDecisions::CounterArrival::CloseTheGap)
                     {
                         // NOT RELEASED, AND DELIBERATELY NOT `continue` - the
                         // same two sentences the doorway and trainer branches
@@ -34206,15 +34225,6 @@ private:
                     {
                         if (arrival == OverseerDecisions::CounterArrival::StandAndTrade)
                         {
-                            // THE HOLD IS TAKEN BEFORE THE RELEASE AND NOT
-                            // AFTER, because the release IS the signal. It
-                            // clears `travel_npc`, which is what the pass that
-                            // wrote the aim reads as "arrived" before it writes
-                            // a single row, and a character not already pinned
-                            // by then has an AI tick in which to roll RPG_IDLE
-                            // into something that walks. The order of these two
-                            // statements is the whole of the fix at this point.
-                            HoldAtTheCounter(bot, name);
                             LOG_INFO("module.overseer",
                                      "overseer: '{}' is at the '{}' it was sent to ({:.1f}y, "
                                      "and the core's own interact gate accepts it) and is "
@@ -65581,6 +65591,8 @@ private:
         facts.wanters = D::BrdCoreFragmentWanters(D::BRD_MAP_ID, party);
         facts.now = now;
         facts.tombDone = visit.reach.tombDone;
+        for (Player const* const p : inside)
+            facts.partyFights = facts.partyFights || p->IsInCombat();
         BrdShrineSpot const* const spot = BrdCoreFragmentSpawn();
         facts.chestFound = spot != nullptr;
 
@@ -65690,7 +65702,7 @@ private:
             // a chest opens from.
             if (member == wanter && D::BrdCoreFragmentClose(facts.yards))
             {
-                if (!member->isMoving())
+                if (!facts.partyFights && !member->isMoving())
                     member->GetMotionMaster()->MovePoint(0, spot->x, spot->y, spot->z);
                 continue;
             }
@@ -91653,6 +91665,8 @@ private:
         uint32 combatMs{0};
         uint32 pauses{0};
         bool paused{false};
+        // Paused because its hold could not be placed yet (WalkHoldRetake::NotYet).
+        bool awaitsHold{false};
         // A DESTINATION ON ANOTHER LEVEL OF THE MAP (2026-10-09): whether the
         // last poll had the walker on its way to the teleport pad that joins
         // the two, the pad's spawn, and how many times a pad has carried it.
@@ -93862,10 +93876,12 @@ private:
     // for both - a character held through a fight is a character killed by the
     // hold, and upstream's flight action needs the `new rpg` the hold takes -
     // and the walk puts it back on, with the time the walk has left, before it
-    // hands out another leg. False when another verb holds the character now:
-    // the walk does not take a character off somebody else.
-    static bool RetakeWalkHold(Player* bot, MailWalkEvidence& ev)
+    // hands out another leg. HeldByAnother when another verb holds the character now:
+    // the walk does not take a character off somebody else. NotYet when no hold could be
+    // placed: the walk is then paused, and the poll that finds it paused asks again.
+    static OverseerDecisions::WalkHoldRetake RetakeWalkHold(Player* bot, MailWalkEvidence& ev)
     {
+        namespace D = OverseerDecisions;
         // A settle on the deck placed in the gap is the walk's to take over
         // (2026-10-09), as it is when the row starts.
         LetAWalkTakeOverASettle(ev.character, bot);
@@ -93873,18 +93889,29 @@ private:
         auto const hold = holds.find(ev.character);
         if (HeldStill(ev.character) && hold != holds.end() &&
             hold->second.verb != MAIL_WALK_HOLD_VERB)
-            return false;
+            return D::ReadWalkHoldRetake(true, true);
         uint32 const left =
             ev.timeoutMs > ev.waitedMs ? (ev.timeoutMs - ev.waitedMs) / 1000u : 0u;
         CastHoldReport again;
         HoldStillAndReport(bot, ev.character, MAIL_WALK_HOLD_VERB, again,
                            left + MAIL_WALK_HOLD_MARGIN_SECONDS, false);
-        if (!again.applied)
-            return false;
+        D::WalkHoldRetake const retake = D::ReadWalkHoldRetake(false, again.applied);
+        if (retake == D::WalkHoldRetake::NotYet)
+        {
+            ev.paused = true;
+            if (!ev.awaitsHold)
+                LOG_INFO("module.overseer",
+                         "overseer: the walk of '{}' waits for its hold, which cannot be placed "
+                         "where it is now; it is asked for again on every poll, within the "
+                         "walk's own time",
+                         ev.character);
+            ev.awaitsHold = true;
+            return retake;
+        }
         // What the hold took is read again: the flight logic's turn needs to
         // know whether a release would hand `new rpg` back.
         ev.hold = again;
-        return true;
+        return retake;
     }
 
     // THE FLIGHT LOGIC'S TURN, the roster's ConsiderFlight and nothing else:
@@ -93899,6 +93926,7 @@ private:
         Walks,
         Flies,
         HeldByAnother,
+        WaitsForHold,
     };
     FlightTurn OfferFarWalkFlight(MailWalkCheck& check, Player* bot, PlayerbotAI* botAI)
     {
@@ -93946,8 +93974,11 @@ private:
         }
         ev.noFlight = ev.travel.noFlight;
         TakeFarFlightLoanBack(check.targetName, bot, "no flight was issued");
-        if (!RetakeWalkHold(bot, ev))
+        D::WalkHoldRetake const retake = RetakeWalkHold(bot, ev);
+        if (retake == D::WalkHoldRetake::HeldByAnother)
             return FlightTurn::HeldByAnother;
+        if (retake == D::WalkHoldRetake::NotYet)
+            return FlightTurn::WaitsForHold;
         LOG_INFO("module.overseer",
                  "overseer: guild far walk {} - '{}' has no flight to '{}', {:.0f} yards off: "
                  "{}; it goes on by road (#633)",
@@ -94133,7 +94164,13 @@ private:
                 ev.paused = false;
                 if (!facts.onFlightLeg)
                 {
-                    if (!RetakeWalkHold(bot, ev))
+                    D::WalkHoldRetake const retake = RetakeWalkHold(bot, ev);
+                    if (retake == D::WalkHoldRetake::NotYet)
+                    {
+                        still.push_back(check);
+                        continue;
+                    }
+                    if (retake == D::WalkHoldRetake::HeldByAnother)
                     {
                         char const* const reason =
                             D::WalkRefusalFor(ev.goal, D::MailWalkRefusal::HeldByAnother);
@@ -94150,11 +94187,19 @@ private:
                     ev.sinceProgressMs = 0;
                     ev.groundRefusals = 0;
                 }
-                LOG_INFO("module.overseer",
-                         "overseer: {} walk {} - '{}' is out of its fight and walks on to "
-                         "'{}', {:.0f} yards off, after {}s of fighting over {} fight(s) (#633)",
-                         noun, check.id, check.targetName, ev.mailboxName, ev.nowYards,
-                         ev.combatMs / 1000u, ev.pauses);
+                if (ev.awaitsHold)
+                    LOG_INFO("module.overseer",
+                             "overseer: {} walk {} - '{}' has its hold back and walks on to "
+                             "'{}', {:.0f} yards off",
+                             noun, check.id, check.targetName, ev.mailboxName, ev.nowYards);
+                else
+                    LOG_INFO("module.overseer",
+                             "overseer: {} walk {} - '{}' is out of its fight and walks on to "
+                             "'{}', {:.0f} yards off, after {}s of fighting over {} fight(s) "
+                             "(#633)",
+                             noun, check.id, check.targetName, ev.mailboxName, ev.nowYards,
+                             ev.combatMs / 1000u, ev.pauses);
+                ev.awaitsHold = false;
             }
 
             // ---- a far walk's flight leg ---------------------------------------
@@ -94202,7 +94247,8 @@ private:
                 ev.sinceProgressMs = 0;
                 ev.groundRefusals = 0;
                 TakeFarFlightLoanBack(check.targetName, bot, "its flight leg is over");
-                if (!RetakeWalkHold(bot, ev))
+                // NotYet keeps the row too: it is paused, and asked for on the next poll.
+                if (RetakeWalkHold(bot, ev) == D::WalkHoldRetake::HeldByAnother)
                 {
                     char const* const reason =
                         D::WalkRefusalFor(ev.goal, D::MailWalkRefusal::HeldByAnother);
@@ -94243,6 +94289,11 @@ private:
 
                     FlightTurn const turn = OfferFarWalkFlight(check, bot, botAI);
                     if (turn == FlightTurn::Flies)
+                    {
+                        still.push_back(check);
+                        continue;
+                    }
+                    if (turn == FlightTurn::WaitsForHold)
                     {
                         still.push_back(check);
                         continue;

@@ -179,6 +179,7 @@ struct BrdCoreFragmentFacts
     bool chestFound{false};            // the world holds a chest spawn on the map
     bool tombDone{false};              // the Tomb of the Seven is done: its exit is open
     bool inCombat{false};              // the member whose turn it is is fighting
+    bool partyFights{false};           // any member alive inside is
     float yards{-1.f};                 // that member to the chest; negative unread
     std::time_t now{0};
 };
@@ -209,8 +210,9 @@ inline bool Has(std::vector<std::string> const& names, std::string const& name)
 //   4. No chest spawn: GiveUp if begun, else Nothing.
 //   5. Not begun and the Tomb of the Seven is not done, or the member fights:
 //      Nothing. The distance is unread: Nothing (Walk if begun).
-//   6. At the chest: Loot, and the opening after BRD_CORE_FRAGMENT_LOOT_TRIES
-//      gives that member up (Skip).
+//   6. At the chest and nobody inside fights: Loot, and the opening after
+//      BRD_CORE_FRAGMENT_LOOT_TRIES gives that member up (Skip). A fight there is
+//      waited out under rule 7's bound and costs no opening.
 //   7. Otherwise Walk, and a walk no nearer for the bound gives that member up.
 inline BrdCoreFragmentVerdict BrdCoreFragmentNext(BrdCoreFragmentFacts const& f,
                                                   BrdCoreFragmentClock const& clock)
@@ -270,7 +272,7 @@ inline BrdCoreFragmentVerdict BrdCoreFragmentNext(BrdCoreFragmentFacts const& f,
         v.clock.bestAt = f.now;
         v.clock.lootTries = 0;
     }
-    if (BrdCoreFragmentAtChest(f.yards))
+    if (BrdCoreFragmentAtChest(f.yards) && !f.partyFights)
     {
         if (v.clock.lootTries >= BRD_CORE_FRAGMENT_LOOT_TRIES)
         {
@@ -293,7 +295,8 @@ inline BrdCoreFragmentVerdict BrdCoreFragmentNext(BrdCoreFragmentFacts const& f,
     if (f.now - v.clock.bestAt >= BRD_CORE_FRAGMENT_WALK_SECONDS)
     {
         v.gaveUp = next;
-        v.reason = "the walk to the chest came no nearer";
+        v.reason = f.partyFights ? "the fight on the way to the chest did not end"
+                                 : "the walk to the chest came no nearer";
         v.clock.settled.push_back(next);
         v.clock.current.clear();
         v.step = BrdCoreFragmentStep::Skip;

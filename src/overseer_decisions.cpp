@@ -21493,6 +21493,13 @@ MailWalkState JudgeMailWalk(MailWalkFacts const& facts)
     return MailWalkState::Walking;
 }
 
+WalkHoldRetake ReadWalkHoldRetake(bool anotherVerbHolds, bool holdStands)
+{
+    if (anotherVerbHolds)
+        return WalkHoldRetake::HeldByAnother;
+    return holdStands ? WalkHoldRetake::Taken : WalkHoldRetake::NotYet;
+}
+
 char const* MailWalkStateWord(MailWalkState state)
 {
     switch (state)

@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -208,6 +209,37 @@ void TheBounds()
     v = BrdCoreFragmentNext(Facts({"Oz"}, 40.f, 30, false), v.clock);
     Expect(v.step == BrdCoreFragmentStep::GiveUp && v.clock.over,
            "a chest that leaves the world mid-visit gives the visit up");
+}
+
+// A fight inside: nobody opens the chest or takes the last step to it until it is
+// over, no opening is spent, and the walk's own bound ends the wait.
+void AFightAtTheChestIsWaitedOut()
+{
+    BrdCoreFragmentClock const begun =
+        BrdCoreFragmentNext(Facts({"Oz"}, 40.f, 0), BrdCoreFragmentClock{}).clock;
+    BrdCoreFragmentFacts f = Facts({"Oz"}, 2.f, 100);
+    f.partyFights = true;
+    BrdCoreFragmentVerdict v = BrdCoreFragmentNext(f, begun);
+    Expect(v.step == BrdCoreFragmentStep::Walk && v.clock.lootTries == 0,
+           "a member at the chest does not open it while the party fights");
+    f.now = 100 + BRD_CORE_FRAGMENT_WALK_SECONDS;
+    Expect(BrdCoreFragmentNext(f, v.clock).step == BrdCoreFragmentStep::Skip,
+           "a fight that does not end gives the member up at the walk's bound");
+    f.now = 130;
+    f.partyFights = false;
+    v = BrdCoreFragmentNext(f, v.clock);
+    Expect(v.step == BrdCoreFragmentStep::Loot && v.clock.lootTries == 1,
+           "after the fight it opens the chest");
+
+    std::ifstream in("src/mod_overseer.cpp");
+    std::string const src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::size_t const visit = src.find("    bool StepBrdCoreFragmentVisit(");
+    std::size_t const reads = src.find("facts.partyFights = facts.partyFights || p->IsInCombat();",
+                                       visit);
+    std::size_t const asks = src.find("D::BrdCoreFragmentNext(facts, before)", visit);
+    std::size_t const last = src.find("if (!facts.partyFights && !member->isMoving())", asks);
+    Expect(visit != std::string::npos && reads < asks && last != std::string::npos,
+           "the visit reads every member's fight, and the last step asks it too");
 }
 
 // The chest stands past the Tomb of the Seven, whose exit the core opens only at
@@ -425,6 +457,7 @@ int main()
     TheReach();
     TheVisit();
     TheBounds();
+    AFightAtTheChestIsWaitedOut();
     TheTombComesFirst();
     TheGuildRunAsksToo();
     TheEndNamesEveryMiss();
