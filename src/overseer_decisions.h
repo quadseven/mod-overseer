@@ -22357,6 +22357,15 @@ static_assert(RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS == 2 * 60 * 60,
               "the capped rest is the two-hour rest");
 static_assert(RAID_HEAD_APPROACH_MAX_FAILURES == 3,
               "the budget is the three walks the cap allows");
+// AN ASSEMBLY WITHOUT ITS HEAD ENDS TOO (wow-overseer ticket 765). While the head is
+// out of the world, or in it without the client the run asks for, no other limit of
+// ASSEMBLE is read, and its walks and the holds at the door would stand for as long
+// as he is away. After this long in one absence the raid goes to RESTAGE: the order
+// and the raid stay, everybody is let go, and his return assembles it again. An
+// absence that ends sooner changes nothing, and starting again with the next one
+// cannot stretch ASSEMBLE for good: its own clock runs on and ends it on the first
+// poll that sees him.
+constexpr long RAID_HEAD_AWAY_SECONDS = 5 * 60;
 // A raider still on another continent is on a boat or a zeppelin with a long
 // road behind it, so ASSEMBLE waits this much longer while any raid member in
 // the world stands on a map that is neither the door's outside map nor its
@@ -22526,6 +22535,8 @@ struct RaidRunFacts
     // The head is in the world with a game client attached. The operator's rule
     // for any instance run: a family member is logged in and streaming.
     bool headStreaming{false};
+    // How long he has been missing without a break, in seconds; 0 while he is there.
+    long headAwaySeconds{0};
     // The head's group is a raid.
     bool raidFormed{false};
     // Seats whose character is in the world, not yet in the raid, and could be
@@ -22681,8 +22692,9 @@ enum class RaidDoorHold : std::uint8_t
 RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts);
 
 // The hold's own end if the raid's poll never comes back: longer than ASSEMBLE
-// can last (90 minutes for seats on their way, 15 more short of a quorum).
-constexpr std::uint32_t RAID_DOOR_HOLD_CEILING_SECONDS = 107 * 60;
+// can last (90 minutes for seats on their way, 15 more short of a quorum, and
+// RAID_HEAD_AWAY_SECONDS if the head goes missing at the end of that).
+constexpr std::uint32_t RAID_DOOR_HOLD_CEILING_SECONDS = 112 * 60;
 
 // A STRATEGY CHANGE WAITS WHILE THE HOLD IS ON. Upstream saves a character's live
 // strategies on every `nc` and `co` command and loads them at each login, so one

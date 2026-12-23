@@ -61170,6 +61170,7 @@ private:
         std::map<std::string, OverseerDecisions::RaidSeatWalkMemo> guildSeats;
         long seatsComingAt{0};
         bool guildSeatsOut{false};  // ASSEMBLE drives them now
+        time_t headAwaySince{0};    // since when the head is missing; 0 while he is there
         bool headLateSaid{false};   // the head outlasted the ordinary wait, said once
         bool enterAwaySaid{false};
         // The seat walks above are the inside phases' walk back to the door
@@ -62639,10 +62640,13 @@ private:
                          "door",
                          family, name);
                 // HELD AT ONCE. The walk has just let go and given `follow` back, and the
-                // raid's next poll is up to five seconds off.
+                // raid's next poll is up to five seconds off. Its walk is over, though
+                // it stands in the list of walks until this poll of them ends.
                 Player* const member = ObjectAccessor::FindPlayerByName(name);
                 D::RaidDoor const* const door = D::RaidDoorFor(run.keyword);
-                if (member && door && run.phase == D::RaidRunPhase::Assemble)
+                if (member && member->IsInWorld() && door &&
+                    D::RaidDoorHoldFor(RaidDoorFactsOf(run, *door, member, name, false)) ==
+                        D::RaidDoorHold::Hold)
                     HoldAtRaidDoor(family, door->name, member, name);
             }
             else
@@ -62913,6 +62917,7 @@ private:
         _raidRunBackGhosts.clear();
         _raidDoorWalkers.clear();
         std::set<std::string> ghostsWalked;
+        std::vector<std::string> lentTheWalk;  // the family of a head who stayed away
         for (OverseerDecisions::FamilyRoster const& roster : LoadFamilyRosters())
         {
             if (roster.leader.empty())
@@ -62953,6 +62958,12 @@ private:
             facts.headStreaming = OverseerDecisions::RaidHeadMayLead(
                 head && head->IsInWorld(), head && ClientAttached(head),
                 sConfigMgr->GetOption<bool>("Overseer.Raid.RequireHeadClient", true, false));
+            if (facts.headStreaming)
+                run.headAwaySince = 0;
+            else if (!run.headAwaySince)
+                run.headAwaySince = std::time(nullptr);
+            if (run.headAwaySince)
+                facts.headAwaySeconds = long(std::time(nullptr) - run.headAwaySince);
             facts.headAlive = head && head->IsInWorld() && head->IsAlive();
             Group* group = head ? head->GetGroup() : nullptr;
             facts.raidFormed = group && group->isRaidGroup();
@@ -63628,8 +63639,18 @@ private:
                 run.runBackWalking = 0;
             }
 
+            if (was == RaidRunPhase::Assemble && run.phase == RaidRunPhase::Restage &&
+                facts.headAwaySeconds > 0)
+                for (OverseerDecisions::FamilyMember const& member : roster.members)
+                    if (member.name != roster.leader)
+                        lentTheWalk.push_back(member.name);
+
             if (!head)
             {
+                // HIS ABSENCE ENDED ASSEMBLE: the family's aims and the `+stay`s end
+                // here, because the seats' own drive below is not reached without him.
+                if (was == RaidRunPhase::Assemble && run.phase != RaidRunPhase::Assemble)
+                    DriveRaidSeatWalks(roster, run, group, head, door, false, false, misSavedNow);
                 WriteRaidTimeline(roster, run, door);
                 continue;
             }
@@ -63881,6 +63902,16 @@ private:
                 EndRaidSeatWalks(run, "the raid is no longer assembling");
         }
         DriveRaidDoorHolds();
+        // `new rpg` WAS LENT FOR THE WALK, and the hold has just given it back. The party
+        // poll that takes it off a follower does nothing while the group's leader is out
+        // of the world, so it comes off here: nobody strolls on that ledge meanwhile.
+        for (std::string const& name : lentTheWalk)
+        {
+            Player* const member = ObjectAccessor::FindPlayerByName(name);
+            PlayerbotAI* const ai = member ? GET_PLAYERBOT_AI(member) : nullptr;
+            if (ai && !MaySteerItself(name) && ai->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
+                ai->ChangeStrategy("-new rpg", BOT_STATE_NON_COMBAT);
+        }
         ReturnRaidStayLeases(ghostsWalked);
     }
 
@@ -63921,6 +63952,33 @@ private:
         return group && group->isRaidGroup() ? group : nullptr;
     }
 
+    // What RaidDoorHoldFor asks about one raider, for the pass below and for a seat
+    // whose walk has just arrived.
+    OverseerDecisions::RaidDoorHoldFacts RaidDoorFactsOf(
+        RaidRunState const& run, OverseerDecisions::RaidDoor const& door, Player* member,
+        std::string const& name, bool walkUnderWay) const
+    {
+        namespace D = OverseerDecisions;
+        auto const other = HoldsInForce().find(name);
+        D::RaidDoorHoldFacts facts;
+        facts.assembling = run.phase == D::RaidRunPhase::Assemble;
+        facts.playedByAPerson = D::PlayedByAPerson(
+            GET_PLAYERBOT_AI(member) != nullptr, ClientAttached(member), OnRoster(name));
+        facts.atDoor = member->GetMapId() == door.outsideMapId &&
+                       member->GetDistance(door.stageX, door.stageY, door.stageZ) <=
+                           D::RAID_ASSEMBLE_YARDS;
+        facts.alive = member->IsAlive();
+        facts.inLethalLiquid = FeetInLethalLiquid(member);
+        facts.inCombat = member->IsInCombat();
+        facts.inFlight = member->IsInFlight();
+        // Its own walk counts too, also while a fight has its hold off: the walk takes
+        // it back, and would end on finding the door's instead.
+        facts.heldByAnother = walkUnderWay ||
+                              (HeldStill(name) && other != HoldsInForce().end() &&
+                               other->second.verb != RAID_DOOR_HOLD_VERB);
+        return facts;
+    }
+
     void DriveRaidDoorHolds()
     {
         namespace D = OverseerDecisions;
@@ -63939,24 +63997,8 @@ private:
                 if (!member || !member->IsInWorld())
                     continue;
                 std::string const name = member->GetName();
-                auto const other = HoldsInForce().find(name);
-                D::RaidDoorHoldFacts facts;
-                facts.assembling = true;
-                facts.playedByAPerson = D::PlayedByAPerson(
-                    GET_PLAYERBOT_AI(member) != nullptr, ClientAttached(member), OnRoster(name));
-                facts.atDoor = member->GetMapId() == door->outsideMapId &&
-                               member->GetDistance(door->stageX, door->stageY, door->stageZ) <=
-                                   D::RAID_ASSEMBLE_YARDS;
-                facts.alive = member->IsAlive();
-                facts.inLethalLiquid = FeetInLethalLiquid(member);
-                facts.inCombat = member->IsInCombat();
-                facts.inFlight = member->IsInFlight();
-                // Its own walk counts too, also while a fight has its hold off: the
-                // walk takes it back, and would end on finding the door's instead.
-                facts.heldByAnother = RaidSeatWalkUnderWay(name) ||
-                                      (HeldStill(name) && other != HoldsInForce().end() &&
-                                       other->second.verb != RAID_DOOR_HOLD_VERB);
-                D::RaidDoorHold const step = D::RaidDoorHoldFor(facts);
+                D::RaidDoorHold const step = D::RaidDoorHoldFor(
+                    RaidDoorFactsOf(run, *door, member, name, RaidSeatWalkUnderWay(name)));
                 if (step == D::RaidDoorHold::LetGo)
                     continue;
                 keep.insert(name);
