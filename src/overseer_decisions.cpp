@@ -18872,8 +18872,8 @@ bool RaidLeavesSeatOutOfFlight(RaidFlightSeatFacts const& facts)
 {
     bool const gathering = facts.headPhase == RaidRunPhase::Form ||
                            facts.headPhase == RaidRunPhase::Assemble;
-    return gathering && facts.inRaidGroup && !facts.onRoster && facts.botSession &&
-           !facts.steerable;
+    return gathering && facts.inRaidGroup && facts.rosterKnown && !facts.onRoster &&
+           facts.botSession && !facts.steerable;
 }
 
 bool GuildFinderMayLeaveRaid(bool inItsFamilyRaid, RaidRunPhase phase)

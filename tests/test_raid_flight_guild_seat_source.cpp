@@ -65,6 +65,7 @@ int main()
     std::string const rule = Body(text, "    bool RaidLeavesOutOfFlight(");
     Check(Has(rule, "facts.headPhase = RaidPhaseHeadedBy(leader->GetName());") &&
               Has(rule, "group->isRaidGroup() && member->GetGroup() == group;") &&
+              Has(rule, "facts.rosterKnown = g_rosterKnown.load(std::memory_order_relaxed);") &&
               Has(rule, "facts.onRoster = OnRoster(member->GetName());") &&
               Has(rule, "session && OverseerCompat::SessionIsHeadless(*session);") &&
               Has(rule, "return OverseerDecisions::RaidLeavesSeatOutOfFlight(facts);"),

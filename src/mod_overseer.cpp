@@ -21526,6 +21526,7 @@ private:
         OverseerDecisions::RaidFlightSeatFacts facts;
         facts.headPhase = RaidPhaseHeadedBy(leader->GetName());
         facts.inRaidGroup = group && group->isRaidGroup() && member->GetGroup() == group;
+        facts.rosterKnown = g_rosterKnown.load(std::memory_order_relaxed);
         facts.onRoster = OnRoster(member->GetName());
         facts.botSession = session && OverseerCompat::SessionIsHeadless(*session);
         facts.steerable = steerable;

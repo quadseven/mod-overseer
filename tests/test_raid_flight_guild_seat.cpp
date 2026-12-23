@@ -51,6 +51,7 @@ RaidFlightSeatFacts GuildSeat(RaidRunPhase phase)
     RaidFlightSeatFacts facts;
     facts.headPhase = phase;
     facts.inRaidGroup = true;
+    facts.rosterKnown = true;
     facts.onRoster = false;
     facts.botSession = true;
     facts.steerable = false;
@@ -119,6 +120,13 @@ void EverybodyElseKeepsTheRuleTheyHad()
         RaidFlightSeatFacts family = GuildSeat(phase);
         family.onRoster = true;
         Check("a roster character is not left out" + in, !RaidLeavesSeatOutOfFlight(family));
+
+        // A failed roster read empties the list, and a family member then reads
+        // as somebody who is not on it.
+        RaidFlightSeatFacts unread = GuildSeat(phase);
+        unread.rosterKnown = false;
+        Check("nobody is left out while the roster is not known" + in,
+              !RaidLeavesSeatOutOfFlight(unread));
 
         RaidFlightSeatFacts steered = GuildSeat(phase);
         steered.steerable = true;

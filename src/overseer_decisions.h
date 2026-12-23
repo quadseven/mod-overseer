@@ -22468,6 +22468,8 @@ bool RaidRunOwnsTheParty(RaidRunPhase phase);
 //     left out;
 //   * a roster character is never left out, steered or not: the family boards
 //     with its head or grounds him;
+//   * while the roster is not known nobody is left out, because then nobody can
+//     be told from the family;
 //   * a PERSON is never left out. A session with a client behind it grounds the
 //     head as before, because nobody else brings that player along;
 //   * a seat this module does steer is asked the same questions as anybody.
@@ -22475,6 +22477,7 @@ struct RaidFlightSeatFacts
 {
     RaidRunPhase headPhase{RaidRunPhase::Idle};  // of the run this leader heads
     bool inRaidGroup{false};
+    bool rosterKnown{false};  // the last read of the roster named somebody
     bool onRoster{false};
     bool botSession{false};   // a session with no client socket behind it
     bool steerable{false};    // what PartyFlightMember::steerable reads
