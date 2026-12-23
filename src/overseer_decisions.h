@@ -24657,6 +24657,19 @@ struct MailWalkFacts
 // answers only to the timeout. Then arrival; then the clocks.
 MailWalkState JudgeMailWalk(MailWalkFacts const& facts);
 
+// A WALK ASKED FOR ITS HOLD BACK, after a fight, a flight or an offered flight. A hold
+// is not placed while the walker crosses ground that is not there (HoldGroundStep), and
+// that is not another verb's hold: the walk keeps its row and asks again on the next
+// poll, within the time the row has.
+enum class WalkHoldRetake : std::uint8_t
+{
+    Taken,
+    NotYet,
+    HeldByAnother,
+};
+
+WalkHoldRetake ReadWalkHoldRetake(bool anotherVerbHolds, bool holdStands);
+
 // "walking", "arrived", ... for the result JSON.
 char const* MailWalkStateWord(MailWalkState state);
 
