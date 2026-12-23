@@ -19332,6 +19332,21 @@ long RaidAssembleWaitSeconds(unsigned awayOnOtherMap)
            (awayOnOtherMap > 0 ? RAID_ASSEMBLE_CROSSING_EXTRA_SECONDS : 0);
 }
 
+RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts)
+{
+    if (facts.playedByAPerson || !facts.assembling || !facts.alive || facts.inLethalLiquid)
+        return RaidDoorHold::LetGo;
+    // A fight is asked before the distance: a raider that chased an enemy off the
+    // door is not let go in the middle of it.
+    if (facts.inCombat)
+        return RaidDoorHold::LeaveBe;
+    if (!facts.atDoor)
+        return RaidDoorHold::LetGo;
+    if (facts.inFlight || facts.heldByAnother)
+        return RaidDoorHold::LeaveBe;
+    return RaidDoorHold::Hold;
+}
+
 bool RaidQuorumMet(RaidRunFacts const& facts)
 {
     return facts.assembled >= facts.quorumSeats && facts.assembledTanks >= facts.quorumTanks &&
@@ -27804,6 +27819,18 @@ bool LeaderIntentFree(LeaderIntentState const& state, std::time_t now,
 bool CommandSourceIsOperator(std::string const& source)
 {
     return source.rfind("discord:", 0) == 0 || source.rfind("web:", 0) == 0;
+}
+
+std::string RaidDoorCommandRefusal(bool heldAtRaidDoor, std::string const& source,
+                                   std::string const& command)
+{
+    if (!heldAtRaidDoor || CommandSourceIsOperator(source))
+        return std::string();
+    std::string const verb = LowerTrimmed(command);
+    if (verb.rfind("nc ", 0) != 0 && verb.rfind("co ", 0) != 0)
+        return std::string();
+    return "it is held at its raid's door, and a strategy change now would be saved with "
+           "the hold in it - ask again when the raid has gone in";
 }
 
 std::string LeaderCommandRefusal(bool isFamilyLeader, std::string const& source,

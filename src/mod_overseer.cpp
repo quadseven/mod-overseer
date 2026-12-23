@@ -63392,7 +63392,138 @@ private:
 
             WriteRaidTimeline(roster, run, door);
         }
+        DriveRaidDoorHolds();
         ReturnRaidStayLeases(ghostsWalked);
+    }
+
+    // ------------------------------- the hold at a raid's door (ticket 765) --
+    //
+    // One pass over every run, after all of them have stepped. A hold not named by
+    // this pass is released in it, so ASSEMBLE's end needs no path of its own,
+    // whatever ended it. In memory like every hold: a restart forgets it, and a
+    // login builds the strategies anew. See OverseerDecisions::RaidDoorHoldFor.
+    static constexpr char const* RAID_DOOR_HOLD_VERB = "raid door";
+
+    // The strategies this hold took so that nobody walks off after a target. Kept
+    // here and not in _travelFocus, which gives back to roster characters only.
+    std::map<std::string, std::vector<std::string>> _raidDoorStoodDown;
+
+    static bool HasRaidDoorHold(std::string const& name)
+    {
+        auto const hold = HoldsInForce().find(name);
+        return hold != HoldsInForce().end() && hold->second.verb == RAID_DOOR_HOLD_VERB;
+    }
+
+    // The raid this run converted: its head's, or while he is out of the world the
+    // group of anybody it still holds.
+    static Group* RaidGroupOf(RaidRunState const& run)
+    {
+        Player* const head = ObjectAccessor::FindPlayerByName(run.head);
+        Group* group = head ? head->GetGroup() : nullptr;
+        if (!group && run.groupId)
+            for (auto const& [name, record] : HoldsInForce())
+            {
+                Player* const held = record.verb == RAID_DOOR_HOLD_VERB
+                                         ? ObjectAccessor::FindPlayerByName(name)
+                                         : nullptr;
+                Group* const theirs = held ? held->GetGroup() : nullptr;
+                if (theirs && theirs->GetGUID().GetRawValue() == run.groupId)
+                    group = theirs;
+            }
+        return group && group->isRaidGroup() ? group : nullptr;
+    }
+
+    void DriveRaidDoorHolds()
+    {
+        namespace D = OverseerDecisions;
+        std::set<std::string> keep;
+        for (auto const& [family, run] : _raidRuns)
+        {
+            D::RaidDoor const* const door = D::RaidDoorFor(run.keyword);
+            if (run.phase != D::RaidRunPhase::Assemble || !door)
+                continue;
+            Group* const group = RaidGroupOf(run);
+            if (!group)
+                continue;
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* const member = ref->GetSource();
+                if (!member || !member->IsInWorld())
+                    continue;
+                std::string const name = member->GetName();
+                auto const other = HoldsInForce().find(name);
+                D::RaidDoorHoldFacts facts;
+                facts.assembling = true;
+                facts.playedByAPerson =
+                    !GET_PLAYERBOT_AI(member) || (ClientAttached(member) && !OnRoster(name));
+                facts.atDoor = member->GetMapId() == door->outsideMapId &&
+                               member->GetDistance(door->stageX, door->stageY, door->stageZ) <=
+                                   D::RAID_ASSEMBLE_YARDS;
+                facts.alive = member->IsAlive();
+                facts.inLethalLiquid = FeetInLethalLiquid(member);
+                facts.inCombat = member->IsInCombat();
+                facts.inFlight = member->IsInFlight();
+                facts.heldByAnother = HeldStill(name) && other != HoldsInForce().end() &&
+                                      other->second.verb != RAID_DOOR_HOLD_VERB;
+                D::RaidDoorHold const step = D::RaidDoorHoldFor(facts);
+                if (step == D::RaidDoorHold::LetGo)
+                    continue;
+                keep.insert(name);
+                if (step == D::RaidDoorHold::Hold)
+                    HoldAtRaidDoor(family, door->name, member, name);
+            }
+        }
+
+        std::vector<std::string> over;
+        for (auto const& [name, record] : HoldsInForce())
+            if (record.verb == RAID_DOOR_HOLD_VERB && !keep.count(name))
+                over.push_back(name);
+        for (std::string const& name : over)
+            ReleaseHold(name, ObjectAccessor::FindPlayerByName(name, false),
+                        "it no longer waits at its raid's door", RAID_DOOR_HOLD_VERB);
+        // AFTER THE HOLDS, so one that ended at its ceiling gives back here too.
+        for (auto it = _raidDoorStoodDown.begin(); it != _raidDoorStoodDown.end();)
+        {
+            if (HasRaidDoorHold(it->first))
+            {
+                ++it;
+                continue;
+            }
+            Player* const bot = ObjectAccessor::FindPlayerByName(it->first);
+            if (PlayerbotAI* const ai = bot ? GET_PLAYERBOT_AI(bot) : nullptr)
+                for (std::string const& strategy : it->second)
+                    ai->ChangeStrategy(("+" + strategy).c_str(), BOT_STATE_NON_COMBAT);
+            it = _raidDoorStoodDown.erase(it);
+        }
+    }
+
+    void HoldAtRaidDoor(std::string const& family, char const* where, Player* member,
+                        std::string const& name)
+    {
+        PlayerbotAI* const ai = GET_PLAYERBOT_AI(member);
+        if (!ai)
+            return;
+        // Not for a cast: a raider who waits may sit and eat, and keep its mount.
+        bool const placed = HoldCharacterStill(
+            member, ai, name, RAID_DOOR_HOLD_VERB,
+            OverseerDecisions::RAID_DOOR_HOLD_CEILING_SECONDS, false);
+        // Refused in the air or over missing ground: asked again on the next poll.
+        if (!HasRaidDoorHold(name))
+            return;
+        if (placed)
+            LOG_INFO("module.overseer",
+                     "overseer: raid run for family '{}' holds '{}' at the {} door until the "
+                     "raid goes in",
+                     family, name, where);
+        std::vector<std::string>& taken = _raidDoorStoodDown[name];
+        for (char const* const strategy : ESCORT_DIVERT_STRATEGIES)
+        {
+            if (!StrategyPresent(ai, StrategyItem{strategy, false}))
+                continue;
+            ai->ChangeStrategy((std::string("-") + strategy).c_str(), BOT_STATE_NON_COMBAT);
+            if (std::find(taken.begin(), taken.end(), strategy) == taken.end())
+                taken.push_back(strategy);
+        }
     }
 
     // -------------------------------------------- family stand-ins (2026-10-05) --
@@ -72647,6 +72778,16 @@ private:
                          "overseer: command {} ('{}' from {}) for '{}' refused - {}", id,
                          command, source.empty() ? std::string("an unnamed source") : source,
                          targetName, leaderRefusal);
+                detail = leaderRefusal.c_str();
+            }
+            // A RAIDER HELD AT ITS RAID'S DOOR KEEPS ITS SAVED STRATEGIES (ticket
+            // 765): see RaidDoorCommandRefusal.
+            else if (!(leaderRefusal = OverseerDecisions::RaidDoorCommandRefusal(
+                           HasRaidDoorHold(player->GetName()), source, command))
+                          .empty())
+            {
+                LOG_INFO("module.overseer", "overseer: command {} ('{}') for '{}' refused - {}", id,
+                         command, targetName, leaderRefusal);
                 detail = leaderRefusal.c_str();
             }
             else if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(player))
