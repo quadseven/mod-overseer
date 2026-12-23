@@ -22571,8 +22571,9 @@ struct RaidRunFacts
     unsigned addable{0};
     // Raid members in the world, the head included.
     unsigned inWorld{0};
-    // Raid members on the outside map within RAID_ASSEMBLE_YARDS of the staging
-    // point, the head included.
+    // Living raid members on the outside map within RAID_ASSEMBLE_YARDS of the
+    // staging point, the head included. A corpse or a ghost there is not one
+    // (CountRaidMemberAtDoor, #1950).
     unsigned assembled{0};
     // The same count without the head, taken in the same pass, so ENTER's
     // "everyone else has crossed" never subtracts a head that was not counted.
@@ -22765,6 +22766,23 @@ RaidQuorum RaidQuorumForOrder(RaidQuorum configured, RaidDoor const* door,
 // order gave the seat decides, and the roster's reading stands for a seat that
 // is neither tank nor healer, or a member with no seat.
 GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster);
+
+// A DEAD MEMBER AT THE DOOR IS NOT A SEAT THE RAID CAN ENTER WITH (#1950).
+// The census used to add whoever stood within RAID_ASSEMBLE_YARDS, and a dead
+// tank or healer filled that duty, so the quorum could be met by corpses.
+// `alive` is the member's own IsAlive (a ghost is not alive). `atStaging` is
+// the distance test the census already made. A member that counts adds one
+// seat, and one tank or one healer when that is its duty. The head is named
+// only when it counts, so a dead head is not "at the door".
+struct RaidAtDoorCount
+{
+    unsigned seats{0};
+    unsigned tanks{0};
+    unsigned healers{0};
+    bool head{false};
+};
+
+RaidAtDoorCount CountRaidMemberAtDoor(bool alive, bool atStaging, GearRole duty, bool isHead);
 
 // Is the raid wiped, by RAID_WIPE_PCT? See that constant.
 bool RaidWiped(RaidRunFacts const& facts);

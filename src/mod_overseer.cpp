@@ -63230,7 +63230,6 @@ private:
                              member->GetDistance(door->stageX, door->stageY, door->stageZ) <=
                                  OverseerDecisions::RAID_ASSEMBLE_YARDS)
                     {
-                        ++facts.assembled;
                         auto const specIt = quorumSpecs.find(member->GetName());
                         auto const roleIt = seatRoles.find(member->GetName());
                         OverseerDecisions::GearRole const duty = OverseerDecisions::RaidDutyAtDoor(
@@ -63238,16 +63237,20 @@ private:
                             GearRoleFor(member->getClass(),
                                         specIt == quorumSpecs.end() ? uint8(255)
                                                                     : specIt->second));
-                        if (duty == OverseerDecisions::GearRole::Tank)
-                            ++facts.assembledTanks;
-                        else if (duty == OverseerDecisions::GearRole::Healer)
-                            ++facts.assembledHealers;
+                        // A corpse or a ghost at the staging point is not a seat,
+                        // and does not fill a tank or healer (#1950).
+                        OverseerDecisions::RaidAtDoorCount const counted =
+                            OverseerDecisions::CountRaidMemberAtDoor(
+                                member->IsAlive(), true, duty, member == head);
+                        facts.assembled += counted.seats;
+                        facts.assembledTanks += counted.tanks;
+                        facts.assembledHealers += counted.healers;
                         // THE HEAD IS TOLD APART IN THE SAME LOOP that counts
                         // him, so "everyone else at the door" can never
                         // subtract a head this loop did not count.
-                        if (member == head)
+                        if (counted.head)
                             facts.headAssembled = true;
-                        else
+                        else if (counted.seats != 0)
                             ++facts.othersAssembled;
                     }
                     else if (member->GetMapId() != door->outsideMapId)
