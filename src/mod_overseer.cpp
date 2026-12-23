@@ -62917,12 +62917,17 @@ private:
         _raidRunBackGhosts.clear();
         _raidDoorWalkers.clear();
         std::set<std::string> ghostsWalked;
-        std::vector<std::string> lentTheWalk;  // the family of a head who stayed away
+        // Family and follower, of every raid that assembled as this poll began.
+        std::vector<std::pair<std::string, std::string>> lentTheWalk;
         for (OverseerDecisions::FamilyRoster const& roster : LoadFamilyRosters())
         {
             if (roster.leader.empty())
                 continue;
             RaidRunState& run = _raidRuns[roster.family];
+            if (run.phase == RaidRunPhase::Assemble)
+                for (OverseerDecisions::FamilyMember const& member : roster.members)
+                    if (member.name != roster.leader)
+                        lentTheWalk.emplace_back(roster.family, member.name);
             auto const job = jobs.find(roster.leader);
             std::string const keyword = OverseerDecisions::RaidKeywordForJob(
                 job == jobs.end() ? std::string() : job->second);
@@ -63639,12 +63644,6 @@ private:
                 run.runBackWalking = 0;
             }
 
-            if (was == RaidRunPhase::Assemble && run.phase == RaidRunPhase::Restage &&
-                facts.headAwaySeconds > 0)
-                for (OverseerDecisions::FamilyMember const& member : roster.members)
-                    if (member.name != roster.leader)
-                        lentTheWalk.push_back(member.name);
-
             if (!head)
             {
                 // HIS ABSENCE ENDED ASSEMBLE: the family's aims and the `+stay`s end
@@ -63902,11 +63901,14 @@ private:
                 EndRaidSeatWalks(run, "the raid is no longer assembling");
         }
         DriveRaidDoorHolds();
-        // `new rpg` WAS LENT FOR THE WALK, and the hold has just given it back. The party
-        // poll that takes it off a follower does nothing while the group's leader is out
-        // of the world, so it comes off here: nobody strolls on that ledge meanwhile.
-        for (std::string const& name : lentTheWalk)
+        // `new rpg` WAS LENT FOR THE WALK, and the hold has just given it back. However
+        // ASSEMBLE ended, it comes off here: the party poll takes it off a follower up to
+        // thirty seconds later, and not at all while the group's leader is out of the
+        // world, and nobody is to stroll on that ledge or inside the raid meanwhile.
+        for (auto const& [family, name] : lentTheWalk)
         {
+            if (_raidRuns[family].phase == RaidRunPhase::Assemble)
+                continue;
             Player* const member = ObjectAccessor::FindPlayerByName(name);
             PlayerbotAI* const ai = member ? GET_PLAYERBOT_AI(member) : nullptr;
             if (ai && !MaySteerItself(name) && ai->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))

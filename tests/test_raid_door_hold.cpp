@@ -214,6 +214,14 @@ void TheAdapterCarriesItOut()
     std::size_t const takesBack = run.find("ChangeStrategy(\"-new rpg\"");
     Check("and the strategy lent for them comes off after the holds gave it back",
           takesBack != std::string::npos && holds < takesBack);
+    // Whatever ended ASSEMBLE: the family is noted before any way out of the poll, and
+    // only a raid that still assembles is passed over.
+    std::size_t const notes = run.find("lentTheWalk.emplace_back(roster.family, member.name);");
+    std::size_t const still =
+        run.find("if (_raidRuns[family].phase == RaidRunPhase::Assemble)\n                continue;");
+    Check("at every end of ASSEMBLE",
+          notes < run.find("OverseerDecisions::StepRaidRun(") && holds < still &&
+              still < takesBack);
     std::size_t const kept = drive.find("!keep.count(name)");
     std::size_t const released = drive.find("ReleaseHold(name");
     std::size_t const given = drive.find("ChangeStrategy((\"+\" + strategy)");
