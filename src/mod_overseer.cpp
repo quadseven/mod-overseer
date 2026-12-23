@@ -5550,6 +5550,55 @@ OverseerDecisions::MoveGenerator FoldMovementGenerator(MovementGeneratorType typ
     }
 }
 
+// How a character holds itself, in the word a log reader needs (#1952). The
+// states are the core's own, UnitDefines.h:35-44 on the pinned core; its five
+// kinds of sitting are one word, by the core's own IsSitState.
+char const* StandStateWord(Unit const* unit)
+{
+    if (unit->IsSitState())
+        return "sitting";
+    switch (unit->getStandState())
+    {
+        case UNIT_STAND_STATE_STAND:
+            return "standing";
+        case UNIT_STAND_STATE_SLEEP:
+            return "sleeping";
+        case UNIT_STAND_STATE_KNEEL:
+            return "kneeling";
+        case UNIT_STAND_STATE_DEAD:
+            return "lying dead";
+        default:
+            return "in another stand state";
+    }
+}
+
+// A path type in words, with the number the other footing lines print behind
+// it (#1952). It is a set of flags, PathGenerator.h:52-64 on the pinned core.
+std::string PathTypeWords(PathType type)
+{
+    struct PathFlag
+    {
+        PathType flag;
+        char const* word;
+    };
+    static constexpr PathFlag FLAGS[] = {
+        {PATHFIND_NORMAL, "normal"},
+        {PATHFIND_SHORTCUT, "shortcut"},
+        {PATHFIND_INCOMPLETE, "incomplete"},
+        {PATHFIND_NOPATH, "no path"},
+        {PATHFIND_NOT_USING_PATH, "not using the mesh"},
+        {PATHFIND_SHORT, "cut at the length limit"},
+        {PATHFIND_FARFROMPOLY_START, "start far from the mesh"},
+        {PATHFIND_FARFROMPOLY_END, "end far from the mesh"},
+    };
+    std::string words;
+    for (PathFlag const& known : FLAGS)
+        if (type & known.flag)
+            words += (words.empty() ? "" : " + ") + std::string(known.word);
+    return (words.empty() ? std::string("not built") : words) + " (" +
+           std::to_string(static_cast<uint32>(type)) + ")";
+}
+
 // Called from WriteSnapshot, world thread only - see that function. The
 // generator has already been folded to the pure enum by the caller, because
 // MovementGeneratorType is a core type and OverseerDecisions may not name one.
@@ -34577,6 +34626,23 @@ private:
                          "{} yards, nor further along any surveyed route, for {} minutes - releasing the errand as unreachable",
                          name, target, static_cast<uint32>(state.progress.best),
                          static_cast<uint32>(backstop / 60));
+                // WHY IT TOOK NO STEP (#1952). Sitting: it sits. Attempts counted:
+                // it tries and fails. Standing with none: its walk action
+                // probably never got its turn (the count is upstream's, and a
+                // five-yard gain or a new aim zeroes it). Read BEFORE the
+                // footing, which may stand it up and start a walk.
+                char const* const standing = StandStateWord(bot);
+                uint32 const attempts = botAI->rpgInfo.stuckAttempts;
+                std::string generatorWord = "none";
+                if (MotionMaster const* const motion = bot->GetMotionMaster())
+                {
+                    MovementGeneratorType const generator =
+                        motion->GetCurrentMovementGeneratorType();
+                    generatorWord =
+                        OverseerDecisions::MoveGeneratorName(FoldMovementGenerator(generator));
+                    generatorWord += " (" + std::to_string(static_cast<uint32>(generator)) + ")";
+                }
+                std::string pathType = "not read";
                 // WHAT IT STANDS ON, AS THE OTHER TWO NO-PROGRESS RELEASES READ IT
                 // (#1958). A walk to a counter is handed whole to upstream's
                 // mover, and one that never starts from off the mesh ends only
@@ -34584,7 +34650,11 @@ private:
                 // never asked. A dead or fighting character is not read: the
                 // recovery may start a walk or a hearthstone.
                 if (OverseerDecisions::StallRecoveryMayRead(bot->IsAlive(), bot->IsInCombat()))
-                    ReadStalledFooting(bot, name, pos);
+                    ReadStalledFooting(bot, name, pos, false, &pathType);
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' at the travel backstop for '{}': {}, stuck attempts {}, "
+                         "movement generator {}, path type {}",
+                         name, target, standing, attempts, generatorWord, pathType);
                 _travelAims.Release(name, OverseerDecisions::TravelBackstopReleaseReason);
                 continue;
             }
@@ -44312,8 +44382,10 @@ private:
     }
 
     bool ReadStalledFooting(Player* bot, std::string const& name, WorldPosition const& aim,
-                            bool groundRefused = false)
+                            bool groundRefused = false, std::string* pathTypeRead = nullptr)
     {
+        // `pathTypeRead` is given the type of the path computed below, in words,
+        // and is left alone when none is computed (an instance, no mesh).
         // A GIVE-UP AFTER EVERY BEARING WAS REFUSED IS A RELEASE TOO, read by
         // the same instruments and the same time-based rule.
         OverseerDecisions::StallRecoveryLimits const& limits = STALL_RECOVERY_LIMITS;
@@ -44349,6 +44421,8 @@ private:
         reading.pathComputed =
             path.CalculatePath(aim.GetPositionX(), aim.GetPositionY(), aim.GetPositionZ());
         PathType const type = path.GetPathType();
+        if (pathTypeRead)
+            *pathTypeRead = PathTypeWords(type);
         reading.pathNoPath = (type & PATHFIND_NOPATH) != 0;
         reading.pathShortcut = (type & PATHFIND_NOT_USING_PATH) != 0;
         reading.pathEndOffMesh = (type & PATHFIND_FARFROMPOLY_END) != 0;
