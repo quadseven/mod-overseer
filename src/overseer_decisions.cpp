@@ -16658,6 +16658,15 @@ PartyFlightPlan PlanPartyFlight(std::vector<PartyFlightMember> const& members)
             continue;
         }
 
+        // A GUILD SEAT OF THE LEADER'S OWN RAID is not asked whether it can
+        // board. It is counted here, after the exemptions above, so the number
+        // is of seats that would have grounded him and of nobody else.
+        if (member.raidLeavesOut && !member.leader)
+        {
+            ++plan.raidSeatsLeftOut;
+            continue;
+        }
+
         // THE ORDER OF THESE FOUR IS THE ORDER A CHARACTER MEETS THEM, and
         // combat is asked LAST on purpose. A member that is both in a fight and
         // holding no node at all must report the node, because that is the half
@@ -18857,6 +18866,14 @@ bool RaidRunOwnsTheParty(RaidRunPhase phase)
 {
     return phase != RaidRunPhase::Idle && phase != RaidRunPhase::Form &&
            phase != RaidRunPhase::Restage;
+}
+
+bool RaidLeavesSeatOutOfFlight(RaidFlightSeatFacts const& facts)
+{
+    bool const gathering = facts.headPhase == RaidRunPhase::Form ||
+                           facts.headPhase == RaidRunPhase::Assemble;
+    return gathering && facts.inRaidGroup && facts.rosterKnown && !facts.onRoster &&
+           facts.botSession && !facts.steerable;
 }
 
 bool GuildFinderMayLeaveRaid(bool inItsFamilyRaid, RaidRunPhase phase)

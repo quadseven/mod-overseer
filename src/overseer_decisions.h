@@ -19523,6 +19523,10 @@ char const* HearthStayedDetail(bool castWasSeen, bool castWasQueued);
 //     is following in every sense that matters here and is exactly the
 //     character #360 measured 4100 yards behind.
 //
+// One more since the raid run: a GUILD SEAT OF A RAID THAT IS FORMING OR
+// ASSEMBLING, which this module does not steer. See RaidLeavesSeatOutOfFlight
+// for who that is and who it is not.
+//
 // WHAT HAPPENS TO A MEMBER THAT IS DEAD, IN COMBAT, OR STRANDED WHEN THE REST
 // DEPART - the question #360 asks to have answered explicitly:
 //
@@ -19614,6 +19618,10 @@ struct PartyFlightMember
     // every other aimed errand is gated on, asked of the member rather than
     // assumed from the leader.
     bool steerable{true};
+    // A guild seat the raid run leaves out of its head's flight, as
+    // RaidLeavesSeatOutOfFlight answers it. It neither boards nor grounds.
+    // Never true of the leader; the plan does not read it there.
+    bool raidLeavesOut{false};
     // The four halves of "in reach", each answered by the adapter.
     bool hasDepartureNode{false};
     bool masterInReach{false};
@@ -19656,6 +19664,9 @@ struct PartyFlightPlan
     PartyFlightBlock block{PartyFlightBlock::None};
     // The node `blockedBy` has never discovered, when that is what stopped it.
     std::uint32_t blockedNode{0};
+    // How many members behind the leader were left out as guild seats of its
+    // raid, for the one line the caller writes when the flight starts.
+    unsigned raidSeatsLeftOut{0};
 };
 
 // `members` is the whole group including the leader, as read this poll. The
@@ -22458,6 +22469,36 @@ char const* RaidRunPhaseName(RaidRunPhase phase);
 // neither open nor go on then, as a dungeon run already ends one. In FORM the
 // run's own pre-form bag gate deals with bag room, and IDLE is no run.
 bool RaidRunOwnsTheParty(RaidRunPhase phase);
+
+// DOES THE RAID LEAVE THIS MEMBER OUT OF ITS HEAD'S FLIGHT? A raid is formed
+// wherever its seats stand, so on the head's map there are guild seats this
+// module does not steer. PlanPartyFlight grounds a party for such a member, and
+// so one guild seat put a raid's head on foot while his family flew (measured
+// 2026-12-22 on the dev realm: node 2 to node 74 refused twice, both times for
+// a guild seat). While the run is in FORM or ASSEMBLE such a seat is left out:
+// it does not board and it does not ground the head. A seat left out here is
+// brought to the door by the raid run's own means or not at all.
+//
+// EVERY OTHER MEMBER KEEPS THE RULE IT HAD:
+//   * outside those two phases, or in a group that is not a raid, nobody is
+//     left out;
+//   * a roster character is never left out, steered or not: the family boards
+//     with its head or grounds him;
+//   * while the roster is not known nobody is left out, because then nobody can
+//     be told from the family;
+//   * a PERSON is never left out. A session with a client behind it grounds the
+//     head as before, because nobody else brings that player along;
+//   * a seat this module does steer is asked the same questions as anybody.
+struct RaidFlightSeatFacts
+{
+    RaidRunPhase headPhase{RaidRunPhase::Idle};  // of the run this leader heads
+    bool inRaidGroup{false};
+    bool rosterKnown{false};  // the last read of the roster named somebody
+    bool onRoster{false};
+    bool botSession{false};   // a session with no client socket behind it
+    bool steerable{false};    // what PartyFlightMember::steerable reads
+};
+bool RaidLeavesSeatOutOfFlight(RaidFlightSeatFacts const& facts);
 
 // MAY A MEMBER LEAVE ITS FAMILY'S RAID FOR A GUILD FINDER RUN? A raid run does
 // not own its party in IDLE, FORM and RESTAGE (#1789), so a member whose group
