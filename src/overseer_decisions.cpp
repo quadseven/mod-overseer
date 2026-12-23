@@ -19358,6 +19358,11 @@ RaidRunStep StepRaidRunRecover(RaidRunPhase current, RaidRunFacts const& facts)
 }
 }  // namespace
 
+bool RaidAssemblyIsAbandoned(RaidRunPhase phase, long unsteppedSeconds)
+{
+    return phase == RaidRunPhase::Assemble && unsteppedSeconds >= RAID_HEAD_AWAY_SECONDS;
+}
+
 long RaidAssembleWaitSeconds(unsigned awayOnOtherMap, long seatsComingAt)
 {
     long const ordinary = RAID_ASSEMBLE_WAIT_SECONDS +

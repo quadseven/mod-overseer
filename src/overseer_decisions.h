@@ -22473,6 +22473,12 @@ enum class RaidRunPhase : std::uint8_t
 
 char const* RaidRunPhaseName(RaidRunPhase phase);
 
+// AN ASSEMBLY NOBODY STEPS ANY MORE ENDS TOO. A run is stepped through its family's
+// roster: with the leader's row switched off, or the family gone, no poll reaches it and
+// no clock of its own counts. RAID_HEAD_AWAY_SECONDS again, so that one roster that
+// could not be read changes nothing; a run that is stepped again counts anew.
+bool RaidAssemblyIsAbandoned(RaidRunPhase phase, long unsteppedSeconds);
+
 // DOES THE RAID RUN OWN ITS PARTY? (#1789) From ASSEMBLE on, the run walks the
 // head to the door and then plays the instance; a town trip for bag room must
 // neither open nor go on then, as a dungeon run already ends one. In FORM the

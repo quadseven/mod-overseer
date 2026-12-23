@@ -163,6 +163,22 @@ void AnAssemblyWithoutItsHeadEnds()
           StepRaidRun(RaidRunPhase::Assemble, facts).phase == RaidRunPhase::Restage);
 }
 
+void AnAssemblyNobodyStepsEnds()
+{
+    // The task's cases: the leader's row is switched off, or the family is gone.
+    Check("one roster that was not read changes nothing",
+          !RaidAssemblyIsAbandoned(RaidRunPhase::Assemble, 5));
+    Check("nor does anything under five minutes",
+          !RaidAssemblyIsAbandoned(RaidRunPhase::Assemble, 299));
+    Check("at five minutes it ends", RaidAssemblyIsAbandoned(RaidRunPhase::Assemble, 300));
+    Check("a run that is stepped again counts anew",
+          !RaidAssemblyIsAbandoned(RaidRunPhase::Assemble, 0));
+    for (RaidRunPhase const phase :
+         {RaidRunPhase::Idle, RaidRunPhase::Form, RaidRunPhase::Restage, RaidRunPhase::Enter,
+          RaidRunPhase::Hold, RaidRunPhase::Clear, RaidRunPhase::Recover})
+        Check("no other phase is touched", !RaidAssemblyIsAbandoned(phase, 9000));
+}
+
 void AStrategyChangeIsNotSavedUnderTheHold()
 {
     Check("`nc` waits", !RaidDoorCommandRefusal(true, "bridge", "nc +gather").empty());
@@ -214,6 +230,16 @@ void TheAdapterCarriesItOut()
     std::size_t const settles = run.find("\n        SettleRaidWalkLoans();");
     Check("and the strategy lent for them comes off after the holds gave it back",
           settles != std::string::npos && holds < settles);
+    // A family without its leader is not stepped, so its end comes after the families.
+    std::size_t const stepped = run.find("run.steppedAt = std::time(nullptr);");
+    std::size_t const abandoned = run.find("EndAbandonedAssembly(family, run);");
+    Check("a run nobody steps ends before the holds are driven",
+          stepped != std::string::npos && stepped < abandoned && abandoned < holds);
+    std::string const ending = Body(text, "    void EndAbandonedAssembly(");
+    std::size_t const leaves = ending.find("run.phase = OverseerDecisions::RaidRunPhase::Restage;");
+    Check("it leaves ASSEMBLE before its walks are ended",
+          leaves != std::string::npos && leaves < ending.find("DriveRaidSeatWalks(gone, run,") &&
+              Has(ending, "DriveRaidSeatWalks(gone, run,"));
     std::size_t const headAim = run.find("\"the raid's head has been away too long\"");
     Check("his own walk ends before that way out too",
           headAim != std::string::npos && headAim < gone);
@@ -248,6 +274,7 @@ int main()
     ItFightsAndIsRevived();
     ItEndsWithAssemble();
     AnAssemblyWithoutItsHeadEnds();
+    AnAssemblyNobodyStepsEnds();
     AStrategyChangeIsNotSavedUnderTheHold();
     TheAdapterCarriesItOut();
     if (failures == 0)

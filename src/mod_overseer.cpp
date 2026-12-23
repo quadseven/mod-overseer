@@ -28986,15 +28986,13 @@ private:
             std::string const& name = *it;
             Player* const member = ObjectAccessor::FindPlayerByName(name);
             PlayerbotAI* const ai = member ? GET_PLAYERBOT_AI(member) : nullptr;
-            Group const* const group = member ? member->GetGroup() : nullptr;
             D::RaidWalkLoanFacts facts;
             facts.online = ai != nullptr;
             facts.assembles = InAnAssemblingRaid(member);
             facts.flies = (member && member->IsInFlight()) || _flightLoans.count(name) != 0 ||
                           _farFlightLoans.count(name) != 0;
             facts.held = HeldStill(name) || HeldAfterRevival(name);
-            facts.steersAnyway =
-                MaySteerItself(name) || (group && group->IsLeader(member->GetGUID()));
+            facts.steersAnyway = MaySteerItself(name) || (member && LeadsItsParty(member));
             D::RaidWalkLoan const step = D::ReadRaidWalkLoan(facts);
             if (step == D::RaidWalkLoan::Keep)
             {
@@ -61227,6 +61225,7 @@ private:
         long seatsComingAt{0};
         bool guildSeatsOut{false};  // ASSEMBLE drives them now
         time_t headAwaySince{0};    // since when the head is missing; 0 while he is there
+        time_t steppedAt{0};        // the last poll that found the family with its leader
         bool headLateSaid{false};   // the head outlasted the ordinary wait, said once
         bool enterAwaySaid{false};
         // The seat walks above are the inside phases' walk back to the door
@@ -62989,6 +62988,7 @@ private:
             if (roster.leader.empty())
                 continue;
             RaidRunState& run = _raidRuns[roster.family];
+            run.steppedAt = std::time(nullptr);
             auto const job = jobs.find(roster.leader);
             std::string const keyword = OverseerDecisions::RaidKeywordForJob(
                 job == jobs.end() ? std::string() : job->second);
@@ -63967,13 +63967,40 @@ private:
         // whole poll, and that poll is spent on a ledge over lava.
         for (auto& [family, run] : _raidRuns)
         {
-            (void)family;
+            if (OverseerDecisions::RaidAssemblyIsAbandoned(
+                    run.phase, long(std::time(nullptr) - run.steppedAt)))
+                EndAbandonedAssembly(family, run);
             if (run.phase != RaidRunPhase::Assemble)
                 EndRaidSeatWalks(run, "the raid is no longer assembling");
         }
         DriveRaidDoorHolds();
         SettleRaidWalkLoans();
         ReturnRaidStayLeases(ghostsWalked);
+    }
+
+    // An assembly whose family no poll reaches goes to its rest like one whose head stays
+    // away, and lets go the same way. The run is kept: a family that comes back finds it.
+    void EndAbandonedAssembly(std::string const& family, RaidRunState& run)
+    {
+        LOG_WARN("module.overseer",
+                 "overseer: raid run for family '{}' ASSEMBLE -> RESTAGE - the roster has not "
+                 "named the family with its leader for five minutes; the raid lets go of "
+                 "everybody",
+                 family);
+        run.phase = OverseerDecisions::RaidRunPhase::Restage;
+        run.phaseSince = std::time(nullptr);
+        run.headLateSaid = false;
+        OverseerDecisions::RaidDoor const* const door =
+            OverseerDecisions::RaidDoorFor(run.keyword);
+        if (!door)
+            return;
+        _travelAims.ReleaseRunAim(run.head,
+                                  OverseerDecisions::TravelAimAtPosition(
+                                      door->outsideMapId, door->stageX, door->stageY, door->stageZ),
+                                  "the raid's family is not on the roster");
+        OverseerDecisions::FamilyRoster gone;
+        gone.family = family;
+        DriveRaidSeatWalks(gone, run, nullptr, nullptr, door, false, false, {});
     }
 
     // ------------------------------- the hold at a raid's door (ticket 765) --
