@@ -23615,6 +23615,18 @@ char const* ExitHearthStepWord(ExitHearthStep step)
     return "unknown";
 }
 
+ExitLandingMap ExitLandingMapFor(ExitLandingFacts const& facts)
+{
+    if (!facts.inFinderGroup || !facts.inDungeon)
+        return {};
+    return {true, facts.entryPointKnown ? facts.entryPointMapId : facts.bindMapId};
+}
+
+uint32_t ExitComesOutOnMap(ExitHearthFacts const& facts)
+{
+    return facts.ownLandingKnown ? facts.ownLandingMapId : facts.doorMapId;
+}
+
 bool OffContinentHearthLetThrough(ExitHearthFacts const& facts)
 {
     // NEVER, SINCE #1388, EXCEPT FOR A PARTY THAT CANNOT WALK OUT AT ALL (#1478).
@@ -23630,7 +23642,7 @@ bool OffContinentHearthLetThrough(ExitHearthFacts const& facts)
     // 65 EXIT cycles. The withhold gives way only once the walk has failed for
     // SEALED_WALK_HEARTH_AFTER_SECONDS, which the failing-walk clock reaches only
     // across repeated failed EXITs, and only until the attempts are spent.
-    return facts.doorMapKnown && facts.bindMapId != facts.doorMapId &&
+    return facts.doorMapKnown && facts.bindMapId != ExitComesOutOnMap(facts) &&
            facts.failedWalkSeconds >= SEALED_WALK_HEARTH_AFTER_SECONDS;
 }
 
@@ -23667,11 +23679,15 @@ std::string ExitHearthImpossibleReason(ExitHearthFacts const& facts, unsigned ma
     // walk has failed (#1388), until it is rebound on the door's continent.
     // A stand-in guest is not family, so there is no family to keep together
     // and no walk out that could ever move it (#1427): its own bind is home.
-    if (facts.doorMapKnown && facts.bindMapId != facts.doorMapId && !facts.standinGuest &&
-        !OffContinentHearthLetThrough(facts))
+    // Measured against the map THIS member comes out on, which for a finder
+    // group is not the door's: see ExitLandingMapFor.
+    if (facts.doorMapKnown && facts.bindMapId != ExitComesOutOnMap(facts) &&
+        !facts.standinGuest && !OffContinentHearthLetThrough(facts))
         return "hearthstone bound on map " + std::to_string(facts.bindMapId) +
-               ", not on map " + std::to_string(facts.doorMapId) +
-               " where the exit door lets out, so the stone is withheld and the member "
+               ", not on map " + std::to_string(ExitComesOutOnMap(facts)) +
+               (facts.ownLandingKnown ? " where the dungeon finder puts this member back"
+                                      : " where the exit door lets out") +
+               ", so the stone is withheld and the member "
                "is held for the walk out (#1388)";
     return "";
 }

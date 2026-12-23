@@ -26594,6 +26594,15 @@ struct ExitHearthFacts
     bool doorMapKnown{false};
     uint32_t doorMapId{0};
     uint32_t bindMapId{0};
+    // WHERE THIS MEMBER COMES OUT, WHEN THAT IS NOT WHERE THE DOOR LEADS. The
+    // core sends a dungeon finder group's member back to its own entry point.
+    // Measured on the dev realm 2026-12-23: three members left Dire Maul East,
+    // whose door leads to map 1, and came out on map 0, where the finder had
+    // taken them in. The two left inside, bound on map 0, were refused their
+    // stones for the door's map 1. Read from ExitLandingMapFor. Unknown means
+    // the door's map, and it is not asked while `doorMapKnown` is false.
+    bool ownLandingKnown{false};
+    uint32_t ownLandingMapId{0};
     // HOW LONG THE WALK OUT HAS BEEN FAILING (#1202). The withhold above is a
     // preference for the walk, so it holds only while the walk can still
     // succeed. Past OFF_CONTINENT_HEARTH_AFTER_SECONDS the stone is the only way
@@ -26620,6 +26629,33 @@ struct ExitHearthFacts
     bool landingWithinLeaderWalkRange{true};
 };
 
+// WHERE ONE MEMBER COMES OUT WHEN IT LEAVES THROUGH THE DOOR, as the core
+// decides it for a member of a dungeon finder group that stands in a dungeon:
+// at its entry point, or at its hearthstone's bind when it has none. For
+// everybody else the door's own target counts, and the answer is unknown.
+// Asked on every poll: the entry point is each member's own, and the core
+// empties it when it is used.
+struct ExitLandingFacts
+{
+    bool inFinderGroup{false};
+    bool inDungeon{false};
+    bool entryPointKnown{false};
+    uint32_t entryPointMapId{0};
+    uint32_t bindMapId{0};
+};
+
+struct ExitLandingMap
+{
+    bool known{false};  // false: the map the door leads to
+    uint32_t mapId{0};
+};
+
+ExitLandingMap ExitLandingMapFor(ExitLandingFacts const& facts);
+
+// The map a stone is measured against: the member's own landing map when it is
+// known, the door's otherwise.
+uint32_t ExitComesOutOnMap(ExitHearthFacts const& facts);
+
 // How long a walk out must have failed before a stone bound off the door's
 // continent is let through. The same ten minutes EVACUATION_WALK_BOUND_SECONDS
 // gives a walk, which is the module's measure of a walk that is not coming back.
@@ -26645,7 +26681,7 @@ enum class ExitHearthStep
     StopFirst,   // moving: hold it still this poll, cast on a later one
     Waiting,     // a hearth is in flight, or combat has to end first
     Impossible   // dead, no stone, stone on cooldown, the attempts are spent,
-                 // or the stone is bound off the door's map (#1142)
+                 // or the stone is bound off the map it comes out on (#1142)
 };
 
 // How many casts one episode may ask of one character. A cast that never
@@ -26698,8 +26734,8 @@ bool HearthMovingIsStale(bool splineInFlight, MoveGenerator generator);
 char const* ExitHearthStepWord(ExitHearthStep step);
 
 // Why a member cannot hearth, in the words the log and the timeline use; empty
-// for a member that can, or is not inside. A stone bound off the door's map
-// names both maps and says it is withheld.
+// for a member that can, or is not inside. A stone bound off the map the member
+// comes out on names both maps and says it is withheld.
 // Whether a stone bound off the door's continent is let through anyway. It was
 // true once the walk had failed for OFF_CONTINENT_HEARTH_AFTER_SECONDS or the
 // family had hearthed out (#1202, #1316); it is never true since #1388, which
@@ -26739,8 +26775,9 @@ bool ExitHearthHoldsAdoption(std::vector<ExitHearthStep> const& steps,
 // module owns which step each member takes, including the two-pass landing
 // preflight against the leader, and whether the episode holds adoption.
 
-// One member as read this poll. `facts` carries what is the member's own; the
-// module fills in the door map, the family's hearth state and the landing check.
+// One member as read this poll. `facts` carries what is the member's own, the
+// map it comes out on included; the module fills in the door map, the family's
+// hearth state and the landing check.
 struct ExitMemberReading
 {
     std::string name;

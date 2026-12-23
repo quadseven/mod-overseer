@@ -512,6 +512,36 @@ void TheDoorsContinentReachesEveryMember()
               effects.members[0].step == OverseerDecisions::ExitHearthStep::Cast, true);
 }
 
+// The reading of 2026-12-23: a finder group left Dire Maul East, whose door
+// leads to map 1, and came out on map 0. The two left inside are bound there.
+void AFinderMembersStoneIsMeasuredWhereItComesOut()
+{
+    OverseerDecisions::ExitReading reading = ReadingWithLeaderCasting();
+    reading.doorMapKnown = true;
+    reading.doorMapId = 1;
+    reading.members.push_back(ReadyMember("Follower"));
+    for (OverseerDecisions::ExitMemberReading& member : reading.members)
+    {
+        member.facts.ownLandingKnown = true;
+        member.facts.ownLandingMapId = 0;
+    }
+    OverseerDecisions::ExitEffects effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("the leader's stone is cast for the map he comes out on",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::Cast, true);
+    CheckBool("and so is the follower's",
+              effects.members[1].step == OverseerDecisions::ExitHearthStep::Cast, true);
+    CheckBool("a hearth is in play, so the run is not adopted again", effects.holdsAdoption,
+              true);
+
+    // Each member has its own entry point, so one answer is not the other's.
+    reading.members[1].facts.ownLandingMapId = 1;
+    effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("the leader's answer is his own",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::Cast, true);
+    CheckBool("a member the finder took in from map 1 keeps its stone for map 0 withheld",
+              effects.members[1].step == OverseerDecisions::ExitHearthStep::Impossible, true);
+}
+
 void AMovingMemberIsHeldStillFirst()
 {
     OverseerDecisions::ExitReading reading = ReadingWithLeaderCasting();
@@ -560,6 +590,7 @@ int main()
     AStoneBoundAwayFromTheLeadersLandingIsWithheld();
     ALeaderWhoStaysIsMeasuredWhereItStands();
     TheDoorsContinentReachesEveryMember();
+    AFinderMembersStoneIsMeasuredWhereItComesOut();
     AMovingMemberIsHeldStillFirst();
     AMemberNotInsideIsNotTouched();
     if (!failures)

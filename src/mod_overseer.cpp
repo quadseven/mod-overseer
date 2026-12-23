@@ -44740,6 +44740,26 @@ private:
                 bot->GetPositionY(), bot->GetPositionZ()};
     }
 
+    // WHERE THIS MEMBER COMES OUT, for the stone's withhold. Read again on every
+    // poll and never kept: see ExitLandingMapFor. Asked of a member that stands
+    // on a map.
+    static void ReadExitLanding(Player* bot, OverseerDecisions::ExitHearthFacts& facts)
+    {
+        Group* const group = bot->GetGroup();
+        // GetEntryPoint  Player.h:2428  WorldLocation const& GetEntryPoint() const
+        uint32 const entryMap = bot->GetEntryPoint().GetMapId();
+        OverseerDecisions::ExitLandingFacts landing;
+        landing.inFinderGroup = group && group->isLFGGroup();
+        landing.inDungeon = bot->GetMap() && bot->GetMap()->IsDungeon();
+        landing.entryPointKnown = entryMap != MAPID_INVALID;
+        landing.entryPointMapId = entryMap;
+        landing.bindMapId = static_cast<uint32_t>(bot->m_homebindMapId);
+        OverseerDecisions::ExitLandingMap const own =
+            OverseerDecisions::ExitLandingMapFor(landing);
+        facts.ownLandingKnown = own.known;
+        facts.ownLandingMapId = own.mapId;
+    }
+
     // PREFLIGHT THE FAMILY BEFORE A HEARTH: every proposed landing is checked
     // against where the leader will be after this pass. The catch-up walk cannot
     // reunite a member beyond its foot limit, so that stone is withheld. Returns
@@ -44785,6 +44805,7 @@ private:
                 member.facts.pending = HearthPendingFor(name);
                 member.facts.attempts = episode.attempts[name];
                 member.facts.bindMapId = static_cast<uint32_t>(bot->m_homebindMapId);
+                ReadExitLanding(bot, member.facts);
                 member.facts.failedWalkSeconds = episode.walkFailingSince
                     ? std::time(nullptr) - episode.walkFailingSince
                     : 0;
@@ -44833,9 +44854,10 @@ private:
                             LOG_WARN("module.overseer",
                                      "overseer: EXIT HEARTH - '{}' is sealed in: the walk out of "
                                      "map {} has failed for {} seconds, so the stone bound on "
-                                     "map {} is no longer withheld for the door's map {} (#1478)",
+                                     "map {} is no longer withheld for map {}, where this member "
+                                     "comes out (#1478)",
                                      name, episode.mapId, facts.failedWalkSeconds,
-                                     facts.bindMapId, facts.doorMapId);
+                                     facts.bindMapId, OverseerDecisions::ExitComesOutOnMap(facts));
                         LOG_WARN("module.overseer",
                                  "overseer: EXIT HEARTH - '{}' is hearthing out of map {} "
                                  "(attempt {} of {}) because {}; the campaign stays as it is "
@@ -47440,6 +47462,7 @@ private:
                     facts.doorMapKnown = episode.doorMapKnown;
                     facts.doorMapId = episode.doorMapId;
                     facts.bindMapId = static_cast<uint32_t>(bot->m_homebindMapId);
+                    ReadExitLanding(bot, facts);
                     facts.failedWalkSeconds = now - episode.walkFailingSince;
                     facts.standinGuest = IsStandinGuest(name);
                 }
