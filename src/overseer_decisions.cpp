@@ -18862,9 +18862,19 @@ char const* RaidRunPhaseName(RaidRunPhase phase)
     return "IDLE";
 }
 
-bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool playedByAPerson)
+bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool inItsRaid,
+                    bool playedByAPerson)
 {
-    return phase == RaidRunPhase::Assemble && runHoldsItsAim && !playedByAPerson;
+    return phase == RaidRunPhase::Assemble && runHoldsItsAim && inItsRaid && !playedByAPerson;
+}
+
+RaidWalkLoan ReadRaidWalkLoan(RaidWalkLoanFacts const& facts)
+{
+    if (!facts.online)
+        return RaidWalkLoan::Forget;
+    if (facts.assembles || facts.flies || facts.held)
+        return RaidWalkLoan::Keep;
+    return facts.steersAnyway ? RaidWalkLoan::Forget : RaidWalkLoan::TakeBack;
 }
 
 bool RaidRunOwnsTheParty(RaidRunPhase phase)

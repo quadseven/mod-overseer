@@ -22516,9 +22516,30 @@ bool RaidLeavesSeatOutOfFlight(RaidFlightSeatFacts const& facts);
 //
 // So while the raid assembles and the run itself holds the claim on the aim, the
 // member may steer itself, as one on an errand of its own may. Leaving ASSEMBLE or
-// reaching the door ends the claim, and with it this. Never for a person's
-// character: nothing is lent to somebody who plays by hand.
-bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool playedByAPerson);
+// reaching the door ends the claim, and with it this; so does leaving the raid. Never
+// for a person's character: nothing is lent to somebody who plays by hand.
+bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool inItsRaid,
+                    bool playedByAPerson);
+
+// `new rpg` LENT FOR THAT WALK, AND WHEN IT IS TAKEN BACK. Only what the walk lent is
+// ever taken, and not while something else needs it or owes it.
+struct RaidWalkLoanFacts
+{
+    bool online{false};
+    bool assembles{false};     // its raid is in ASSEMBLE and it is in that raid
+    bool flies{false};         // in the air, or lent the strategy for a flight
+    bool held{false};          // another hold stands on it and may give it back
+    bool steersAnyway{false};  // an errand, an escort or the lead of its group
+};
+
+enum class RaidWalkLoan : std::uint8_t
+{
+    Keep,      // asked again on the next poll
+    Forget,    // no longer the walk's to take
+    TakeBack,
+};
+
+RaidWalkLoan ReadRaidWalkLoan(RaidWalkLoanFacts const& facts);
 
 // MAY A MEMBER LEAVE ITS FAMILY'S RAID FOR A GUILD FINDER RUN? A raid run does
 // not own its party in IDLE, FORM and RESTAGE (#1789), so a member whose group

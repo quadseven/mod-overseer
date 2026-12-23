@@ -28949,9 +28949,63 @@ private:
                              owner == D::TravelOwner::Run;
         Player* const member = ObjectAccessor::FindPlayerByName(name);
         return D::RaidWalkSteers(
-            phase->second, runsAim,
+            phase->second, runsAim, InAnAssemblingRaid(member),
             D::PlayedByAPerson(member && GET_PLAYERBOT_AI(member), ClientAttached(member),
                                OnRoster(name)));
+    }
+
+    // In the raid of a run that assembles, by the group the run formed: a member that
+    // was put out of it keeps the family's phase and is no longer walked there.
+    bool InAnAssemblingRaid(Player* member) const
+    {
+        Group const* const group = member ? member->GetGroup() : nullptr;
+        if (!group)
+            return false;
+        for (auto const& [family, run] : _raidRuns)
+        {
+            (void)family;
+            if (run.phase == OverseerDecisions::RaidRunPhase::Assemble &&
+                run.groupId == group->GetGUID().GetRawValue())
+                return true;
+        }
+        return false;
+    }
+
+    // Who was lent `new rpg` for its raid's walk (DriveTravel), until it is taken back.
+    // See OverseerDecisions::ReadRaidWalkLoan. The party poll would take it off a
+    // follower too, but up to thirty seconds later, and not at all while the group's
+    // leader is out of the world. In memory: a restart leaves it to that poll.
+    std::set<std::string> _raidWalkLoans;
+
+    // Asked on every raid poll after the door's holds, which give the loan back.
+    void SettleRaidWalkLoans()
+    {
+        namespace D = OverseerDecisions;
+        for (auto it = _raidWalkLoans.begin(); it != _raidWalkLoans.end();)
+        {
+            std::string const& name = *it;
+            Player* const member = ObjectAccessor::FindPlayerByName(name);
+            PlayerbotAI* const ai = member ? GET_PLAYERBOT_AI(member) : nullptr;
+            Group const* const group = member ? member->GetGroup() : nullptr;
+            D::RaidWalkLoanFacts facts;
+            facts.online = ai != nullptr;
+            facts.assembles = InAnAssemblingRaid(member);
+            facts.flies = (member && member->IsInFlight()) || _flightLoans.count(name) != 0 ||
+                          _farFlightLoans.count(name) != 0;
+            facts.held = HeldStill(name) || HeldAfterRevival(name);
+            facts.steersAnyway =
+                MaySteerItself(name) || (group && group->IsLeader(member->GetGUID()));
+            D::RaidWalkLoan const step = D::ReadRaidWalkLoan(facts);
+            if (step == D::RaidWalkLoan::Keep)
+            {
+                ++it;
+                continue;
+            }
+            if (step == D::RaidWalkLoan::TakeBack &&
+                ai->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
+                ai->ChangeStrategy("-new rpg", BOT_STATE_NON_COMBAT);
+            it = _raidWalkLoans.erase(it);
+        }
     }
 
     bool MaySteerItself(std::string const& name) const
@@ -35166,6 +35220,8 @@ private:
                               name, target);
                     continue;
                 }
+                if (WalksToItsRaid(name))
+                    _raidWalkLoans.insert(name);
                 // AND A RE-GRANT IS NOT A GRANT (#293). Reaching here with
                 // this errand having already held the wheel means something
                 // outside this drive took the strategy off a character that was
@@ -62778,6 +62834,17 @@ private:
                 if (!seat || seat->GetGroup() != group)
                     EndRaidSeatWalk(name, "it is no longer in the raid");
             }
+        for (auto it = run.seatsWalking.begin(); it != run.seatsWalking.end();)
+        {
+            Player const* const seat = ObjectAccessor::FindPlayerByName(*it);
+            if (!seat || seat->GetGroup() == group)
+            {
+                ++it;
+                continue;
+            }
+            _travelAims.ReleaseRunAim(*it, aim, "it is no longer in the raid");
+            it = run.seatsWalking.erase(it);
+        }
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
@@ -62917,17 +62984,11 @@ private:
         _raidRunBackGhosts.clear();
         _raidDoorWalkers.clear();
         std::set<std::string> ghostsWalked;
-        // Family and follower, of every raid that assembled as this poll began.
-        std::vector<std::pair<std::string, std::string>> lentTheWalk;
         for (OverseerDecisions::FamilyRoster const& roster : LoadFamilyRosters())
         {
             if (roster.leader.empty())
                 continue;
             RaidRunState& run = _raidRuns[roster.family];
-            if (run.phase == RaidRunPhase::Assemble)
-                for (OverseerDecisions::FamilyMember const& member : roster.members)
-                    if (member.name != roster.leader)
-                        lentTheWalk.emplace_back(roster.family, member.name);
             auto const job = jobs.find(roster.leader);
             std::string const keyword = OverseerDecisions::RaidKeywordForJob(
                 job == jobs.end() ? std::string() : job->second);
@@ -63644,6 +63705,16 @@ private:
                 run.runBackWalking = 0;
             }
 
+            // HIS OWN WALK ENDS WITH IT, and is no missed approach: he may be out of the
+            // world, so it is asked before the drives that need him.
+            if (was == RaidRunPhase::Assemble && run.phase == RaidRunPhase::Restage &&
+                !step.releaseHeadAim)
+                _travelAims.ReleaseRunAim(
+                    roster.leader,
+                    OverseerDecisions::TravelAimAtPosition(door->outsideMapId, door->stageX,
+                                                           door->stageY, door->stageZ),
+                    "the raid's head has been away too long");
+
             if (!head)
             {
                 // HIS ABSENCE ENDED ASSEMBLE: the family's aims and the `+stay`s end
@@ -63901,19 +63972,7 @@ private:
                 EndRaidSeatWalks(run, "the raid is no longer assembling");
         }
         DriveRaidDoorHolds();
-        // `new rpg` WAS LENT FOR THE WALK, and the hold has just given it back. However
-        // ASSEMBLE ended, it comes off here: the party poll takes it off a follower up to
-        // thirty seconds later, and not at all while the group's leader is out of the
-        // world, and nobody is to stroll on that ledge or inside the raid meanwhile.
-        for (auto const& [family, name] : lentTheWalk)
-        {
-            if (_raidRuns[family].phase == RaidRunPhase::Assemble)
-                continue;
-            Player* const member = ObjectAccessor::FindPlayerByName(name);
-            PlayerbotAI* const ai = member ? GET_PLAYERBOT_AI(member) : nullptr;
-            if (ai && !MaySteerItself(name) && ai->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
-                ai->ChangeStrategy("-new rpg", BOT_STATE_NON_COMBAT);
-        }
+        SettleRaidWalkLoans();
         ReturnRaidStayLeases(ghostsWalked);
     }
 
