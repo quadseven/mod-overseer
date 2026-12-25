@@ -7905,6 +7905,20 @@ public:
         return it != _state.end() && it->second.inertFollowerAim;
     }
 
+    // WHETHER A REFUSED WALK CURRENTLY HOLDS THIS CHARACTER'S WHEEL (#1932).
+    // The leadership poll asks this before it grants `new rpg` to a leader
+    // again. The limit is the one DriveTravel gives the errand up at, so the
+    // hold is over at the give-up whatever its release decides. Read without
+    // creating a record, for the reason TargetFor gives: this is asked about
+    // every leader on every leadership poll.
+    bool FootingRefusalHoldsTheWheel(std::string const& name) const
+    {
+        TravelState const* const state = FindState(name);
+        return state &&
+               OverseerDecisions::FootingRefusalHoldsTheWheel(state->footing,
+                                                              TRAVEL_GROUND_REFUSAL_LIMIT);
+    }
+
     // HOW FAR ALONG ITS SURVEYED ROUTE THIS CHARACTER IS, as a point index, or
     // -1 when it walks no route. Read without creating a record, for the reason
     // TargetFor gives. See OverseerDecisions::RouteCursorAdvanced.
@@ -14127,7 +14141,14 @@ private:
             if (mayCarry && !leaderAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT) &&
                 leadership.grantNewRpg &&
                 !HeldAfterRevival(leader->GetName()) &&
-                !HeldStill(leader->GetName()))
+                !HeldStill(leader->GetName()) &&
+                // AND NOT WHILE A REFUSED WALK HOLDS THE WHEEL (#1932). A
+                // refusal takes `new rpg` off on every refused poll, and an
+                // idle status with the strategy back on becomes a randomly
+                // chosen destination on its next tick. The travel drive hands
+                // it back itself once a step is proved, and the hold is over
+                // at the refused poll that gives the errand up.
+                !_travelAims.FootingRefusalHoldsTheWheel(leaderName))
             {
                 LOG_WARN("module.overseer",
                          "overseer: '{}' leads but did not carry `new rpg` - granting it, "

@@ -1968,6 +1968,14 @@ void FootingHeld(FootingRefusalState& state)
     state.anchored = false;
 }
 
+bool FootingRefusalHoldsTheWheel(FootingRefusalState const& footing, unsigned limit)
+{
+    // The same bound FootingRefused gives up at, read from the same count, so
+    // the poll that gives the errand up is the poll that lets go of the wheel.
+    bool const givenUp = limit != 0 && footing.consecutive >= limit;
+    return footing.anchored && !givenUp;
+}
+
 bool TravelEndpointWithinTolerance(float routedEndZ, float requestedZ,
                                    float toleranceYards)
 {
