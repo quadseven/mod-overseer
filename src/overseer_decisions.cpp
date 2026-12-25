@@ -19441,6 +19441,20 @@ GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
     return byRoster;
 }
 
+RaidAtDoorCount CountRaidMemberAtDoor(bool alive, bool atStaging, GearRole duty, bool isHead)
+{
+    RaidAtDoorCount count;
+    if (!alive || !atStaging)
+        return count;
+    count.seats = 1;
+    count.head = isHead;
+    if (duty == GearRole::Tank)
+        count.tanks = 1;
+    else if (duty == GearRole::Healer)
+        count.healers = 1;
+    return count;
+}
+
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
 {
     RaidRunStep step;
