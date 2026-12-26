@@ -274,6 +274,7 @@
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
 #include "Creature.h"
+#include "GossipDef.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -73347,6 +73348,11 @@ private:
                 // click it, and read the crossing back. Routed on its first word
                 // beside `use-gameobject`, so no ENUM migration is needed.
                 detail = DoPortalUse(player, command, status, rowResult, id);
+            else if (kind == "quest" && OverseerDecisions::IsQuestTalkRow(command))
+            {
+                detail = DoQuestTalk(player, command, status, rowResult);
+                EndQuestHolderLinger(player);
+            }
             else if (kind == "quest" && OverseerDecisions::IsQuestUseRow(command))
                 // A QUEST OBJECTIVE THAT NEEDS A USE: an item used at a creature,
                 // or a gameobject clicked. Routed on the first word beside
@@ -95144,6 +95150,70 @@ private:
                 return item;
         }
         return nullptr;
+    }
+
+    static char const* DoQuestTalk(Player* player, std::string const& command, char const*& status,
+                                   std::string& out)
+    {
+        namespace D = OverseerDecisions;
+        auto const request = D::ParseQuestTalk(command);
+        if (!request)
+            return "expected talk creature:<entry> menu:<id> option:<index> quest:<id>";
+
+        auto const incompleteInLog = [&]()
+        {
+            return player->FindQuestSlot(request->quest) < MAX_QUEST_LOG_SIZE &&
+                   player->GetQuestStatus(request->quest) == QUEST_STATUS_INCOMPLETE;
+        };
+        if (char const* reason = D::QuestTalkRefusal(*request, incompleteInLog()))
+            return reason;
+        WorldSession* session = player->GetSession();
+        PlayerMenu* talk = player->PlayerTalkClass;
+        if (!GET_PLAYERBOT_AI(player) || !session || session->GetPlayer() != player || !talk ||
+            SessionIsLoggingOut(session) || !player->IsInWorld() || !player->IsAlive() ||
+            player->IsInCombat() || player->IsInFlight())
+            return "bot unavailable for dialogue";
+
+        Creature* npc = player->FindNearestCreature(request->creature, INTERACTION_DISTANCE);
+        if (!npc || !player->GetNPCIfCanInteractWith(npc->GetGUID(), UNIT_NPC_FLAG_GOSSIP))
+            return "quest creature out of interaction range or unavailable";
+        ObjectGuid const guid = npc->GetGUID();
+        // A refused hello must not leave a previous conversation selectable.
+        talk->ClearMenus();
+        GossipMenu& menu = talk->GetGossipMenu();
+        menu.SetSenderGUID(ObjectGuid::Empty);
+        WorldPacket hello(CMSG_GOSSIP_HELLO);
+        hello << guid;
+        session->HandleGossipHelloOpcode(hello);
+
+        for (uint32 expected : D::BearTalkMenus)
+        {
+            if (!incompleteInLog())
+                return "quest no longer active";
+            GossipMenuItem const* item = menu.GetItem(request->option);
+            if (char const* reason = D::QuestMenuRefusal(expected, menu.GetMenuId(),
+                    menu.GetSenderGUID() == guid, item != nullptr, item && item->IsCoded,
+                    item ? item->BoxMoney : 0))
+                return reason;
+            if (!item || item->OptionType != GOSSIP_OPTION_GOSSIP || !item->BoxMessage.empty())
+                return "option is not plain dialogue";
+
+            // The session dispatches the click to the creature AI and scripts.
+            // The next iteration reads the menu they actually sent.
+            WorldPacket select(CMSG_GOSSIP_SELECT_OPTION);
+            select << guid << expected << request->option;
+            session->HandleGossipSelectOptionOpcode(select);
+        }
+
+        auto const after = player->GetQuestStatus(request->quest);
+        bool const complete = after == QUEST_STATUS_COMPLETE;
+        status = complete ? "applied" : "unchanged";
+        std::ostringstream result;
+        result << "{\"quest_id\":" << request->quest
+               << ",\"before\":" << static_cast<int>(QUEST_STATUS_INCOMPLETE)
+               << ",\"status\":" << static_cast<int>(after) << "}";
+        out = result.str();
+        return complete ? "" : "dialogue did not complete the quest";
     }
 
     static char const* DoQuest(Player* player, std::string const& command, char const*& status,

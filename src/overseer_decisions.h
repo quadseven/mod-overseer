@@ -7401,6 +7401,7 @@ bool IsRetireRow(std::string const& command);
 bool IsEnchantForRow(std::string const& command);
 // First word is `use-portal`. A malformed row still reaches the parser.
 bool IsPortalUseRow(std::string const& command);
+bool IsQuestTalkRow(std::string const& command);
 // First word is one of the two verbs. A malformed row still reaches the
 // parser and is refused in its words.
 bool IsQuestUseRow(std::string const& command);
@@ -9556,6 +9557,20 @@ float QuestUseCreatureReach(float spellMaxRangeYards);
 // tamed their beast by the end. The window (CastVerifyWindowMs) and the hold
 // that keeps the hunter still are taken from this, so both cover the channel.
 uint32_t QuestUseSpellMs(uint32_t castMs, uint32_t channelMs);
+
+// talk creature:<entry> menu:<credit menu> option:<index> quest:<id>
+struct QuestTalk
+{
+    std::uint32_t creature{}, menu{}, option{}, quest{};
+};
+
+std::optional<QuestTalk> ParseQuestTalk(std::string const& command);
+
+// Each gossip_menu_option leads to the next menu via option zero.
+inline constexpr std::array<std::uint32_t, 4> BearTalkMenus{3882, 3881, 3883, 3884};
+char const* QuestTalkRefusal(QuestTalk const& request, bool incompleteInLog);
+char const* QuestMenuRefusal(std::uint32_t expected, std::uint32_t shown, bool sameSender,
+                             bool offered, bool coded, std::uint32_t cost);
 
 struct QuestUseRequest
 {

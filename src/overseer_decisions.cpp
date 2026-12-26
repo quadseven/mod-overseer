@@ -29678,6 +29678,49 @@ bool QuestUseKeyed(std::string const& word, char const* key, std::uint32_t& valu
 
 }  // namespace
 
+bool IsQuestTalkRow(std::string const& command)
+{
+    auto const words = QuestUseWords(command);
+    return !words.empty() && words.front() == "talk";
+}
+
+std::optional<QuestTalk> ParseQuestTalk(std::string const& command)
+{
+    auto const words = QuestUseWords(command);
+    QuestTalk request;
+    if (words.size() != 5 || words[0] != "talk" ||
+        !QuestUseKeyed(words[1], "creature", request.creature) ||
+        !QuestUseKeyed(words[2], "menu", request.menu) ||
+        (words[3] != "option:0" && !QuestUseKeyed(words[3], "option", request.option)) ||
+        !QuestUseKeyed(words[4], "quest", request.quest))
+        return std::nullopt;
+    return request;
+}
+
+char const* QuestTalkRefusal(QuestTalk const& request, bool incompleteInLog)
+{
+    if (!incompleteInLog)
+        return "quest missing from log or no longer incomplete";
+    // The client menu has no quest ID. Bind the click to the creature's
+    // linked quest events so holding an unrelated quest cannot authorize it.
+    if (request.creature != 11956 || request.menu != BearTalkMenus.back() ||
+        request.option != 0 || (request.quest != 5929 && request.quest != 5930))
+        return "no known dialogue for this quest and option";
+    return nullptr;
+}
+
+char const* QuestMenuRefusal(std::uint32_t expected, std::uint32_t shown, bool sameSender,
+                             bool offered, bool coded, std::uint32_t cost)
+{
+    if (!sameSender || expected != shown)
+        return "creature did not show the expected menu";
+    if (!offered)
+        return "menu did not offer the option";
+    if (coded || cost)
+        return "option requires a code or money";
+    return nullptr;
+}
+
 bool IsQuestUseRow(std::string const& command)
 {
     std::vector<std::string> const words = QuestUseWords(command);
