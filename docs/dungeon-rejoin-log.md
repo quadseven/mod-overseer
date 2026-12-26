@@ -11,8 +11,9 @@ worldserver log:
     stranded outside map <map> - <n> went back in this poll
 
 It is printed only when a member actually changed map, so it is a measurement
-and not a postmark, on the same terms as "delivered is not done" above. The
-three lines around it are the whole recipe, in the order they appear:
+and not a postmark, on the same terms as "delivered is not done" in
+`docs/realm-traps.md`. The three lines around it are the whole recipe, in the
+order they appear:
 
 - `dungeon run <n> is short a member and is WALKING IT BACK to areatrigger <id>`
   - once per run, the moment the census finds somebody outside. This is the
