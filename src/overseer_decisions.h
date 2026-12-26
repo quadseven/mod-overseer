@@ -10672,6 +10672,12 @@ enum class UnissuedFlightStep : std::uint8_t
     Airborne, // already flying: said, not stopped
 };
 
+enum class CrossingRpgAction : std::uint8_t { Other, IdleRoll, GroundTaxi };
+
+// The crossing borrows the RPG driver for walking and its own taxi. It may
+// neither roll a new idle destination nor board an unissued taxi.
+bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issued);
+
 UnissuedFlightStep TownLeaderUnissuedFlight(bool mayCarryNewRpg, bool statusIsTravelFlight,
                                             bool moduleIssuedFlight, bool inFlight);
 

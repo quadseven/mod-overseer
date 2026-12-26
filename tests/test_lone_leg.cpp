@@ -318,6 +318,24 @@ void AnUnissuedFlightIsCancelledOnAnErrandLeader()
           true);
 }
 
+void CrossingFencesTheRpgTaxiAtExecution()
+{
+    using Tick = CrossingRpgAction;
+    Check("the berth's ordinary walking action still runs",
+          CrossingAllowsRpgAction(true, Tick::Other, false), true);
+    Check("an idle tick cannot roll a new flight during the crossing",
+          CrossingAllowsRpgAction(true, Tick::IdleRoll, false), false);
+    Check("an old clearance does not let the next idle tick roll another flight",
+          CrossingAllowsRpgAction(true, Tick::IdleRoll, true), false);
+    Check("an unissued taxi cannot board, even if its landing looks useful",
+          CrossingAllowsRpgAction(true, Tick::GroundTaxi, false), false);
+    Check("the berth errand's issued taxi can board",
+          CrossingAllowsRpgAction(true, Tick::GroundTaxi, true), true);
+    Check("ending the crossing gives ordinary RPG travel back",
+          CrossingAllowsRpgAction(false, Tick::IdleRoll, false) &&
+              CrossingAllowsRpgAction(false, Tick::GroundTaxi, false), true);
+}
+
 }  // namespace
 
 int main()
@@ -331,6 +349,7 @@ int main()
     AFailedRunWithAMemberHeldOffALethalLegMeetsAtTheInn();
     AnUnissuedFlightIsCancelledOnATownLeader();
     AnUnissuedFlightIsCancelledOnAnErrandLeader();
+    CrossingFencesTheRpgTaxiAtExecution();
     if (failures)
     {
         std::printf("%d failure(s)\n", failures);
