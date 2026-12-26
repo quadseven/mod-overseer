@@ -58258,45 +58258,47 @@ private:
 
         // A SAME-MAP RIDE FROM THE CANOPY first goes through the area trigger
         // 527 that carries the member down to the sea-level stop: the navmesh
-        // has no route from the canopy to the berth, so the berth walk would
-        // stall. Walk to the trigger source, then step through it
-        // (mod-overseer#1787).
+        // has no route from the canopy to the berth. Until the member knocks on
+        // it, the trigger is this walk's goal in place of the berth, reached by
+        // the same far walk and last steps (mod-overseer#1787).
+        float goalX = route.berthX, goalY = route.berthY, goalZ = route.berthZ;
+        bool goalKnown = route.world.berthKnown;
+        std::string goal = boat + "'s berth";
         if (memo.rideSameMap &&
             OverseerDecisions::RideFirstLegIsCanopyTrigger(p->GetZoneId(),
                                                            p->GetPositionZ(),
                                                            route.berthZ))
         {
-            AreaTrigger const* const trigger = sObjectMgr->GetAreaTrigger(527);
-            if (trigger)
+            if (AreaTrigger const* const trigger = sObjectMgr->GetAreaTrigger(527))
             {
-                float const dist = p->GetExactDist2d(trigger->x, trigger->y);
-                if (dist <= TRAVEL_ARRIVED_POSITION_YARDS)
+                D::CanopyTriggerLeg const leg = D::CanopyTriggerLegFor(
+                    p->GetExactDist2d(trigger->x, trigger->y), TRAVEL_ARRIVED_POSITION_YARDS);
+                if (leg == D::CanopyTriggerLeg::Knock)
                 {
-                    // At the trigger source: step through it down to Rut'theran.
-                    if (StepThroughAreaTrigger(name, p, "trigger:527"))
-                    {
-                        // crossed: fall through to the berth walk below.
-                    }
-                    else
+                    if (!StepThroughAreaTrigger(name, p, "trigger:527"))
                     {
                         holdIt();
                         return;
                     }
+                    // Down at Rut'theran: the berth walk has its own tries.
+                    memo.jobWalks = 0;
+                    memo.jobFineSteps = 0;
                 }
                 else
                 {
-                    // Walk to the trigger source.
-                    holdIt();
-                    StepTowardBerth(p, origin, trigger->x, trigger->y, trigger->z);
-                    return;
+                    goalX = trigger->x;
+                    goalY = trigger->y;
+                    goalZ = trigger->z;
+                    goalKnown = true;
+                    goal = "area trigger 527 above " + boat + "'s berth";
                 }
             }
         }
 
-        bool const nearBerth =
-            route.world.berthKnown && p->GetMapId() == origin &&
-            p->GetExactDist2d(route.berthX, route.berthY) <= D::SPAWN_WALK_ARRIVE_YARDS + 5.f;
-        if (nearBerth)
+        bool const nearGoal =
+            goalKnown && p->GetMapId() == origin &&
+            p->GetExactDist2d(goalX, goalY) <= D::SPAWN_WALK_ARRIVE_YARDS + 5.f;
+        if (nearGoal)
         {
             if (++memo.jobFineSteps > D::CROSS_FINE_STEP_TRIES)
             {
@@ -58304,18 +58306,18 @@ private:
                 return;
             }
             holdIt();
-            StepTowardBerth(p, origin, route.berthX, route.berthY, route.berthZ);
+            StepTowardBerth(p, origin, goalX, goalY, goalZ);
             return;
         }
 
-        releaseIt("it is walking to the berth again");
+        releaseIt("it is walking toward the berth again");
         if (memo.jobWalks >= D::CROSS_BERTH_WALK_TRIES)
         {
             FinishCrossJob(name, D::CrossEnd::Refused, D::CrossRefusal::GroundGaveUp, true);
             return;
         }
         ++memo.jobWalks;
-        if (!route.world.berthKnown || p->GetMapId() != origin)
+        if (!goalKnown || p->GetMapId() != origin)
             return;
 
         MailWalkEvidence ev;
@@ -58327,15 +58329,15 @@ private:
         ev.fromY = p->GetPositionY();
         ev.fromZ = p->GetPositionZ();
         ev.haveMailbox = true;
-        ev.mailboxName = boat + "'s berth";
-        ev.boxX = route.berthX;
-        ev.boxY = route.berthY;
-        ev.boxZ = route.berthZ;
+        ev.mailboxName = goal;
+        ev.boxX = goalX;
+        ev.boxY = goalY;
+        ev.boxZ = goalZ;
         ev.startYards = ev.bestYards = ev.nowYards = p->GetExactDist(ev.boxX, ev.boxY, ev.boxZ);
         ev.far = D::FarWalkAllowedAt(origin, p->GetZoneId());
         if (ev.far)
         {
-            ev.travel.target = "the berth of '" + boat + "'";
+            ev.travel.target = goal;
             ev.travel.mapId = origin;
             ev.travel.x = ev.boxX;
             ev.travel.y = ev.boxY;
@@ -58360,9 +58362,9 @@ private:
         check.ev = ev;
         _pendingMailWalks.push_back(check);
         LOG_INFO("module.overseer",
-                 "overseer: cross-to-map {} - '{}' walks to the berth for '{}' at ({:.1f}, "
+                 "overseer: cross-to-map {} - '{}' walks to {} at ({:.1f}, "
                  "{:.1f}, {:.1f}) on map {}, {:.0f} yards away (walk {} of {}) - {}",
-                 memo.jobRow, name, boat, route.berthX, route.berthY, route.berthZ, origin,
+                 memo.jobRow, name, goal, goalX, goalY, goalZ, origin,
                  ev.startYards, memo.jobWalks, D::CROSS_BERTH_WALK_TRIES, why);
     }
 
