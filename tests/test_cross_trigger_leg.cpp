@@ -73,12 +73,36 @@ void ARideFromTheCanopyGetsTheTriggerAsItsFirstLeg()
           !D::RideFirstLegIsCanopyTrigger(1, 1318.0f, 30.0f));
 }
 
+// The job's walk to the trigger. The trigger source is (9947.48, 2630.04); the
+// three far distances are members read standing on the canopy on 2026-12-25
+// (mod-overseer#1787), who timed out with the short step as their only mover.
+// Knock at 5 yards (the adapter's arrival tolerance); the short step only
+// within the far walk's 20 yard arrival plus 5, as on the berth leg.
+void ACanopyMemberFarFromTheTriggerWalksThereRatherThanSteps()
+{
+    Check("962 yards out takes the far walk",
+          D::CanopyTriggerLegFor(962.0f, 5.0f) == D::CanopyTriggerLeg::Walk);
+    Check("1881 yards out takes the far walk",
+          D::CanopyTriggerLegFor(1881.0f, 5.0f) == D::CanopyTriggerLeg::Walk);
+    Check("just past 25 yards takes the far walk",
+          D::CanopyTriggerLegFor(25.1f, 5.0f) == D::CanopyTriggerLeg::Walk);
+    Check("25 yards takes the short step",
+          D::CanopyTriggerLegFor(25.0f, 5.0f) == D::CanopyTriggerLeg::Step);
+    Check("just past the knock tolerance takes the short step",
+          D::CanopyTriggerLegFor(5.1f, 5.0f) == D::CanopyTriggerLeg::Step);
+    Check("5 yards knocks",
+          D::CanopyTriggerLegFor(5.0f, 5.0f) == D::CanopyTriggerLeg::Knock);
+    Check("on the trigger knocks",
+          D::CanopyTriggerLegFor(0.0f, 5.0f) == D::CanopyTriggerLeg::Knock);
+}
+
 }  // namespace
 
 int main()
 {
     ASameMapTriggerHopIsReadByPositionNotByMap();
     ARideFromTheCanopyGetsTheTriggerAsItsFirstLeg();
+    ACanopyMemberFarFromTheTriggerWalksThereRatherThanSteps();
     if (failures)
     {
         std::printf("%d failure(s)\n", failures);

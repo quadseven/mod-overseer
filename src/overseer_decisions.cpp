@@ -10935,6 +10935,15 @@ bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ)
     return false;
 }
 
+CanopyTriggerLeg CanopyTriggerLegFor(float yardsToTrigger, float knockYards)
+{
+    if (yardsToTrigger <= knockYards)
+        return CanopyTriggerLeg::Knock;
+    if (yardsToTrigger <= SPAWN_WALK_ARRIVE_YARDS + 5.f)
+        return CanopyTriggerLeg::Step;
+    return CanopyTriggerLeg::Walk;
+}
+
 char const* StrandedWayName(StrandedWay way)
 {
     switch (way)

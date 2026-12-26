@@ -12756,6 +12756,17 @@ bool SameMapTriggerLanded(float nowX, float nowY, float targetX, float targetY);
 // 141) counts when the member stands well above the stop's own level.
 bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ);
 
+// How a job's walk covers the ground to that trigger. StepTowardBerth is one
+// short proved step, so a member far out takes the far walk the berth gets
+// (mod-overseer#1787).
+enum class CanopyTriggerLeg
+{
+    Knock,  // within knockYards: step through it
+    Step,   // within the far walk's arrival: the short proved step
+    Walk    // further out: the far walk
+};
+CanopyTriggerLeg CanopyTriggerLegFor(float yardsToTrigger, float knockYards);
+
 // ------------------------ a member stranded on another continent (#274) --
 //
 // THE CROSSING ABOVE ONLY EVER MOVED A DUNGEON RUN'S LEADER, so a follower on
