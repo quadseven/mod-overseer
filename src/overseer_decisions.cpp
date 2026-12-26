@@ -9230,6 +9230,12 @@ bool RunHoldsNewRpgOff(bool runStagedInsideOrClearing, bool onTheRunsMap)
     return runStagedInsideOrClearing && onTheRunsMap;
 }
 
+bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issued)
+{
+    return !crossing || action == CrossingRpgAction::Other ||
+           (action == CrossingRpgAction::GroundTaxi && issued);
+}
+
 UnissuedFlightStep TownLeaderUnissuedFlight(bool mayCarryNewRpg, bool statusIsTravelFlight,
                                             bool moduleIssuedFlight, bool inFlight)
 {

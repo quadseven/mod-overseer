@@ -264,7 +264,9 @@
 #include "DBCStores.h"
 #include "DBCStructure.h"
 #include "AiFactory.h"
+#include "Action.h"
 #include "AiObjectContext.h"
+#include "Engine.h"
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
 #include "Value.h"
@@ -384,6 +386,7 @@
 #include <bitset>
 #include <cctype>
 #include <cmath>
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -22303,6 +22306,7 @@ private:
             // back.
             state.noFlight = "";
             botAI->rpgInfo.ChangeToTravelFlight(fmEntry, fmPos, path);
+            AuthorizeCrossingFlight(name, state.target, botAI->rpgInfo.startT);
             if (chasing != _dungeonEscorts.end() && chasing->second.catchUp)
                 chasing->second.flew = true;
             state.flights++;
@@ -57432,6 +57436,80 @@ private:
         std::string command;
     };
 
+    struct CrossingFlightGate
+    {
+        std::atomic<bool> active{false};
+        // One plus the RPG status timestamp at issue; zero means no clearance.
+        std::atomic<uint64> issued{0};
+    };
+
+    class CrossingFlightListener : public ActionExecutionListener
+    {
+    public:
+        CrossingFlightListener(PlayerbotAI* ai, std::shared_ptr<CrossingFlightGate> gate)
+            : _ai(ai), _gate(std::move(gate)) {}
+
+        bool Before(::Action* action, Event) override
+        {
+            if (!action || !_gate->active)
+                return true;
+            using Tick = OverseerDecisions::CrossingRpgAction;
+            Tick tick = Tick::Other;
+            if (action->getName() == "new rpg status update" &&
+                _ai->rpgInfo.GetStatus() == RPG_IDLE)
+                tick = Tick::IdleRoll;
+            else if (action->getName() == "new rpg travel flight" && !_ai->GetBot()->IsInFlight())
+                tick = Tick::GroundTaxi;
+            bool const issued = _gate->issued == uint64(_ai->rpgInfo.startT) + 1;
+            if (OverseerDecisions::CrossingAllowsRpgAction(true, tick, issued))
+                return true;
+            _gate->issued = 0;
+            if (tick == Tick::GroundTaxi)
+                _ai->rpgInfo.ChangeToIdle();
+            return false;
+        }
+
+        bool AllowExecution(::Action*, Event) override { return true; }
+        void After(::Action*, bool, Event) override {}
+        bool OverrideResult(::Action*, bool executed, Event) override { return executed; }
+
+    private:
+        PlayerbotAI* const _ai;
+        std::shared_ptr<CrossingFlightGate> const _gate;
+    };
+
+    // The non-combat engine owns its listener. The world poll can reuse the
+    // gate on the next crossing, and a destroyed engine leaves an expired entry.
+    std::map<std::string, std::weak_ptr<CrossingFlightGate>> _crossingFlightGates;
+
+    bool ArmCrossingFlightGate(std::string const& name, PlayerbotAI* ai)
+    {
+        auto& slot = _crossingFlightGates[name];
+        auto gate = slot.lock();
+        if (!gate)
+        {
+            if (!ai || ai->GetState() != BOT_STATE_NON_COMBAT || !ai->GetCurrentEngine())
+                return false;
+            gate = std::make_shared<CrossingFlightGate>();
+            ai->GetCurrentEngine()->AddActionExecutionListener(new CrossingFlightListener(ai, gate));
+            slot = gate;
+        }
+        gate->active = true;
+        return true;
+    }
+
+    void AuthorizeCrossingFlight(std::string const& name, std::string const& aim, uint32 statusStart)
+    {
+        auto const slot = _crossingFlightGates.find(name);
+        if (slot == _crossingFlightGates.end())
+            return;
+        auto const escort = _dungeonEscorts.find(name);
+        if (escort == _dungeonEscorts.end() || !escort->second.crossing || escort->second.aim != aim)
+            return;
+        if (auto const gate = slot->second.lock(); gate && gate->active)
+            gate->issued = uint64(statusStart) + 1;
+    }
+
     struct LoneCrossing
     {
         std::string leaderName;
@@ -57538,6 +57616,13 @@ private:
         auto const memo = _loneCrossings.find(name);
         if (memo == _loneCrossings.end())
             return;
+        auto const slot = _crossingFlightGates.find(name);
+        if (slot != _crossingFlightGates.end())
+            if (auto const gate = slot->second.lock())
+            {
+                gate->issued = 0;
+                gate->active = false;
+            }
         _loneCrossings.erase(memo);
         _stepOffReleases.erase(name);
         Player* const p = ObjectAccessor::FindPlayerByName(name);
@@ -58016,6 +58101,9 @@ private:
         }
         if (memo == _loneCrossings.end())
         {
+            PlayerbotAI* const ai = SteerableAI(p);
+            if (!ArmCrossingFlightGate(name, ai))
+                return true;
             LoneCrossing started;
             started.leaderName = leader->GetName();
             started.crossingOriginMap = facts.memberMap;
@@ -58576,6 +58664,7 @@ private:
         // mid-ride must come back to the boat it is standing on.
         if (!ai || !p->IsInWorld())
             return;
+        bool const mayWalk = memo.jobRow || ArmCrossingFlightGate(name, ai);
 
         // A PASSENGER KEEPS THE TRANSPORT IT IS STANDING ON, whatever another
         // would now cost, so `aboard` cannot read false under its own feet.
@@ -58657,6 +58746,8 @@ private:
         {
             case OverseerDecisions::CrossingAction::Walk:
             {
+                if (!mayWalk)
+                    break;
                 if (memo.jobRow)
                 {
                     DriveCrossJobWalk(p, name, memo, route, boat, why, holdIt, releaseIt);

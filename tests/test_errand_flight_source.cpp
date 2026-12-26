@@ -94,5 +94,23 @@ int main()
                      "cancel, and log the airborne facts once\n";
         return EXIT_FAILURE;
     }
+    auto const sail = text.find("case OverseerDecisions::StrandedWay::Sail:");
+    auto const arm = text.find("ArmCrossingFlightGate(name, ai)", sail);
+    auto const publish = text.find("_loneCrossings[name] = started;", sail);
+    auto const issue = text.find("botAI->rpgInfo.ChangeToTravelFlight(fmEntry, fmPos, path);");
+    auto const issuedRoute = text.find(
+        "AuthorizeCrossingFlight(name, state.target, botAI->rpgInfo.startT)", issue);
+    auto const registerGate = text.find("bool ArmCrossingFlightGate(");
+    auto const listen = text.find("AddActionExecutionListener(new CrossingFlightListener", registerGate);
+    auto const endCrossing = text.find("void EndLoneCrossing(");
+    auto const erase = text.find("_loneCrossings.erase(memo);", endCrossing);
+    auto const disarm = text.find("gate->active = false;", endCrossing);
+    if (publish == std::string::npos || arm >= publish || listen == std::string::npos ||
+        issuedRoute >= text.find("return true;", issue) || erase == std::string::npos || disarm >= erase)
+    {
+        std::cerr << "the crossing must arm the action fence before taking ownership, "
+                     "authorize the issued route and disarm when it ends\n";
+        return EXIT_FAILURE;
+    }
     return EXIT_SUCCESS;
 }
