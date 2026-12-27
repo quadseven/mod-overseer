@@ -223,8 +223,11 @@ class ClassQuestLogReplayTest(unittest.TestCase):
     def test_with_the_patch_a_class_quest_stays_unless_it_failed(self):
         tidy, cleaner = self.replay((*legacy.PREREQS, legacy.PATCH, PATCH))
         # The failed one, then the trim to three free slots takes two ordinary
-        # quests, never the class quest in the first slot.
-        self.assertEqual([FAILED_CLASS_QUEST, 8000, 8001], tidy)
+        # quests, never the class quest in the first slot. All of them tie,
+        # so which two go depends on the library's std::sort.
+        self.assertEqual(FAILED_CLASS_QUEST, tidy[0])
+        self.assertEqual(3, len(set(tidy)))
+        self.assertLessEqual(set(tidy[1:]), set(range(ORDINARY, ORDINARY + 23)))
         self.assertEqual([FAILED_CLASS_QUEST, ORDINARY], cleaner)
 
 
