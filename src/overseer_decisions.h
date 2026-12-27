@@ -667,9 +667,11 @@ bool BelowTerrainNeedsRecovery(float currentZ, float surfaceAboveZ,
                                float minimumGap);
 
 // A quest is stale only when it has no progress, is not the active aim, and
-// is at least the configured level gap below the character.
+// is at least the configured level gap below the character. A class quest is
+// never stale: its reward is a spell, a pet or a form, earned at any level
+// (#1996).
 bool QuestIsStale(int playerLevel, int questLevel, bool objectiveProgress,
-                  bool activeAim, int minimumLevelGap);
+                  bool activeAim, bool classQuest, int minimumLevelGap);
 
 bool WhisperWatcherIsGenuineListener(std::uint64_t senderGuid,
                                      std::uint64_t receiverGuid,

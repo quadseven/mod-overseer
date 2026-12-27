@@ -739,9 +739,9 @@ bool LiftDestinationIsValid(float currentZ, float destinationZ,
 }
 
 bool QuestIsStale(int playerLevel, int questLevel, bool objectiveProgress,
-                 bool activeAim, int minimumLevelGap)
+                 bool activeAim, bool classQuest, int minimumLevelGap)
 {
-    if (minimumLevelGap <= 0 || objectiveProgress || activeAim)
+    if (minimumLevelGap <= 0 || objectiveProgress || activeAim || classQuest)
         return false;
     return playerLevel - questLevel >= minimumLevelGap;
 }

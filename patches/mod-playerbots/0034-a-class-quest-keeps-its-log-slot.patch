@@ -1,0 +1,94 @@
+Subject: [PATCH] playerbots: a class quest keeps its quest log slot until it is done
+
+WHY THIS PATCH EXISTS
+
+mod-overseer#1996. This is the copy whose code this module's CI tests. The realm image is
+built from the same patch in the infrastructure repo.
+A member takes a class quest and loses it from its log before it can finish, so
+it walks back to the giver and takes it again. Two places in this module remove it:
+
+  1. CleanQuestLogAction::Execute removes every quest more than 8 levels under a
+     bot at 40 or higher (5 to 7 levels below that). DropQuestType in the same
+     file keeps class quests, "may be not rewarding gold but important spells",
+     but Execute does not call it.
+  2. NewRpgBaseAction::OrganizeQuestLog, once fewer than 2 slots are free. Its
+     first pass removes a quest IsQuestWorthDoing calls too low for the bot. The
+     trim after it removes the quest with the least progress and, among equals,
+     the farthest map marker; a class quest often has no marker, which counts as
+     farthest. 0024 exempts four quests by number only.
+
+WHAT IT CHANGES
+
+Both places skip a quest that names a class (Quest::GetRequiredClasses), unless
+it has failed: a failed one still goes, so that it can be taken again. Every
+other quest is removed exactly as before.
+
+A log cannot fill up with them: IsQuestWorthDoing still refuses a low one at the
+giver, so a class quest is in the log only because somebody asked for it or it
+was taken at its own level.
+
+WHAT WOULD LET THIS PATCH BE DELETED
+
+Upstream keeping class quests in both places, as DropQuestType already does.
+
+APPLIES TO
+
+    mod-playerbots @ 40884e9c135c1daf27ffd894a6047502a5701130
+    with 0023 (both trims) and 0024 applied
+    src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp, OrganizeQuestLog
+    src/Ai/Base/Actions/DropQuestAction.cpp, CleanQuestLogAction::Execute
+
+diff --git a/src/Ai/Base/Actions/DropQuestAction.cpp b/src/Ai/Base/Actions/DropQuestAction.cpp
+index 3201e5d..de8e5dc 100644
+--- a/src/Ai/Base/Actions/DropQuestAction.cpp
++++ b/src/Ai/Base/Actions/DropQuestAction.cpp
+@@ -92,6 +92,11 @@ bool CleanQuestLogAction::Execute(Event event)
+         if (!quest)
+             continue;
+ 
++        // A class quest is kept, as DropQuestType below keeps it. A failed one
++        // goes, so that it can be taken again (mod-overseer#1996).
++        if (quest->GetRequiredClasses() && bot->GetQuestStatus(questId) != QUEST_STATUS_FAILED)
++            continue;
++
+         // Determine if quest is trivial by comparing levels
+         int32 questLevel = quest->GetQuestLevel();
+         if (questLevel == -1) // For scaling quests, default to bot level
+diff --git a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+index 93acade..225258b 100644
+--- a/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
++++ b/src/Ai/World/Rpg/Action/NewRpgBaseAction.cpp
+@@ -735,6 +735,15 @@ static bool KeepsItsLogSlot(uint32 questId)
+     return questId == 3801 || questId == 3802 || questId == 7848 || questId == 7487;
+ }
+ 
++// A class quest stays too, however low it is: its reward is a spell, a pet or
++// a form, and a member may earn it long after it turned grey. A failed one goes,
++// so that it can be taken again (mod-overseer#1996).
++static bool IsWantedClassQuest(Player* bot, uint32 questId)
++{
++    Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
++    return quest && quest->GetRequiredClasses() && bot->GetQuestStatus(questId) != QUEST_STATUS_FAILED;
++}
++
+ bool NewRpgBaseAction::OrganizeQuestLog()
+ {
+     int32 freeSlotNum = 0;
+@@ -781,7 +790,7 @@ bool NewRpgBaseAction::OrganizeQuestLog()
+         if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
+             continue;
+ 
+-        if (KeepsItsLogSlot(questId))
++        if (KeepsItsLogSlot(questId) || IsWantedClassQuest(bot, questId))
+             continue;
+ 
+         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+@@ -837,7 +846,7 @@ bool NewRpgBaseAction::OrganizeQuestLog()
+         if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
+             continue;
+ 
+-        if (KeepsItsLogSlot(questId))
++        if (KeepsItsLogSlot(questId) || IsWantedClassQuest(bot, questId))
+             continue;
+ 
+         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
