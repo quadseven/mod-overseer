@@ -28219,7 +28219,7 @@ struct WeaponOffer
 // Index of the offer to walk to, or -1. The best item level that beats the
 // worn main hand by at least `minGain` and costs no more than the purse less
 // `reserve`; on a tie the cheaper, then the nearer. An offer that is not
-// `wearable` is never picked.
+// `wearable` is never picked. The first of RankedWeaponOffers' order.
 int ChooseWeaponOffer(std::vector<WeaponOffer> const& offers, uint32_t wornItemLevel,
                       uint64_t purse, uint64_t reserve, uint32_t minGain);
 
@@ -28253,6 +28253,92 @@ struct CarriedWeapon
 std::vector<std::size_t> WeaponsWorthTraining(std::vector<CarriedWeapon> const& carried,
                                               uint32_t level, uint32_t wornMainLevel,
                                               uint32_t wornRangedLevel, uint32_t minGain);
+
+// ------------------ a vendor the walk cannot hold is no vendor (#1992) --
+//
+// The guild weapon drive has sent members on shopping walks no ground could
+// hold - to a vendor on another island, over open sea, on a straight-line
+// wander that drowned its walker. The pick had read the map, the straight
+// distance and the faction, and never the ground between; whether the walk
+// can be walked at all is a question about the ground along the straight
+// line, and nothing asked it. The measured walks are the ticket's to tell
+// (#1992); this is the decision that ends them.
+//
+// The read is the one every straight step this module takes is proved by
+// (WalkFooting, through the adapter's GroundHolds): strides of the walk
+// itself, refusing liquid the read calls lethal, ground nobody can measure,
+// and drops and rises past the walking bounds. What is new here is only which
+// candidates a poll pays for, and what is remembered about the ones it read.
+// The read runs on the world thread, so a poll reads the few best candidates
+// and a refusal keeps a spawn out of the running for a while instead of
+// planning the same refused walk every poll.
+
+// Every eligible offer, best first: the order ChooseWeaponOffer picks from.
+// The first is ChooseWeaponOffer's own pick; the rest are the order the drive
+// falls back along when the best vendor is one the walk cannot hold.
+std::vector<std::size_t> RankedWeaponOffers(std::vector<WeaponOffer> const& offers,
+                                            uint32_t wornItemLevel, uint64_t purse,
+                                            uint64_t reserve, uint32_t minGain);
+
+// One remembered route refusal, keyed by the spawn it was read against. (x, y)
+// is where the reader stood when it read this: a refusal is about the straight
+// walk FROM THAT PLACE, and a member that has moved away from it asks again.
+struct VendorRouteRefusal
+{
+    uint32_t spawnId{0};
+    int64_t refusedUntil{0};   // epoch seconds
+    float x{0.f};              // where the reader stood when it read this
+    float y{0.f};
+};
+
+// What a route read came back as for one candidate. Unasked is a candidate
+// this poll did not pay a read for - over the budget, or one a refusal
+// already answers - and it never wins the pick: walking blind is what sent
+// the member into the sea.
+enum class VendorRouteVerdict : std::uint8_t
+{
+    Reached,   // the footing walk held the whole straight way to it
+    Refused,   // the footing walk refused somewhere along the way
+    Unasked,   // this poll paid no read for this candidate
+};
+
+// How long a refusal keeps a spawn out of the running. Half the item bench's
+// hour: long enough that a refused walk is never re-planned inside one
+// shopping errand, short enough that a wrong refusal - a bed the grid could
+// not measure one day, a spawn that moved - retires a vendor for half an
+// hour at most, not for the session.
+constexpr uint32_t VENDOR_ROUTE_REFUSAL_SECONDS = 1800;
+
+// How far the reader may have drifted from where a refusal was read before
+// the refusal stops speaking for it. Twice the footing walk's own stride, so
+// a refusal is stale exactly when the walk it refused has changed by more
+// than the read could see.
+constexpr float VENDOR_ROUTE_REFUSAL_STALE_YARDS = 60.f;
+
+// How many route reads one poll pays for, per member. Three is the few best:
+// the reads are on the world thread, and with the refusals remembered a
+// member's neighbourhood is fully verdicted after a poll or two, after which
+// a poll pays nothing.
+constexpr std::size_t VENDOR_ROUTE_PROBES_PER_POLL = 3;
+
+// The candidates worth a route read this poll, best candidate first.
+// `candidates` are already in the order the caller would try them; the
+// returned values index that order. One try per spawn (a spawn with two
+// offers on it is read once, at its best candidate). A spawn a refusal still
+// holds - not expired, and read within VENDOR_ROUTE_REFUSAL_STALE_YARDS of
+// where the reader stands now - is skipped without a read; anything else is
+// read, until `maxProbes` reads are owed.
+std::vector<std::size_t> VendorRouteProbes(std::size_t candidateCount,
+                                           std::vector<uint32_t> const& spawnOfCandidate,
+                                           std::vector<VendorRouteRefusal> const& refusals,
+                                           int64_t now, float readerX, float readerY,
+                                           std::size_t maxProbes);
+
+// The candidate the walk may start to: the first, in the caller's own order,
+// whose verdict is Reached. A candidate the read refused loses to everything
+// behind it however much nearer it stands, an Unasked one is never walked to
+// blind, and when nothing was reached there is no walk.
+int ChooseReachedCandidate(std::vector<VendorRouteVerdict> const& verdictOfCandidate);
 
 // Drop marks older than `minutes` before `now`.
 void PruneGuildDeathMarks(std::vector<GuildDeathMark>& marks, int64_t now, uint32_t minutes);

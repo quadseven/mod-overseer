@@ -39853,6 +39853,9 @@ private:
         float x{0.f};
         float y{0.f};
         float z{0.f};
+        // The creature table's own spawn id, so a route refusal (#1992) can
+        // name one spawn and not every spawn of the entry.
+        uint32 spawnId{0};
     };
     static constexpr uint32 GUILD_WEAPON_RESERVE = 500;
     static constexpr uint32 GUILD_WEAPON_MIN_GAIN = 3;
@@ -39874,7 +39877,8 @@ private:
             CreatureTemplate const* tmpl = sObjectMgr->GetCreatureTemplate(data.id);
             if (!tmpl)
                 continue;
-            NpcSpot const spot{data.id, data.mapid, data.posX, data.posY, data.posZ};
+            NpcSpot const spot{data.id, data.mapid, data.posX, data.posY, data.posZ,
+                               spawn.first};
             if (tmpl->npcflag & UNIT_NPC_FLAG_VENDOR)
                 if (VendorItemData const* items = sObjectMgr->GetNpcVendorItemList(data.id))
                     for (uint32 i = 0; i < items->GetItemCount(); ++i)
@@ -39934,6 +39938,86 @@ private:
         return false;
     }
 
+    // THE WALK TO A VENDOR IS READ BEFORE IT IS STARTED (#1992).
+    //
+    // The ticket owns the measured walks: this drive has sent members
+    // thousands of straight yards to a vendor on another island, over open
+    // sea the straight-line wander it starts cannot hold, and the walker
+    // drowned. The gates the pick had passed read the map, the straight
+    // distance and the faction, and never the ground between - and the walk
+    // this drive starts is a straight-line wander, so whether it can be
+    // walked at all is a question about the ground along the straight line.
+    //
+    // THE READ IS THE MODULE'S OWN FOOTING WALK, and nothing else: GroundHolds
+    // (OverseerDecisions::WalkFooting over SurfaceAt) strides the very line
+    // the wander will take and refuses liquid it calls lethal, ground nobody
+    // can measure, and drops and rises past the walking bounds - the same
+    // read every travel step, follow step and catch-up walk is proved by. The
+    // navmesh is not asked, on purpose: PathGenerator cannot answer past its
+    // own 296-yard corridor (TRAVEL_ROUTE_MIN_YARDS above), and inside that
+    // distance it answers whether SOME route exists, not whether the straight
+    // line this walk will take holds - the route it finds may leave by
+    // another street, or run down through the water this read refuses.
+    //
+    // `candidates` are the spots already through every other gate, in the
+    // order the drive would try them, best first; `refused` is the member's
+    // own refusal book, read and written here. What comes back is the index
+    // of the first candidate whose straight walk HOLDS, or -1.
+    //
+    // THE COST IS BOUND TWICE, and both bounds live in the decisions: one
+    // poll reads the first VENDOR_ROUTE_PROBES_PER_POLL candidates without a
+    // live refusal, and every refusal is remembered for
+    // VENDOR_ROUTE_REFUSAL_SECONDS, so a refused walk is not re-planned every
+    // poll. A member that has moved away from where a refusal was read asks
+    // again (VENDOR_ROUTE_REFUSAL_STALE_YARDS), because the walk a refusal
+    // refuses is the straight line from where the reader stood.
+    static int ReachableVendorSpot(
+        Player* bot, std::string const& name, std::vector<NpcSpot const*> const& candidates,
+        std::map<uint32, OverseerDecisions::VendorRouteRefusal>& refused)
+    {
+        int64_t const now = std::time(nullptr);
+        for (auto it = refused.begin(); it != refused.end();)
+            it = it->second.refusedUntil <= now ? refused.erase(it) : std::next(it);
+
+        std::vector<uint32_t> spawnOfCandidate;
+        std::vector<OverseerDecisions::VendorRouteRefusal> refusals;
+        spawnOfCandidate.reserve(candidates.size());
+        refusals.reserve(refused.size());
+        for (NpcSpot const* spot : candidates)
+            spawnOfCandidate.push_back(spot ? spot->spawnId : 0);
+        for (auto const& [spawnId, refusal] : refused)
+        {
+            (void)spawnId;
+            refusals.push_back(refusal);
+        }
+
+        std::vector<std::size_t> const probes = OverseerDecisions::VendorRouteProbes(
+            candidates.size(), spawnOfCandidate, refusals, now, bot->GetPositionX(),
+            bot->GetPositionY(), OverseerDecisions::VENDOR_ROUTE_PROBES_PER_POLL);
+        std::vector<OverseerDecisions::VendorRouteVerdict> verdict(
+            candidates.size(), OverseerDecisions::VendorRouteVerdict::Unasked);
+        for (std::size_t const candidate : probes)
+        {
+            NpcSpot const& spot = *candidates[candidate];
+            float footing = 0.f;
+            if (GroundHolds(bot, spot.x, spot.y, footing))
+            {
+                verdict[candidate] = OverseerDecisions::VendorRouteVerdict::Reached;
+                break;
+            }
+            verdict[candidate] = OverseerDecisions::VendorRouteVerdict::Refused;
+            refused[spot.spawnId] = {spot.spawnId,
+                                     now + int64_t(OverseerDecisions::VENDOR_ROUTE_REFUSAL_SECONDS),
+                                     bot->GetPositionX(), bot->GetPositionY()};
+            LOG_INFO("module.overseer",
+                     "overseer: '{}' finds no walkable ground on the {:.0f}-yard way to creature "
+                     "{} (spawn {}) - the walk holds off for {}s",
+                     name, bot->GetExactDist2d(spot.x, spot.y), spot.entry, spot.spawnId,
+                     OverseerDecisions::VENDOR_ROUTE_REFUSAL_SECONDS);
+        }
+        return OverseerDecisions::ChooseReachedCandidate(verdict);
+    }
+
     void DriveGuildWeaponFor(Player* bot, PlayerbotAI* botAI, std::string const& name)
     {
         if (!_weaponSpotsLoaded)
@@ -39976,7 +40060,7 @@ private:
         {
             ItemTemplate const* proto = protos[index];
             uint32 const skillSpell = OverseerDecisions::WeaponSkillSpellFor(proto->SubClass);
-            NpcSpot const* best = nullptr;
+            std::vector<NpcSpot const*> masters;
             for (NpcSpot const& spot : _weaponMasterSpots)
             {
                 Trainer::Trainer* trainer = sObjectMgr->GetTrainer(spot.entry);
@@ -39984,12 +40068,24 @@ private:
                 if (!spell || spell->MoneyCost + GUILD_WEAPON_RESERVE > bot->GetMoney() ||
                     !FriendlySpot(bot, spot, GUILD_TRAINER_WALK_YARDS))
                     continue;
-                if (!best || bot->GetExactDist2d(spot.x, spot.y) <
-                                 bot->GetExactDist2d(best->x, best->y))
-                    best = &spot;
+                masters.push_back(&spot);
             }
-            if (!best)
+            // NEAREST FIRST, and the walk read before it is started (#1992):
+            // the lesson is bought at the nearest master whose straight walk
+            // holds, the way the offer pick below is bought at the best
+            // vendor whose walk holds. Ties keep sweep order, so the answer
+            // never depends on it.
+            std::stable_sort(masters.begin(), masters.end(),
+                             [bot](NpcSpot const* a, NpcSpot const* b)
+                             {
+                                 return bot->GetExactDist2d(a->x, a->y) <
+                                        bot->GetExactDist2d(b->x, b->y);
+                             });
+            int const masterPick =
+                ReachableVendorSpot(bot, name, masters, _guildWeaponRouteRefused[name]);
+            if (masterPick < 0)
                 continue;
+            NpcSpot const* best = masters[static_cast<std::size_t>(masterPick)];
             if (!GoToNpc(bot, botAI, name, *best, "to learn the skill for the weapon it carries"))
                 return;
             Creature* npc = bot->FindNearestCreature(best->entry, GUILD_NPC_REACH_YARDS * 3);
@@ -40046,13 +40142,27 @@ private:
                 sources.emplace_back(&spot, proto->ItemId);
             }
         }
-        int const pick = OverseerDecisions::ChooseWeaponOffer(
-            offers, wornLevel, bot->GetMoney(), GUILD_WEAPON_RESERVE, GUILD_WEAPON_MIN_GAIN);
-        if (pick < 0)
+        // THE WALK EACH RANKED VENDOR WOULD TAKE IS READ BEFORE ANY WALK IS
+        // STARTED (#1992). The ranked order is ChooseWeaponOffer's own, head
+        // first; the pick is the best vendor in it whose straight walk the
+        // footing read holds, so a near vendor across water stands down for
+        // whatever the walk can hold behind it. With every candidate refused
+        // there is no walk, exactly as if no offer had ranked.
+        std::vector<std::size_t> const ranked =
+            OverseerDecisions::RankedWeaponOffers(offers, wornLevel, bot->GetMoney(),
+                                                  GUILD_WEAPON_RESERVE, GUILD_WEAPON_MIN_GAIN);
+        std::vector<NpcSpot const*> vendors;
+        vendors.reserve(ranked.size());
+        for (std::size_t const offerIndex : ranked)
+            vendors.push_back(sources[offerIndex].first);
+        int const vendorPick =
+            ReachableVendorSpot(bot, name, vendors, _guildWeaponRouteRefused[name]);
+        if (vendorPick < 0)
         {
             _guildWeaponSentTo.erase(name);
             return;
         }
+        std::size_t const pick = ranked[static_cast<std::size_t>(vendorPick)];
         NpcSpot const& spot = *sources[pick].first;
         uint32 const itemId = sources[pick].second;
         if (!GoToNpc(bot, botAI, name, spot, "to buy a better weapon with its own gold"))
@@ -97078,6 +97188,13 @@ private:
     // name -> item -> until when that item is not offered to that member again,
     // after a refusal (the same member was refused the same item every minute).
     std::map<std::string, std::map<uint32, std::time_t>> _guildWeaponBenched;
+    // name -> spawn -> the route refusal the footing walk read for it (#1992):
+    // the straight walk to that spawn did not hold, for how long, and from
+    // where it was read. One member's walk is not another's, so the book is
+    // per member; world thread only, like the maps above it, and lost on
+    // restart, which costs at most one round of reads.
+    std::map<std::string, std::map<uint32, OverseerDecisions::VendorRouteRefusal>>
+        _guildWeaponRouteRefused;
     std::time_t _guildTrainingAt{0};
 
     // What KeepRosterFollowing knew about each follower's position last

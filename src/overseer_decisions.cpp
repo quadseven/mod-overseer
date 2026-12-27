@@ -24336,10 +24336,17 @@ GuildTrainingStep DecideGuildTraining(unsigned affordable, bool trainerFound, fl
     return yards <= reach ? GuildTrainingStep::Learn : GuildTrainingStep::Walk;
 }
 
-int ChooseWeaponOffer(std::vector<WeaponOffer> const& offers, uint32_t wornItemLevel,
-                      uint64_t purse, uint64_t reserve, uint32_t minGain)
+std::vector<std::size_t> RankedWeaponOffers(std::vector<WeaponOffer> const& offers,
+                                            uint32_t wornItemLevel, uint64_t purse,
+                                            uint64_t reserve, uint32_t minGain)
 {
-    int best = -1;
+    // The same gate, then the same key, ChooseWeaponOffer has always picked
+    // by: eligible offers, best item level first, on a tie the cheaper, then
+    // the nearer. A STABLE sort keeps index order among offers that tie all
+    // the way down, which is the answer the old strict-improvement loop gave
+    // too - it also kept the first of a full tie.
+    std::vector<std::size_t> order;
+    order.reserve(offers.size());
     for (std::size_t i = 0; i < offers.size(); ++i)
     {
         WeaponOffer const& o = offers[i];
@@ -24349,18 +24356,29 @@ int ChooseWeaponOffer(std::vector<WeaponOffer> const& offers, uint32_t wornItemL
             continue;
         if (purse < reserve || o.price > purse - reserve)
             continue;
-        if (best < 0)
-        {
-            best = static_cast<int>(i);
-            continue;
-        }
-        WeaponOffer const& b = offers[best];
-        if (o.itemLevel > b.itemLevel ||
-            (o.itemLevel == b.itemLevel &&
-             (o.price < b.price || (o.price == b.price && o.yards < b.yards))))
-            best = static_cast<int>(i);
+        order.push_back(i);
     }
-    return best;
+    std::stable_sort(order.begin(), order.end(), [&offers](std::size_t a, std::size_t b) {
+        WeaponOffer const& x = offers[a];
+        WeaponOffer const& y = offers[b];
+        if (x.itemLevel != y.itemLevel)
+            return x.itemLevel > y.itemLevel;
+        if (x.price != y.price)
+            return x.price < y.price;
+        return x.yards < y.yards;
+    });
+    return order;
+}
+
+int ChooseWeaponOffer(std::vector<WeaponOffer> const& offers, uint32_t wornItemLevel,
+                      uint64_t purse, uint64_t reserve, uint32_t minGain)
+{
+    // The pick is the head of the ranked order, so the one ranking can never
+    // drift from the order the drive falls back along when the head's vendor
+    // is one the walk cannot hold (VendorRouteProbes below).
+    std::vector<std::size_t> const ranked =
+        RankedWeaponOffers(offers, wornItemLevel, purse, reserve, minGain);
+    return ranked.empty() ? -1 : static_cast<int>(ranked.front());
 }
 
 uint32_t WeaponSkillSpellFor(uint32_t weaponSubclass)
@@ -24417,6 +24435,67 @@ std::vector<std::size_t> WeaponsWorthTraining(std::vector<CarriedWeapon> const& 
     for (auto const& gain : gains)
         out.push_back(gain.second);
     return out;
+}
+
+std::vector<std::size_t> VendorRouteProbes(std::size_t candidateCount,
+                                           std::vector<uint32_t> const& spawnOfCandidate,
+                                           std::vector<VendorRouteRefusal> const& refusals,
+                                           int64_t now, float readerX, float readerY,
+                                           std::size_t maxProbes)
+{
+    // A negative tolerance is refused rather than folded, and a nonsense
+    // budget is refused rather than read as "unlimited", for the same reason
+    // TravelEndpointWithinTolerance refuses a negative tolerance: a typo must
+    // not quietly become a rule LOOSER than the one written.
+    if (maxProbes == 0)
+        return {};
+
+    // One try per spawn, at its best candidate: two offers on one vendor are
+    // one walk and one read, and the read is the expensive half.
+    std::vector<uint32_t> asked;
+    std::vector<std::size_t> probes;
+    std::size_t const count = std::min(candidateCount, spawnOfCandidate.size());
+    for (std::size_t k = 0; k < count; ++k)
+    {
+        if (probes.size() >= maxProbes)
+            break;
+        uint32_t const spawn = spawnOfCandidate[k];
+        if (std::find(asked.begin(), asked.end(), spawn) != asked.end())
+            continue;
+
+        // A REFUSAL HOLDS WHILE IT IS FRESH AND ABOUT THIS PLACE. The walk it
+        // refused is the straight line from where the reader stood, so the
+        // same spawn read from somewhere else is a different walk and the
+        // question is asked again; see the header for the two bounds.
+        bool held = false;
+        for (VendorRouteRefusal const& r : refusals)
+        {
+            if (r.spawnId != spawn)
+                continue;
+            float const dx = r.x - readerX;
+            float const dy = r.y - readerY;
+            held = r.refusedUntil > now &&
+                   (dx * dx + dy * dy) <=
+                       VENDOR_ROUTE_REFUSAL_STALE_YARDS * VENDOR_ROUTE_REFUSAL_STALE_YARDS;
+            break;
+        }
+        asked.push_back(spawn);
+        if (!held)
+            probes.push_back(k);
+    }
+    return probes;
+}
+
+int ChooseReachedCandidate(std::vector<VendorRouteVerdict> const& verdictOfCandidate)
+{
+    // First Reached in the caller's own order, which is best first: a vendor
+    // across water stands down for whatever the walk CAN hold behind it, and
+    // an Unasked candidate stands down too - walking blind is the walk that
+    // drowned somebody. Nothing reached, nothing walks.
+    for (std::size_t k = 0; k < verdictOfCandidate.size(); ++k)
+        if (verdictOfCandidate[k] == VendorRouteVerdict::Reached)
+            return static_cast<int>(k);
+    return -1;
 }
 
 void PruneGuildDeathMarks(std::vector<GuildDeathMark>& marks, int64_t now, uint32_t minutes)
