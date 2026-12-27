@@ -336,6 +336,27 @@ void CrossingFencesTheRpgTaxiAtExecution()
               CrossingAllowsRpgAction(false, Tick::GroundTaxi, false), true);
 }
 
+void AnErrandBoardsOnlyTheFlightItIssued()
+{
+    using Tick = CrossingRpgAction;
+    Check("a flight rolled where the last one landed does not board",
+          ErrandAllowsRpgAction(true, Tick::GroundTaxi, false), false);
+    Check("the errand's own flight boards", ErrandAllowsRpgAction(true, Tick::GroundTaxi, true),
+          true);
+    Check("an errand still walks and may roll an idle status",
+          ErrandAllowsRpgAction(true, Tick::Other, false) &&
+              ErrandAllowsRpgAction(true, Tick::IdleRoll, false),
+          true);
+    Check("a character with no errand flies as it likes",
+          ErrandAllowsRpgAction(false, Tick::GroundTaxi, false), true);
+
+    Check("the issued flight is the errand's leg", FlightStatusIsIssuedLeg(true, 101, 101), true);
+    Check("a second flight under the same status is not",
+          FlightStatusIsIssuedLeg(true, 101, 205), false);
+    Check("a landed character is off its leg", FlightStatusIsIssuedLeg(false, 101, 101), false);
+    Check("no issued flight is no leg", FlightStatusIsIssuedLeg(true, 0, 0), false);
+}
+
 }  // namespace
 
 int main()
@@ -350,6 +371,7 @@ int main()
     AnUnissuedFlightIsCancelledOnATownLeader();
     AnUnissuedFlightIsCancelledOnAnErrandLeader();
     CrossingFencesTheRpgTaxiAtExecution();
+    AnErrandBoardsOnlyTheFlightItIssued();
     if (failures)
     {
         std::printf("%d failure(s)\n", failures);

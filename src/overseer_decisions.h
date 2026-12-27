@@ -10695,6 +10695,19 @@ enum class CrossingRpgAction : std::uint8_t { Other, IdleRoll, GroundTaxi };
 // neither roll a new idle destination nor board an unissued taxi.
 bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issued);
 
+// An errand walks and flies under the same driver. It may roll an idle status,
+// which the travel poll re-aims, but a taxi the errand did not issue does not
+// leave the ground: the poll is five seconds apart, and a character that has
+// just landed stands at a flight master, so a rolled flight is gone before the
+// poll can call it off.
+bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued);
+
+// Whether the flight status a character carries is the leg this module issued.
+// Both arguments are one plus the RPG status timestamp; zero is "none issued".
+// A second flight rolled at the landing has a timestamp of its own.
+bool FlightStatusIsIssuedLeg(bool statusIsTravelFlight, std::uint64_t issuedStamp,
+                             std::uint64_t statusStamp);
+
 UnissuedFlightStep TownLeaderUnissuedFlight(bool mayCarryNewRpg, bool statusIsTravelFlight,
                                             bool moduleIssuedFlight, bool inFlight);
 

@@ -9236,6 +9236,17 @@ bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issue
            (action == CrossingRpgAction::GroundTaxi && issued);
 }
 
+bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued)
+{
+    return !onErrand || action != CrossingRpgAction::GroundTaxi || issued;
+}
+
+bool FlightStatusIsIssuedLeg(bool statusIsTravelFlight, std::uint64_t issuedStamp,
+                             std::uint64_t statusStamp)
+{
+    return statusIsTravelFlight && issuedStamp != 0 && issuedStamp == statusStamp;
+}
+
 UnissuedFlightStep TownLeaderUnissuedFlight(bool mayCarryNewRpg, bool statusIsTravelFlight,
                                             bool moduleIssuedFlight, bool inFlight)
 {
