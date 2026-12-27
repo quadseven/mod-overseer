@@ -15799,7 +15799,8 @@ private:
 
             if (!OverseerDecisions::QuestIsStale(
                     static_cast<int>(bot->GetLevel()), quest->GetQuestLevel(),
-                    objectiveProgress, questId == activeAim, QUEST_STALE_LEVEL_GAP))
+                    objectiveProgress, questId == activeAim,
+                    quest->GetRequiredClasses() != 0, QUEST_STALE_LEVEL_GAP))
                 continue;
 
             LOG_INFO("module.overseer",
