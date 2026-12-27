@@ -24486,6 +24486,29 @@ std::vector<std::size_t> VendorRouteProbes(std::size_t candidateCount,
     return probes;
 }
 
+bool VendorWalkCrossesOpenWater(float straightYards,
+                                std::vector<VendorWaterSample> const& samples)
+{
+    // A walk this short is never asked, whatever the samples say: it is
+    // Reached without a read.
+    if (straightYards < VENDOR_ROUTE_ASK_YARDS)
+        return false;
+
+    // DEEP WATER REFUSES ONLY UNBROKEN. One deep sample is one stride of the
+    // line; the run counts consecutive ones and breaks on the first sample
+    // that is land, shallow, or nothing the map could measure.
+    std::size_t run = 0;
+    for (VendorWaterSample const& sample : samples)
+    {
+        bool const deep = sample.terrainMeasured && sample.liquidMeasured &&
+                          sample.liquidZ - sample.terrainZ > VENDOR_ROUTE_DEEP_YARDS;
+        run = deep ? run + 1 : 0;
+        if (run * VENDOR_ROUTE_SAMPLE_YARDS >= VENDOR_ROUTE_OPEN_WATER_YARDS)
+            return true;
+    }
+    return false;
+}
+
 int ChooseReachedCandidate(std::vector<VendorRouteVerdict> const& verdictOfCandidate)
 {
     // First Reached in the caller's own order, which is best first: a vendor

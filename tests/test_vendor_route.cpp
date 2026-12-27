@@ -1,10 +1,12 @@
 /*
- * The weapon drive's pick asks the ground before it sends anybody walking
- * (#1992): a vendor whose straight walk the footing read refuses stands down
- * for whatever the walk can hold behind it, a vendor this poll did not pay a
- * read for never wins, and a member with no vendor its walk can hold does not
- * walk at all. What is read is remembered, so the world thread pays for a
- * refused walk once, not every poll.
+ * The weapon drive's pick asks about the water between before it sends
+ * anybody walking (#1992): a vendor with open water across the way stands
+ * down for whatever walkable vendor stands behind it, a vendor this poll did
+ * not pay a read for never wins, and a member with no walkable vendor does
+ * not walk at all. Only OPEN WATER refuses - the walk goes leg by leg around
+ * hills and walls, so a river, a harbour edge or a small lake lets it pass.
+ * What is read is remembered, so the world thread pays for a refused walk
+ * once, not every poll.
  *
  * Compiled against src/overseer_decisions.cpp and nothing else.
  */
@@ -38,12 +40,121 @@ VendorRouteRefusal Refusal(uint32_t spawnId, int64_t until, float x, float y)
     return refusal;
 }
 
+// SAMPLES at the rule's own stride, one stride apart, in walk order: each
+// covers VENDOR_ROUTE_SAMPLE_YARDS of the line.
+VendorWaterSample Land()            // ground measured, no liquid over it
+{
+    VendorWaterSample s;
+    s.terrainZ = 10.f;
+    s.terrainMeasured = true;
+    return s;
+}
+VendorWaterSample Deep()            // liquid 20 yards over the ground
+{
+    VendorWaterSample s;
+    s.terrainZ = 0.f;
+    s.liquidZ = 20.f;
+    s.terrainMeasured = true;
+    s.liquidMeasured = true;
+    return s;
+}
+VendorWaterSample Shallow()         // liquid 2 yards over the ground
+{
+    VendorWaterSample s;
+    s.terrainZ = 10.f;
+    s.liquidZ = 12.f;
+    s.terrainMeasured = true;
+    s.liquidMeasured = true;
+    return s;
+}
+VendorWaterSample Dark()            // nothing the map could measure
+{
+    VendorWaterSample s;
+    return s;
+}
+
+void Fill(std::vector<VendorWaterSample>& samples, std::size_t at, std::size_t count,
+          VendorWaterSample const& with)
+{
+    for (std::size_t k = 0; k < count && at + k < samples.size(); ++k)
+        samples[at + k] = with;
+}
+
+// THE RULE ITSELF: a sea crossing refuses, a river, an unmeasured stretch, a
+// short walk and two lakes with land between do not.
+void OpenWaterInTheWayIsTheOnlyRefusal()
+{
+    // A SEA CROSSING: deep water from bank to bank refuses the walk.
+    std::vector<VendorWaterSample> const sea(40, Deep());
+    Check(VendorWalkCrossesOpenWater(1025.f, sea), "a sea crossing refuses the walk");
+
+    // A RIVER: five strides of deep water (125 yards) between land, on the
+    // same 1,000-yard line, does not.
+    std::vector<VendorWaterSample> river(40, Land());
+    Fill(river, 10, 5, Deep());
+    Check(!VendorWalkCrossesOpenWater(1025.f, river), "a river in the way does not refuse the walk");
+
+    // But the same river one stride wider (150 yards) does: the rule is the
+    // unbroken length, not the water's depth alone.
+    std::vector<VendorWaterSample> wide(40, Land());
+    Fill(wide, 10, 6, Deep());
+    Check(VendorWalkCrossesOpenWater(1025.f, wide),
+          "open water unbroken for the refusing length refuses the walk");
+
+    // A STRETCH NOTHING CAN MEASURE is not water: two banks of deep water
+    // with an unreadable stretch between them do not add up - neither side
+    // of it is open water on its own.
+    std::vector<VendorWaterSample> patchy(16, Deep());
+    Fill(patchy, 5, 6, Dark());
+    Check(!VendorWalkCrossesOpenWater(425.f, patchy),
+          "a stretch the map cannot measure does not refuse the walk");
+
+    // SHALLOW WATER is not water either, however long it runs.
+    std::vector<VendorWaterSample> shallow(40, Shallow());
+    Check(!VendorWalkCrossesOpenWater(1025.f, shallow), "shallow water does not refuse the walk");
+
+    // THE DEEP MARGIN IS STRICT: liquid exactly five yards over the ground is
+    // not deep; half a yard more is.
+    {
+        VendorWaterSample edge = Shallow();
+        edge.liquidZ = edge.terrainZ + VENDOR_ROUTE_DEEP_YARDS;
+        std::vector<VendorWaterSample> atMargin(40, edge);
+        Check(!VendorWalkCrossesOpenWater(1025.f, atMargin),
+              "liquid exactly at the deep margin is not deep water");
+        edge.liquidZ += 0.5f;
+        std::vector<VendorWaterSample> pastMargin(40, edge);
+        Check(VendorWalkCrossesOpenWater(1025.f, pastMargin),
+              "liquid past the deep margin is");
+    }
+
+    // A WALK UNDER THE ASK LINE is never asked at all, whatever the samples
+    // say; the walk at the line itself is.
+    std::vector<VendorWaterSample> const allDeep(40, Deep());
+    Check(!VendorWalkCrossesOpenWater(VENDOR_ROUTE_ASK_YARDS - 1.f, allDeep),
+          "a walk under the ask line is never asked");
+    Check(VendorWalkCrossesOpenWater(VENDOR_ROUTE_ASK_YARDS, allDeep),
+          "a walk at the ask line is");
+
+    // TWO LAKES WITH LAND BETWEEN DO NOT ADD UP: each unbroken run stays
+    // under the refusing length.
+    std::vector<VendorWaterSample> twoLakes(40, Land());
+    Fill(twoLakes, 4, 5, Deep());
+    Fill(twoLakes, 14, 5, Deep());
+    Check(!VendorWalkCrossesOpenWater(1025.f, twoLakes),
+          "two lakes with land between them do not add up to open water");
+
+    // A walk under the ask line is not asked even with NO samples at all,
+    // which is what the adapter reads for one: no map reads are paid.
+    std::vector<VendorWaterSample> const none;
+    Check(!VendorWalkCrossesOpenWater(200.f, none), "an unasked walk needs no samples");
+}
+
 // THE TICKET'S OWN SHAPE, at the decisions level: candidate 0 is the near
 // vendor across the water, candidate 1 the farther vendor on the same land.
-// The adapter's footing read is what refuses the sea; this test plays the
-// adapter - Refused where the walk refused, Reached where it held - and holds
-// the decisions to the rest: what gets read, in what order, what is
-// remembered, and who wins.
+// The adapter's open-water read is what refuses the sea; this test plays the
+// adapter - Refused where the rule refuses, Reached where it lets the walk
+// pass - and holds the decisions to the rest: what gets read, in what order,
+// what is remembered, and who wins.
 void ANearVendorAcrossWaterLosesToTheFarVendorOnLand()
 {
     std::vector<uint32_t> const spawns = {25032, 900};
@@ -56,8 +167,8 @@ void ANearVendorAcrossWaterLosesToTheFarVendorOnLand()
     Check((probes == std::vector<std::size_t>{0, 1}),
           "with nothing remembered both candidates are read, best first");
 
-    // The footing read refuses the sea walk and holds the land walk: the
-    // farther vendor on the same land wins, the near one across the water
+    // The open-water read refuses the sea walk and lets the land walk pass:
+    // the farther vendor on the same land wins, the near one across the water
     // does not.
     std::vector<VendorRouteVerdict> verdict(spawns.size(), VendorRouteVerdict::Unasked);
     verdict[probes[0]] = VendorRouteVerdict::Refused;
@@ -197,6 +308,7 @@ void RankedWeaponOffersIsChooseWeaponOffersOrder()
 
 int main()
 {
+    OpenWaterInTheWayIsTheOnlyRefusal();
     ANearVendorAcrossWaterLosesToTheFarVendorOnLand();
     NoReachableVendorMeansNoWalk();
     ARefusalIsRememberedForAWhileAndAboutAPlace();

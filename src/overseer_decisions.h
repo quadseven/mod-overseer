@@ -28254,28 +28254,25 @@ std::vector<std::size_t> WeaponsWorthTraining(std::vector<CarriedWeapon> const& 
                                               uint32_t level, uint32_t wornMainLevel,
                                               uint32_t wornRangedLevel, uint32_t minGain);
 
-// ------------------ a vendor the walk cannot hold is no vendor (#1992) --
+// ------------------ open water in the way is no vendor (#1992) ----------
 //
-// The guild weapon drive has sent members on shopping walks no ground could
-// hold - to a vendor on another island, over open sea, on a straight-line
-// wander that drowned its walker. The pick had read the map, the straight
-// distance and the faction, and never the ground between; whether the walk
-// can be walked at all is a question about the ground along the straight
-// line, and nothing asked it. The measured walks are the ticket's to tell
-// (#1992); this is the decision that ends them.
-//
-// The read is the one every straight step this module takes is proved by
-// (WalkFooting, through the adapter's GroundHolds): strides of the walk
-// itself, refusing liquid the read calls lethal, ground nobody can measure,
-// and drops and rises past the walking bounds. What is new here is only which
-// candidates a poll pays for, and what is remembered about the ones it read.
-// The read runs on the world thread, so a poll reads the few best candidates
-// and a refusal keeps a spawn out of the running for a while instead of
-// planning the same refused walk every poll.
+// The weapon drive once sent members on shopping walks over open sea, on a
+// straight-line wander that drowned its walker; the pick had read the map,
+// the straight distance and the faction, and never the water between. But the
+// walk it starts is not a straight line either: the bot asks the server for a
+// path leg by leg and goes around hills and walls, so a slope or a house on
+// the straight line refuses nothing. Only OPEN WATER refuses, because water
+// is where a leg cannot detour: the straight line is sampled, and the walk
+// stands down only when deep water runs unbroken across it. What is new here
+// is only the rule over the samples, which candidates a poll pays a read
+// for, and what is remembered about the ones it read: the reads run on the
+// world thread, so a refusal keeps a spawn out of the running for a while
+// instead of planning the same refused walk every poll. The measured walks
+// and the drownings are the ticket's to tell (#1992).
 
 // Every eligible offer, best first: the order ChooseWeaponOffer picks from.
 // The first is ChooseWeaponOffer's own pick; the rest are the order the drive
-// falls back along when the best vendor is one the walk cannot hold.
+// falls back along when the best vendor has open water in the way.
 std::vector<std::size_t> RankedWeaponOffers(std::vector<WeaponOffer> const& offers,
                                             uint32_t wornItemLevel, uint64_t purse,
                                             uint64_t reserve, uint32_t minGain);
@@ -28297,22 +28294,22 @@ struct VendorRouteRefusal
 // the member into the sea.
 enum class VendorRouteVerdict : std::uint8_t
 {
-    Reached,   // the footing walk held the whole straight way to it
-    Refused,   // the footing walk refused somewhere along the way
+    Reached,   // no open water in the way: the walk may start to it
+    Refused,   // open water runs unbroken across the straight line
     Unasked,   // this poll paid no read for this candidate
 };
 
 // How long a refusal keeps a spawn out of the running. Half the item bench's
 // hour: long enough that a refused walk is never re-planned inside one
-// shopping errand, short enough that a wrong refusal - a bed the grid could
-// not measure one day, a spawn that moved - retires a vendor for half an
-// hour at most, not for the session.
+// shopping errand, short enough that a wrong refusal - a water body misread
+// one day, a spawn that moved - retires a vendor for half an hour at most,
+// not for the session.
 constexpr uint32_t VENDOR_ROUTE_REFUSAL_SECONDS = 1800;
 
 // How far the reader may have drifted from where a refusal was read before
-// the refusal stops speaking for it. Twice the footing walk's own stride, so
-// a refusal is stale exactly when the walk it refused has changed by more
-// than the read could see.
+// the refusal stops speaking for it: the water the refusal refuses is the
+// straight line from where the reader stood, and a member that has walked
+// away from that place is asking about a different line.
 constexpr float VENDOR_ROUTE_REFUSAL_STALE_YARDS = 60.f;
 
 // How many route reads one poll pays for, per member. Three is the few best:
@@ -28320,6 +28317,42 @@ constexpr float VENDOR_ROUTE_REFUSAL_STALE_YARDS = 60.f;
 // member's neighbourhood is fully verdicted after a poll or two, after which
 // a poll pays nothing.
 constexpr std::size_t VENDOR_ROUTE_PROBES_PER_POLL = 3;
+
+// THE OPEN-WATER RULE'S OWN NUMBERS. A walk shorter than the ask line is
+// never asked at all - the towns these walks mostly run through are small.
+// Beyond it the straight line is sampled at the sample stride, a sample is
+// deep water where the terrain's liquid level stands more than the deep
+// margin over its own ground, and the walk is refused only when deep water
+// runs UNBROKEN for the open-water length: a river, a harbour edge or a
+// small lake does not refuse a walk.
+constexpr float VENDOR_ROUTE_ASK_YARDS = 250.f;
+constexpr float VENDOR_ROUTE_SAMPLE_YARDS = 25.f;
+constexpr float VENDOR_ROUTE_DEEP_YARDS = 5.f;
+constexpr float VENDOR_ROUTE_OPEN_WATER_YARDS = 150.f;
+
+// One straight-line sample the adapter reads from the map's own terrain
+// (Map::GetGridHeight and Map::GetWaterLevel at the pin: two readings that
+// need no height to start from). Each height comes with whether the map
+// measured it at all; a sample nothing could measure is not water.
+struct VendorWaterSample
+{
+    float terrainZ{0.f};            // the ground's own height, where measured
+    float liquidZ{0.f};             // the liquid's level over it, where measured
+    bool terrainMeasured{false};
+    bool liquidMeasured{false};
+};
+
+// TRUE WHEN OPEN WATER LIES ACROSS THE STRAIGHT LINE. `straightYards` is the
+// walk's straight length and `samples` the line read at
+// VENDOR_ROUTE_SAMPLE_YARDS apart, in walk order. A walk under
+// VENDOR_ROUTE_ASK_YARDS is never asked; a sample is deep water when measured
+// liquid stands more than VENDOR_ROUTE_DEEP_YARDS over measured terrain; the
+// refusal is VENDOR_ROUTE_OPEN_WATER_YARDS of unbroken deep water. Hills,
+// walls, shallow water, rivers, small lakes and stretches the map cannot
+// measure all let the walk go - the legs go around the first two, and the
+// rest are not wide enough to drown in.
+bool VendorWalkCrossesOpenWater(float straightYards,
+                                std::vector<VendorWaterSample> const& samples);
 
 // The candidates worth a route read this poll, best candidate first.
 // `candidates` are already in the order the caller would try them; the

@@ -39938,39 +39938,29 @@ private:
         return false;
     }
 
-    // THE WALK TO A VENDOR IS READ BEFORE IT IS STARTED (#1992).
+    // THE WALK TO A VENDOR IS ASKED ABOUT BEFORE IT IS STARTED (#1992).
     //
-    // The ticket owns the measured walks: this drive has sent members
-    // thousands of straight yards to a vendor on another island, over open
-    // sea the straight-line wander it starts cannot hold, and the walker
-    // drowned. The gates the pick had passed read the map, the straight
-    // distance and the faction, and never the ground between - and the walk
-    // this drive starts is a straight-line wander, so whether it can be
-    // walked at all is a question about the ground along the straight line.
+    // The wander this drive starts is not a straight line: the bot asks the
+    // server for a path leg by leg and goes around hills and walls, so a
+    // slope or a house on the straight line refuses nothing. Only OPEN WATER
+    // refuses - the straight line is sampled at
+    // OverseerDecisions::VENDOR_ROUTE_SAMPLE_YARDS with the two terrain
+    // readings that need no height to start from (Map::GetGridHeight and
+    // Map::GetWaterLevel; each returns INVALID_HEIGHT where the grid has no
+    // answer, and such a sample is not water), and the rule
+    // (OverseerDecisions::VendorWalkCrossesOpenWater) refuses only deep water
+    // running unbroken for VENDOR_ROUTE_OPEN_WATER_YARDS. The navmesh is not
+    // consulted, on purpose: PathGenerator answers whether SOME route exists,
+    // not what the line crosses.
     //
-    // THE READ IS THE MODULE'S OWN FOOTING WALK, and nothing else: GroundHolds
-    // (OverseerDecisions::WalkFooting over SurfaceAt) strides the very line
-    // the wander will take and refuses liquid it calls lethal, ground nobody
-    // can measure, and drops and rises past the walking bounds - the same
-    // read every travel step, follow step and catch-up walk is proved by. The
-    // navmesh is not asked, on purpose: PathGenerator cannot answer past its
-    // own 296-yard corridor (TRAVEL_ROUTE_MIN_YARDS above), and inside that
-    // distance it answers whether SOME route exists, not whether the straight
-    // line this walk will take holds - the route it finds may leave by
-    // another street, or run down through the water this read refuses.
-    //
-    // `candidates` are the spots already through every other gate, in the
-    // order the drive would try them, best first; `refused` is the member's
-    // own refusal book, read and written here. What comes back is the index
-    // of the first candidate whose straight walk HOLDS, or -1.
-    //
-    // THE COST IS BOUND TWICE, and both bounds live in the decisions: one
-    // poll reads the first VENDOR_ROUTE_PROBES_PER_POLL candidates without a
-    // live refusal, and every refusal is remembered for
-    // VENDOR_ROUTE_REFUSAL_SECONDS, so a refused walk is not re-planned every
-    // poll. A member that has moved away from where a refusal was read asks
-    // again (VENDOR_ROUTE_REFUSAL_STALE_YARDS), because the walk a refusal
-    // refuses is the straight line from where the reader stood.
+    // THE COST IS BOUND IN THE DECISIONS: one poll reads the first
+    // VENDOR_ROUTE_PROBES_PER_POLL candidates without a live refusal, a
+    // refusal is remembered for VENDOR_ROUTE_REFUSAL_SECONDS about the place
+    // it was read from (VENDOR_ROUTE_REFUSAL_STALE_YARDS of drift asks
+    // again), and a walk under VENDOR_ROUTE_ASK_YARDS is never sampled at
+    // all. `candidates` are the spots already through every other gate, best
+    // first; what comes back is the index of the first with no open water in
+    // the way, or -1.
     static int ReachableVendorSpot(
         Player* bot, std::string const& name, std::vector<NpcSpot const*> const& candidates,
         std::map<uint32, OverseerDecisions::VendorRouteRefusal>& refused)
@@ -39999,8 +39989,34 @@ private:
         for (std::size_t const candidate : probes)
         {
             NpcSpot const& spot = *candidates[candidate];
-            float footing = 0.f;
-            if (GroundHolds(bot, spot.x, spot.y, footing))
+            float const straight = bot->GetExactDist2d(spot.x, spot.y);
+            std::vector<OverseerDecisions::VendorWaterSample> samples;
+            if (straight >= OverseerDecisions::VENDOR_ROUTE_ASK_YARDS)
+            {
+                Map* const map = bot->GetMap();
+                if (map)
+                {
+                    float const fromX = bot->GetPositionX();
+                    float const fromY = bot->GetPositionY();
+                    for (uint32 k = 1;
+                         k * OverseerDecisions::VENDOR_ROUTE_SAMPLE_YARDS < straight; ++k)
+                    {
+                        float const t =
+                            k * OverseerDecisions::VENDOR_ROUTE_SAMPLE_YARDS / straight;
+                        float const x = fromX + (spot.x - fromX) * t;
+                        float const y = fromY + (spot.y - fromY) * t;
+                        float const terrain = map->GetGridHeight(x, y);
+                        float const liquid = map->GetWaterLevel(x, y);
+                        OverseerDecisions::VendorWaterSample sample;
+                        sample.terrainMeasured = terrain > INVALID_HEIGHT;
+                        sample.liquidMeasured = liquid > INVALID_HEIGHT;
+                        sample.terrainZ = sample.terrainMeasured ? terrain : 0.f;
+                        sample.liquidZ = sample.liquidMeasured ? liquid : 0.f;
+                        samples.push_back(sample);
+                    }
+                }
+            }
+            if (!OverseerDecisions::VendorWalkCrossesOpenWater(straight, samples))
             {
                 verdict[candidate] = OverseerDecisions::VendorRouteVerdict::Reached;
                 break;
@@ -40010,9 +40026,9 @@ private:
                                      now + int64_t(OverseerDecisions::VENDOR_ROUTE_REFUSAL_SECONDS),
                                      bot->GetPositionX(), bot->GetPositionY()};
             LOG_INFO("module.overseer",
-                     "overseer: '{}' finds no walkable ground on the {:.0f}-yard way to creature "
-                     "{} (spawn {}) - the walk holds off for {}s",
-                     name, bot->GetExactDist2d(spot.x, spot.y), spot.entry, spot.spawnId,
+                     "overseer: '{}' finds open water across the {:.0f}-yard way to creature {} "
+                     "(spawn {}) - the walk holds off for {}s",
+                     name, straight, spot.entry, spot.spawnId,
                      OverseerDecisions::VENDOR_ROUTE_REFUSAL_SECONDS);
         }
         return OverseerDecisions::ChooseReachedCandidate(verdict);
@@ -40070,11 +40086,11 @@ private:
                     continue;
                 masters.push_back(&spot);
             }
-            // NEAREST FIRST, and the walk read before it is started (#1992):
-            // the lesson is bought at the nearest master whose straight walk
-            // holds, the way the offer pick below is bought at the best
-            // vendor whose walk holds. Ties keep sweep order, so the answer
-            // never depends on it.
+            // NEAREST FIRST, and the walk asked about before it is started
+            // (#1992): the lesson is bought at the nearest master with no
+            // open water in the way, the way the offer pick below is bought
+            // at the best vendor with none. Ties keep sweep order, so the
+            // answer never depends on it.
             std::stable_sort(masters.begin(), masters.end(),
                              [bot](NpcSpot const* a, NpcSpot const* b)
                              {
@@ -40142,12 +40158,12 @@ private:
                 sources.emplace_back(&spot, proto->ItemId);
             }
         }
-        // THE WALK EACH RANKED VENDOR WOULD TAKE IS READ BEFORE ANY WALK IS
-        // STARTED (#1992). The ranked order is ChooseWeaponOffer's own, head
-        // first; the pick is the best vendor in it whose straight walk the
-        // footing read holds, so a near vendor across water stands down for
-        // whatever the walk can hold behind it. With every candidate refused
-        // there is no walk, exactly as if no offer had ranked.
+        // THE RANKED VENDORS ARE ASKED ABOUT BEFORE ANY WALK IS STARTED
+        // (#1992). The ranked order is ChooseWeaponOffer's own, head first;
+        // the pick is the best vendor in it with no open water in the way,
+        // so a near vendor across water stands down for whatever walkable
+        // vendor stands behind it. With no such vendor there is no walk,
+        // exactly as if no offer had ranked.
         std::vector<std::size_t> const ranked =
             OverseerDecisions::RankedWeaponOffers(offers, wornLevel, bot->GetMoney(),
                                                   GUILD_WEAPON_RESERVE, GUILD_WEAPON_MIN_GAIN);
@@ -97188,11 +97204,12 @@ private:
     // name -> item -> until when that item is not offered to that member again,
     // after a refusal (the same member was refused the same item every minute).
     std::map<std::string, std::map<uint32, std::time_t>> _guildWeaponBenched;
-    // name -> spawn -> the route refusal the footing walk read for it (#1992):
-    // the straight walk to that spawn did not hold, for how long, and from
-    // where it was read. One member's walk is not another's, so the book is
-    // per member; world thread only, like the maps above it, and lost on
-    // restart, which costs at most one round of reads.
+    // name -> spawn -> the route refusal the open-water read handed back for
+    // it (#1992): deep water ran unbroken across the straight walk to that
+    // spawn, for how long the refusal stands, and from where it was read. One
+    // member's walk is not another's, so the book is per member; world thread
+    // only, like the maps above it, and lost on restart, which costs at most
+    // one round of reads.
     std::map<std::string, std::map<uint32, OverseerDecisions::VendorRouteRefusal>>
         _guildWeaponRouteRefused;
     std::time_t _guildTrainingAt{0};
