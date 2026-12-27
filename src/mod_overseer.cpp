@@ -4570,10 +4570,27 @@ void RecordRaidFirstClear(Player* killer, Creature* killed, Map const* map)
     }
 }
 
+// GetGuildId is a field on the Player, so this reads no guild object and takes
+// no guild lock; the only lock is ours, held for a scan of two or three ids.
+OverseerDecisions::ItemStoryWho StoryWho(bool onRoster, uint32 guildId)
+{
+    std::lock_guard<std::mutex> guard(g_storyMutex);
+    return OverseerDecisions::ClassifyItemStoryCharacter(onRoster, guildId, g_storyGuilds);
+}
+
+OverseerDecisions::ItemStoryWho StoryWho(Player const* player)
+{
+    if (!player)
+        return OverseerDecisions::ItemStoryWho::Stranger;
+    return StoryWho(OnRoster(player->GetName()), player->GetGuildId());
+}
+
 // A BOSS'S DEATH, TOLD APART FROM ANY OTHER CREATURE'S (#971). The core's own
 // encounter list for the map is asked first, the same DungeonEncounter.dbc rows
 // that credit the run's encounter mask (MapEncounterMask), then the template's
-// dungeon-boss flag. Both are static data, safe to read on a map thread.
+// dungeon-boss flag. Both are static data, safe to read on a map thread. A
+// guild's own runs count their bosses too, so a story guild's member is
+// recorded like a roster character (#1993).
 void RecordBossKill(Player* killer, Creature* killed)
 {
     if (!killer || !killed)
@@ -4583,7 +4600,7 @@ void RecordBossKill(Player* killer, Creature* killed)
     if (!inDungeon)
         return;
     RecordRaidFirstClear(killer, killed, map);
-    if (!OnRoster(killer->GetName()))
+    if (!OverseerDecisions::ShouldRecordBossKill(StoryWho(killer)))
         return;
     std::string encounterName;
     bool credited = false;
@@ -4604,21 +4621,6 @@ void RecordBossKill(Player* killer, Creature* killed)
         return;
     QueueEvent(killer, "boss_kill", killed->GetEntry(), killed->GetName(),
                OverseerDecisions::BossKillDetail(basis, encounterName), EventExtra());
-}
-
-// GetGuildId is a field on the Player, so this reads no guild object and takes
-// no guild lock; the only lock is ours, held for a scan of two or three ids.
-OverseerDecisions::ItemStoryWho StoryWho(bool onRoster, uint32 guildId)
-{
-    std::lock_guard<std::mutex> guard(g_storyMutex);
-    return OverseerDecisions::ClassifyItemStoryCharacter(onRoster, guildId, g_storyGuilds);
-}
-
-OverseerDecisions::ItemStoryWho StoryWho(Player const* player)
-{
-    if (!player)
-        return OverseerDecisions::ItemStoryWho::Stranger;
-    return StoryWho(OnRoster(player->GetName()), player->GetGuildId());
 }
 
 // What an item was looted from, named at the moment of the loot. The guid's
