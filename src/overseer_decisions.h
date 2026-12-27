@@ -33847,6 +33847,11 @@ enum class BossKillBasis
 
 BossKillBasis ClassifyBossKill(bool inDungeon, bool encounterCredit, bool dungeonBossFlag);
 
+// Whose boss kill is recorded: a roster character's, and a story guild
+// member's, whose guild runs would otherwise count bosses no row names
+// (#1993). A stranger's is not.
+bool ShouldRecordBossKill(ItemStoryWho killer);
+
 // "encounter Mr. Smite", or "dungeon boss flag".
 std::string BossKillDetail(BossKillBasis basis, std::string const& encounterName);
 

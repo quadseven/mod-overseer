@@ -30686,6 +30686,11 @@ std::string LootWonDetail(std::string const& via, std::uint32_t count, std::stri
     return out;
 }
 
+bool ShouldRecordBossKill(ItemStoryWho killer)
+{
+    return killer != ItemStoryWho::Stranger;
+}
+
 BossKillBasis ClassifyBossKill(bool inDungeon, bool encounterCredit, bool dungeonBossFlag)
 {
     if (!inDungeon)
