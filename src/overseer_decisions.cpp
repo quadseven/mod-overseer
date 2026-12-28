@@ -9236,6 +9236,21 @@ bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issue
            (action == CrossingRpgAction::GroundTaxi && issued);
 }
 
+bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued, bool onWalkway)
+{
+    if (!onErrand)
+        return true;
+    if (action == CrossingRpgAction::IdleRoll)
+        return !onWalkway;
+    return action != CrossingRpgAction::GroundTaxi || issued;
+}
+
+bool FlightStatusIsIssuedLeg(bool statusIsTravelFlight, std::uint64_t issuedStamp,
+                             std::uint64_t statusStamp)
+{
+    return statusIsTravelFlight && issuedStamp != 0 && issuedStamp == statusStamp;
+}
+
 UnissuedFlightStep TownLeaderUnissuedFlight(bool mayCarryNewRpg, bool statusIsTravelFlight,
                                             bool moduleIssuedFlight, bool inFlight)
 {
@@ -31531,6 +31546,14 @@ bool WalkwayStockPathWalks(bool wholePath, float endX, float endY, float endZ, f
                            float askedY, float askedZ)
 {
     return wholePath && WalkwayRouteArrives(endX, endY, endZ, askedX, askedY, askedZ);
+}
+
+bool WalkwayComesBeforeRoute(std::uint32_t mapId, float aimX, float aimY, float aimZ, float fromX,
+                             float fromY)
+{
+    return std::isfinite(fromX) && std::isfinite(fromY) &&
+           AimOnMoltenCoreWalkway(mapId, aimX, aimY, aimZ) &&
+           !WalkwaySearchTargetFor(fromX, fromY, aimX, aimY, aimZ).gate;
 }
 
 WalkwaySearchTarget WalkwaySearchTargetFor(float fromX, float fromY, float aimX, float aimY,

@@ -161,6 +161,24 @@ void SearchTarget()
     Check("an unknown position aims at the aim", !t.gate && t.x == ax);
 }
 
+void BeforeTheRoute()
+{
+    using OverseerDecisions::WalkwayComesBeforeRoute;
+    float const ax = -7509.3f, ay = -1050.7f, az = 182.7f;
+    Check("a walker on the ring above him asks the walkway first",
+          WalkwayComesBeforeRoute(W::MAP_ID, ax, ay, az, -7528.f, -1289.f));
+    Check("so does one at the Searing Gorge gate",
+          WalkwayComesBeforeRoute(W::MAP_ID, ax, ay, az, W::GATE_X[1], W::GATE_Y[1]));
+    Check("outside the mountain the surveyed route leads",
+          !WalkwayComesBeforeRoute(W::MAP_ID, ax, ay, az, -7016.f, -1086.f));
+    Check("the Blackrock Depths door keeps its corridor",
+          !WalkwayComesBeforeRoute(W::MAP_ID, -7179.f, -921.f, 165.f, -7528.f, -1289.f));
+    Check("another map has no walkway",
+          !WalkwayComesBeforeRoute(1, ax, ay, az, -7528.f, -1289.f));
+    Check("an unknown position does not ask",
+          !WalkwayComesBeforeRoute(W::MAP_ID, ax, ay, az, NAN, -1289.f));
+}
+
 void StockPath()
 {
     using OverseerDecisions::WalkwayStockPathWalks;
@@ -179,6 +197,7 @@ int main()
 {
     StepLength();
     SearchTarget();
+    BeforeTheRoute();
     StockPath();
     if (failures)
     {

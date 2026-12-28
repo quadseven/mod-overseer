@@ -6992,6 +6992,10 @@ public:
         // DriveTravel tells "this character is walking to a flight master I
         // sent it to" from "this character is walking to its errand".
         time_t flightSince{0};
+        // Which flight that leg is: FlightStamp of the status it was issued
+        // under. A second flight upstream rolls where the first one landed
+        // carries the same status and another stamp.
+        uint64 flightStamp{0};
         // How far the flight master was when the leg was issued, or -1 when it
         // was not recorded. A leg only ever gets nearer; one that is far past
         // this has been carried off (FlightLegStrayed).
@@ -22281,6 +22285,8 @@ private:
                             _travelAims.StateFor(seat.read.name);
                         theirs.flights++;
                         theirs.flightSince = std::time(nullptr);
+                        theirs.flightStamp = FlightStamp(seat.ai);
+                        AuthorizeErrandFlight(seat.read.name, theirs.flightStamp);
                         theirs.flightMasterYards = seat.who->GetDistance2d(
                             seat.fmPos.GetPositionX(), seat.fmPos.GetPositionY());
                         if (!flying.empty())
@@ -22311,6 +22317,8 @@ private:
             state.noFlight = "";
             botAI->rpgInfo.ChangeToTravelFlight(fmEntry, fmPos, path);
             AuthorizeCrossingFlight(name, state.target, botAI->rpgInfo.startT);
+            state.flightStamp = FlightStamp(botAI);
+            AuthorizeErrandFlight(name, state.flightStamp);
             if (chasing != _dungeonEscorts.end() && chasing->second.catchUp)
                 chasing->second.flew = true;
             state.flights++;
@@ -25570,7 +25578,24 @@ private:
             stepYards = W::STEP_YARDS;
         }
         if (!held)
+        {
+            // SAID, like a search that found no route (#2000): the way is there
+            // and its next step is not, which no line told apart before.
+            thread_local std::map<std::string, std::time_t> saidUnheld;
+            std::time_t const unheldAt = std::time(nullptr);
+            std::time_t& lastUnheld = saidUnheld[bot->GetName()];
+            if (unheldAt - lastUnheld >= 60)
+            {
+                lastUnheld = unheldAt;
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' has a Molten Core walkway route from ({:.1f}, {:.1f}, "
+                         "{:.1f}) toward {} but its next step has no ground or no clear line "
+                         "({} corners) (#2000)",
+                         bot->GetName(), bot->GetPositionX(), bot->GetPositionY(),
+                         bot->GetPositionZ(), toward, cornerCount);
+            }
             return MoltenCoreWalkwayLegResult::Refused;
+        }
         step = WorldPosition(want.GetMapId(), pick.point.x, pick.point.y, footing);
 
         thread_local std::map<std::string, std::time_t> said;
@@ -27736,6 +27761,19 @@ private:
         // time (#344). One route carries one set of limits, and a glued route
         // would have to be walked under the wrong ones for half its length.
         state.routeAimIndex = -1;
+
+        // THE WAY DOWN TO LOTHOS COMES BEFORE THE SURVEY (#1573). GroundedStep
+        // has it, but only for the aim itself, so a walker still on a route was
+        // handed the route's next point and walked past above him. The route is
+        // kept: a walker the walkway refuses goes on along it.
+        if (OverseerDecisions::WalkwayComesBeforeRoute(
+                want.GetMapId(), want.GetPositionX(), want.GetPositionY(), want.GetPositionZ(),
+                bot->GetPositionX(), bot->GetPositionY()))
+        {
+            WorldPosition onWalkway;
+            if (MoltenCoreWalkwayLeg(bot, want, onWalkway) == MoltenCoreWalkwayLegResult::Ready)
+                return want;
+        }
         for (unsigned pass = 0; pass < 2; ++pass)
         {
             PlanRouteOnce(bot, want, state, name, target);
@@ -32698,6 +32736,8 @@ private:
         // an empty target never reaches this loop, exactly as before.
         std::map<std::string, std::string> const aims = _travelAims.Load();
         NoteTravelGuards(aims);
+        // Armed again below, for each character still on an errand this poll.
+        DisarmErrandFlightGates();
         {
             std::set<std::string> aimedLower;
             for (auto const& aim : aims)
@@ -33522,6 +33562,18 @@ private:
             // for why: the grants that killed him arrived mid-walk, seconds
             // before it, from something that does not know a run exists.
             AssertTravelFocus(name, botAI, target);
+
+            // AND IT BOARDS NO TAXI THIS ERRAND DID NOT ISSUE. CheckErrandFlight
+            // above catches one on the ground only if a poll falls between the
+            // roll and the boarding.
+            // On the way down to Lothos he also waits for the next step instead
+            // of rolling a walk of his own between two of them (#2000).
+            bool const onWalkway =
+                state.pinned && state.target == target && state.mapId == bot->GetMapId() &&
+                OverseerDecisions::WalkwayComesBeforeRoute(state.mapId, state.x, state.y, state.z,
+                                                           bot->GetPositionX(),
+                                                           bot->GetPositionY());
+            ArmErrandFlightGate(name, botAI, state.flightSince ? state.flightStamp : 0, onWalkway);
 
             // A CHARACTER IN THE AIR IS NOT DECIDED ABOUT AT ALL (#68). It
             // cannot be walked anywhere - Player::ActivateTaxiPathTo has
@@ -34370,9 +34422,17 @@ private:
             // - upstream rolling one out of its eight idle behaviours - is not
             // held open here and is simply re-aimed below like any other
             // status that is not RPG_WANDER_NPC.
+            //
+            // AND ONLY THE FLIGHT THE LEG WAS ISSUED FOR. A leader that landed
+            // where his errand sent him rolled a second flight on the same spot
+            // before the next poll, which read "still flying" and held the leg
+            // open while he flew to another zone.
             if (state.flightSince)
             {
-                if (botAI->rpgInfo.GetStatus() == RPG_TRAVEL_FLIGHT)  // NewRpgInfo.h:99
+                bool const ownLeg = OverseerDecisions::FlightStatusIsIssuedLeg(
+                    botAI->rpgInfo.GetStatus() == RPG_TRAVEL_FLIGHT,  // NewRpgInfo.h:99
+                    state.flightStamp, FlightStamp(botAI));
+                if (ownLeg)
                 {
                     // A LEG A PORTAL HAS CARRIED AWAY FROM ITS MASTER. Upstream
                     // leaves this status only when a flight ends, so a party
@@ -34404,7 +34464,7 @@ private:
                         state.flightMasterYards = -1.f;
                     }
                 }
-                if (state.flightSince && botAI->rpgInfo.GetStatus() == RPG_TRAVEL_FLIGHT)
+                if (state.flightSince && ownLeg)
                 {
                     state.progress.since = std::time(nullptr);
                     if (std::time(nullptr) - state.flightSince <=
@@ -57571,7 +57631,14 @@ private:
         std::atomic<bool> active{false};
         // One plus the RPG status timestamp at issue; zero means no clearance.
         std::atomic<uint64> issued{0};
+        // The same two facts for a character on an errand (DriveTravel).
+        std::atomic<bool> errand{false};
+        std::atomic<uint64> errandIssued{0};
+        std::atomic<bool> errandOnWalkway{false};
     };
+
+    // One plus the timestamp of the RPG status `ai` carries now.
+    static uint64 FlightStamp(PlayerbotAI const* ai) { return uint64(ai->rpgInfo.startT) + 1; }
 
     class CrossingFlightListener : public ActionExecutionListener
     {
@@ -57581,7 +57648,9 @@ private:
 
         bool Before(::Action* action, Event) override
         {
-            if (!action || !_gate->active)
+            bool const crossing = _gate->active;
+            bool const errand = _gate->errand;
+            if (!action || (!crossing && !errand))
                 return true;
             using Tick = OverseerDecisions::CrossingRpgAction;
             Tick tick = Tick::Other;
@@ -57590,10 +57659,15 @@ private:
                 tick = Tick::IdleRoll;
             else if (action->getName() == "new rpg travel flight" && !_ai->GetBot()->IsInFlight())
                 tick = Tick::GroundTaxi;
-            bool const issued = _gate->issued == uint64(_ai->rpgInfo.startT) + 1;
-            if (OverseerDecisions::CrossingAllowsRpgAction(true, tick, issued))
+            uint64 const stamp = FlightStamp(_ai);
+            if (OverseerDecisions::CrossingAllowsRpgAction(crossing, tick,
+                                                           _gate->issued == stamp) &&
+                OverseerDecisions::ErrandAllowsRpgAction(errand, tick,
+                                                         _gate->errandIssued == stamp,
+                                                         _gate->errandOnWalkway))
                 return true;
-            _gate->issued = 0;
+            if (crossing)
+                _gate->issued = 0;
             if (tick == Tick::GroundTaxi)
                 _ai->rpgInfo.ChangeToIdle();
             return false;
@@ -57612,20 +57686,63 @@ private:
     // gate on the next crossing, and a destroyed engine leaves an expired entry.
     std::map<std::string, std::weak_ptr<CrossingFlightGate>> _crossingFlightGates;
 
-    bool ArmCrossingFlightGate(std::string const& name, PlayerbotAI* ai)
+    // The gate on `name`'s non-combat engine, made if it has none yet; null
+    // while the character is in no state to be given one.
+    std::shared_ptr<CrossingFlightGate> FlightGateFor(std::string const& name, PlayerbotAI* ai)
     {
         auto& slot = _crossingFlightGates[name];
         auto gate = slot.lock();
         if (!gate)
         {
             if (!ai || ai->GetState() != BOT_STATE_NON_COMBAT || !ai->GetCurrentEngine())
-                return false;
+                return nullptr;
             gate = std::make_shared<CrossingFlightGate>();
             ai->GetCurrentEngine()->AddActionExecutionListener(new CrossingFlightListener(ai, gate));
             slot = gate;
         }
+        return gate;
+    }
+
+    bool ArmCrossingFlightGate(std::string const& name, PlayerbotAI* ai)
+    {
+        auto const gate = FlightGateFor(name, ai);
+        if (!gate)
+            return false;
         gate->active = true;
         return true;
+    }
+
+    // `issued` is the stamp of the leg the errand has running, or 0.
+    void ArmErrandFlightGate(std::string const& name, PlayerbotAI* ai, uint64 issued,
+                             bool onWalkway)
+    {
+        if (auto const gate = FlightGateFor(name, ai))
+        {
+            gate->errandIssued = issued;
+            gate->errandOnWalkway = onWalkway;
+            gate->errand = true;
+        }
+    }
+
+    void DisarmErrandFlightGates()
+    {
+        for (auto it = _crossingFlightGates.begin(); it != _crossingFlightGates.end();)
+        {
+            auto const gate = it->second.lock();
+            if (gate)
+                gate->errand = false;
+            it = gate ? std::next(it) : _crossingFlightGates.erase(it);
+        }
+    }
+
+    // Cleared at issue, not on the next poll: the flight master may be a step away.
+    void AuthorizeErrandFlight(std::string const& name, uint64 issued)
+    {
+        auto const slot = _crossingFlightGates.find(name);
+        if (slot == _crossingFlightGates.end())
+            return;
+        if (auto const gate = slot->second.lock())
+            gate->errandIssued = issued;
     }
 
     void AuthorizeCrossingFlight(std::string const& name, std::string const& aim, uint32 statusStart)

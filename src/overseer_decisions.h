@@ -10695,6 +10695,24 @@ enum class CrossingRpgAction : std::uint8_t { Other, IdleRoll, GroundTaxi };
 // neither roll a new idle destination nor board an unissued taxi.
 bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issued);
 
+// An errand walks and flies under the same driver. It may roll an idle status,
+// which the travel poll re-aims, but a taxi the errand did not issue does not
+// leave the ground: the poll is five seconds apart, and a character that has
+// just landed stands at a flight master, so a rolled flight is gone before the
+// poll can call it off.
+//
+// On the walkway to Lothos (`onWalkway`, WalkwayComesBeforeRoute) it rolls
+// nothing either. A step there can be eight yards, a second's walk, and the
+// status rolled for the rest of the poll walked him off the way down (#2000).
+bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued,
+                           bool onWalkway = false);
+
+// Whether the flight status a character carries is the leg this module issued.
+// Both arguments are one plus the RPG status timestamp; zero is "none issued".
+// A second flight rolled at the landing has a timestamp of its own.
+bool FlightStatusIsIssuedLeg(bool statusIsTravelFlight, std::uint64_t issuedStamp,
+                             std::uint64_t statusStamp);
+
 UnissuedFlightStep TownLeaderUnissuedFlight(bool mayCarryNewRpg, bool statusIsTravelFlight,
                                             bool moduleIssuedFlight, bool inFlight);
 
@@ -34658,6 +34676,13 @@ struct WalkwaySearchTarget
 };
 WalkwaySearchTarget WalkwaySearchTargetFor(float fromX, float fromY, float aimX, float aimY,
                                            float aimZ);
+
+// Is the walkway asked before a surveyed route here? Yes for an aim on it, once
+// the walker is within SEARCH_REACH_YARDS of Lothos, where the search aims at
+// him. The survey takes that aim for the Blackrock Depths door and joins its
+// corridor, which passes over his walkway on the upper ring and leads on.
+bool WalkwayComesBeforeRoute(std::uint32_t mapId, float aimX, float aimY, float aimZ, float fromX,
+                             float fromY);
 
 // Why a walkway search found no route, for the log line that says so (#1557).
 // The arguments are findPath's failure and its DT_OUT_OF_NODES and
