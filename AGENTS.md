@@ -257,20 +257,17 @@ The realm's worldserver compiles a core and six upstream modules, each pinned to
 Usage:
 
 - `scripts/check-locally.sh` runs both checks.
-- `scripts/check-locally.sh decisions` is fast: seconds, g++ only.
+- `scripts/check-locally.sh decisions` is fast: seconds, g++ only. A shell without `g++` stops before the first test; then CI is the first proof, and the pull request says so (#1903).
 - `scripts/check-locally.sh adapter` takes about two minutes and needs clang, cmake, ninja and the Linux toolchain `apps/docker/Dockerfile` installs; run it inside WSL2 on Windows.
 - `scripts/check-locally.sh schema` runs the migration replay against an isolated MySQL test service.
 
 ## Checks
 
-- **Required checks:** `decisions`, `adapter`, `adapter (heads)` and `Grug - Chief`. Elder also reviews every PR, and the merge gate above needs it. The `adapter (heads)` leg compiles the adapter against the next roll's heads, and the leak scan (`check.leak-scan`) also runs on pull requests; only the four checks named above are required.
+- **Required checks:** `decisions`, `adapter`, `adapter (heads)`, `Grug - Chief` and `Grug - Elder`. The `adapter (heads)` leg compiles the adapter against the next roll's heads, and the leak scan (`check.leak-scan`) also runs on pull requests; only the five checks named above are required.
 - **A fix needs a test:** `tests/test_*.cpp` for decisions, and a `_source` test when the wiring lives in the adapter. Prove it fails on main.
 - **PR body gate:** the gate is strict and worth writing for on the first attempt: it wants a `## Why`, an `## Acceptance criteria` or `## Test plan`, a literal `Size:` line, an `## Out of scope`, and a plain-text ticket link (`Refs #N` or `Part of #N`). It also refuses a `Closes #N` whose issue still has unticked boxes, which is usually correct - if the issue asks for four things and the PR does one, the link is `Part of`, not `Closes`.
 
 ## Traps
-
-None of this is policy. It is the set of mistakes that have actually been
-made here, written down so they are made once.
 
 ### Always fix the code. Never reach for an admin shortcut.
 
@@ -289,51 +286,19 @@ and left that in place for every future wipe.
 The corollary is that "stuck" is a bug report, not an inconvenience. Measure it,
 find the line, and change the line.
 
-### `delivered` is not `done`. Read the world back.
+### How the realm misleads you
 
-The command surface reports that a command reached a character, not that
-anything happened. Two verbs have been observed returning `delivered` with a
-null result while changing nothing at all: dropping a quest by id, and sending
-a character home. Both looked like clean successes in every table.
+Read `docs/realm-traps.md` before you change what a bot does. In one line each:
 
-This is not a bug in the reporting so much as a fact about the target: much of
-what a bot is asked to do ends in a call that reports its failure to a *client*,
-and a bot has no client to show it to. `Trainer::TeachSpell` returns void and
-does exactly this, which is why the learn path already asks `HasSkill` afterwards
-instead of trusting the call.
+- `delivered` says that a command reached a character, not that anything happened. Query the world after it.
+- A bot has no client, so no areatrigger ever fires for it. The packet has to be sent for it, from inside the trigger's radius.
+- An arrival tolerance made for a creature is larger than many areatriggers.
+- An upstream feature that does not run for our characters: look for a random-bot gate first. Roster characters are never random bots.
+- Travel does not know zone levels. Aim the leader only, and clear the aim at about three deaths in five minutes.
+- "There is ground here" is true on the flat placeholder under a city too.
+- A character in combat does not travel, whatever its errand says.
 
-**So: after any command that should change the world, query the world.** A test
-that asserts on command status is asserting on a postmark, not delivery.
-
-### An areatrigger cannot fire for a character with no client
-
-The teleport at an instance portal is reached from `CMSG_AREATRIGGER`, a packet
-the *client* sends when it notices it has touched one. The server never sweeps
-player positions against triggers. A bot can therefore stand exactly on a portal
-forever and nothing happens - measured, with four characters at 5, 7, 10 and 10
-yards from a trigger of radius 7.
-
-Walking in "like a player" turns out to depend on a part of the player a bot does
-not have. The packet has to be sent deliberately, to the same handler, which
-re-checks the radius itself so nothing can be teleported that did not walk there.
-
-### Arrival tolerance depends on what is being arrived at
-
-A creature is found via its spawn point while it patrols away from that point, so
-the tolerance has to absorb the gap. An aimed position does not move, and the
-thing standing on one is often an areatrigger *smaller* than a creature-sized
-tolerance. Arriving "successfully" outside the thing you were sent to is worse
-than not arriving: the errand completes, the drive that sent you resumes, and the
-character walks away from the door it was touching.
-
-### The random-bot gate is the first thing to suspect
-
-`PlayerbotFactory::InitTradeSkills` opens with a return if the bot is not a random
-bot. So do several other upstream systems. Roster characters use named accounts
-and are therefore never random bots, so any upstream feature that "just does not
-run for our characters" is worth checking against that gate before anything else.
-It has now been the answer for professions, talents, bag grants, trainer spells,
-the dungeon finder, and the dead-bot rescue.
+The proof that a member walked back into a dungeon is one log line: `docs/dungeon-rejoin-log.md`.
 
 ### Editing the C++ from a script will rewrite every line ending
 
@@ -343,124 +308,9 @@ handful you meant. Read bytes, normalise deliberately, restore the original
 ending on write - and check `git diff --stat` before committing. A 6,000-line
 diff for a one-line change is the tell.
 
-### Zones are not levels, and travel does not know that
-
-An aim across a continent is routed without regard for what it crosses. Sending a
-level 17 party from one safe zone to another has put them through a level 20-30
-zone and, unaided, into a level 50-58 one. Deaths went from a six-hour quiet
-streak to 24 in fifteen minutes.
-
-Aim the party **leader** only, and watch the death table while it walks. If deaths
-exceed roughly three in five minutes, clear the aim - the destination is not worth
-the crossing.
-
-The opposite lever, for when the party is dying where it already is: write
-`guard:<map>:<x>,<y>,<z>` into each roster row's `travel_npc`, in whole yards
-(the column is 32 characters), instead of an `at:` aim. An `at:` aim is an errand
-like any other and was released, written over and called off as lethal within
-minutes of being applied (#163). A guard is walked to and held: no release,
-claim or death count in this module ends it, and the quest drive stands down for every
-character carrying one, followers included. The log says when each guard is
-first seen and when it is cleared. Clear the column by hand to end it; the quest
-drive takes the character back on its next poll.
-
-### "Is there ground here" and "which ground" are two questions
-
-The map's height field under and beside Stormwind is a flat placeholder at z
-59.457, the city is models above it, and the navmesh has polygons on the
-placeholder because it is built from that terrain. A character that leaves the
-city floor lands on a plane every "is there ground" instrument agrees is ground:
-Detour finds a polygon at its feet, the footing fan holds on flat ground, and
-the terrain drive once logged that as the detector being wrong while the leader
-rode two thousand yards under the city and the sea beside it. Measure it before
-believing a reading: the raw terrain height (`Map::GetGridHeight`) at the
-character's own x and y, and a ring of it 25 yards out. Feet on the terrain and
-a ring that does not move is the plane, whatever a navmesh says
-(`OverseerDecisions::OnTheHiddenPlane`).
-
-### Combat wedges travel
-
-A character can sit at full health, in combat, not dying and not moving, with a
-valid travel errand it never executes. Removing the strategies that make it pick
-fights is what unsticks it; the errand then runs.
-
-### A rejoin is proved by one log line, and the log is short
-
-A member that dies inside a dungeon and is released to a graveyard outside is
-walked back in under its own power. The proof that it worked is one line in the
-worldserver log:
-
-    stranded outside map <map> - <n> went back in this poll
-
-It is printed only when a member actually changed map, so it is a measurement
-and not a postmark, on the same terms as "delivered is not done" above. The
-three lines around it are the whole recipe, in the order they appear:
-
-- `dungeon run <n> is short a member and is WALKING IT BACK to areatrigger <id>`
-  - once per run, the moment the census finds somebody outside. This is the
-  hint that there is anything to look for.
-- `'<name>' walked into area trigger <id> and is now on map <map>` - the member
-  standing in the door, put through by the knock.
-- `dungeon run <n> knocked on areatrigger <id> for the <k> stranded outside map
-  <map> - <j> went back in this poll` - the proof line, and the census is that
-  much nearer complete.
-- `dungeon run STAGED_INSIDE satisfied - all <n> roster members are on map
-  <map> together` - the census reached whole, and the run moved on to CLEARING.
-
-**THE WINDOW IS THE HARD PART.** The node the dev realm's worldserver runs on
-rotates its log, and on 2026-10-18 the readable window was about eighty
-minutes (15:52 to 17:14 UTC). A check that finds nothing has only covered that
-window, and it is worth saying which one it covered. What the check has found
-so far: that window had no such line - the one family run in it ended
-`client_lost` after seven minutes, with no member death inside it - and the
-window of 2026-10-20 13:24 to 15:22 UTC had the walk running and never
-finishing, because the lease ended when the member stood beside its group
-leader rather than when it reached the run's map. That second one is what
-#1087 fixed, and what `tests/test_dungeon_rejoin.cpp` pins; the wiring the
-walk depends on is pinned by `tests/test_dungeon_rejoin_source.cpp`.
-
-The rotated logs are archived on the worldserver's node, so the window is wider
-than the live file. The search of 2026-10-24 (#1108) covered every archived
-worldserver log from 2026-10-20 02:20 to 2026-10-24 02:31 UTC, gaps between pod
-restarts aside, and **the proof line is not in it - not once**, and neither is
-the `walked into area trigger` line. The walk was started seven times after
-#1087 was deployed (2026-10-20 18:45 UTC). Six were closed by the 15-minute
-census ceiling (`cannot assemble its census ... The attempt is CLOSED`) and one
-was abandoned 15s in by the full-bags gate. Five of those six were not this
-case at all: the dungeon finder took part of a family in and the rest never
-entered, so nobody had died inside.
-
-The line counts for that window, by the text matched:
-
-- `stranded outside map <map> - <n> went back in this poll`: 0
-- `walked into area trigger`: 0
-- `is short a member and is WALKING IT BACK`: 7, one per walk started
-- `cannot assemble its census`: 6
-
-The one that was this case, 2026-10-22 12:17 to 12:34 UTC (run 2 of campaign
-101, map 90, areatrigger 324): a member died inside at 12:19:27, was released
-on its behalf at 12:21:34, and the walk began at 12:21:35 under its own lease
-as #1087 meant it to. It then took the spirit healer at 12:22:30, and the
-revived-sickness hold (#746) held it still from 12:22:47 to 12:32:34 - ten of
-the census's fifteen minutes - taking over the walk it was on. The census
-closed at 12:33:32 with that member still outside. So the walk-back has not yet
-been seen to work live, and the sickness hold is the thing that stopped it.
-
-The ordering half held: the coordinator printed no `STAGED_INSIDE satisfied`
-and no `dungeon run CLEARING` line for that family while it was short, and the
-run went to RESET, not CLEARING. Two things in the window look like counter
-examples and are not. `STAGED_INSIDE satisfied` carries no run number, and the
-ones printed in the same minutes name map 189, another family's run, so match
-on the map. And the per-member `'<name>' is inside map <map> (run <id>) -
-issuing 'dc on'` lines at 12:18:29 come from the finder-group re-entry path
-after a restart, not from the coordinator entering CLEARING.
-
-So the check still needs a member to die inside a run and walk back without
-taking the spirit healer, or with a hold short enough to leave the census time.
-It cannot be scheduled from here: the log is on the realm and the realm is not
-reachable from a repository checkout.
-
 ## Deploy
+
+Any change under `src/`, a text file too, starts the worldserver image build on its pull request. Put a guide in `docs/`.
 
 A merge here changes nothing live. A roll pins this repo's SHA into a paired image build, and the steps live in `docs/ROLLS.md` in the overseer app repo. Rolls are routine.
 
@@ -480,16 +330,10 @@ over all 37 successful runs in the workflow's history, the job takes 36 to 88
 minutes (median 60), and the wall clock from push to answer is 35 to 129
 minutes (median 66) once queueing is counted.
 
-This paragraph used to say six minutes, and before that a comment elsewhere
-said forty-five. Both were written by somebody who had measured, and both went
-stale without anybody noticing, which is the actual lesson: a duration written
-in a document is a reading from one day, not a property of the build. Measure
-it before planning around it rather than trusting the last person who did,
-this paragraph included.
+Those are readings from September 2026. Measure again before you plan around them.
 
 ## Ownership
 
-- **Loom:** this repo is in shadow, so Loom records merges and closes rather than taking them. Brains merge what they built.
 - **Public repo:** the shared rule above (the public-repo policy at the top of this file) binds every file, commit, PR and comment.
 
 ## Pitfalls
