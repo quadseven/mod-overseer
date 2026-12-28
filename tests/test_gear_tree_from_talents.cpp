@@ -62,7 +62,11 @@ int main()
     Check("no tree chosen and no point spent: still none", GearTreeFor(255, none) == 255);
     Check("a chosen tree wins over the points", GearTreeFor(2, arms) == 2);
     Check("tree 0 is a choice, not a blank", GearTreeFor(0, protection) == 0);
-    Check("a tab past the last tree names no tree", GearTreeFor(3, arms) == 0);
+    // There are three trees, 0 to 2. A tab past them is no choice, so the points
+    // decide, and each set of points has its own answer.
+    Check("a tab past the last tree is no choice: the points decide", GearTreeFor(3, protection) == 2);
+    Check("a tab past the last tree with other points", GearTreeFor(3, arms) == 0);
+    Check("a tab past the last tree and no point spent: none", GearTreeFor(3, none) == 255);
 
     std::ifstream in("src/mod_overseer.cpp");
     if (!in)
