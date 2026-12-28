@@ -10700,7 +10700,12 @@ bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issue
 // leave the ground: the poll is five seconds apart, and a character that has
 // just landed stands at a flight master, so a rolled flight is gone before the
 // poll can call it off.
-bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued);
+//
+// On the walkway to Lothos (`onWalkway`, WalkwayComesBeforeRoute) it rolls
+// nothing either. A step there can be eight yards, a second's walk, and the
+// status rolled for the rest of the poll walked him off the way down (#2000).
+bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued,
+                           bool onWalkway = false);
 
 // Whether the flight status a character carries is the leg this module issued.
 // Both arguments are one plus the RPG status timestamp; zero is "none issued".

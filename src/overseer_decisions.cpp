@@ -9236,9 +9236,13 @@ bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issue
            (action == CrossingRpgAction::GroundTaxi && issued);
 }
 
-bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued)
+bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued, bool onWalkway)
 {
-    return !onErrand || action != CrossingRpgAction::GroundTaxi || issued;
+    if (!onErrand)
+        return true;
+    if (action == CrossingRpgAction::IdleRoll)
+        return !onWalkway;
+    return action != CrossingRpgAction::GroundTaxi || issued;
 }
 
 bool FlightStatusIsIssuedLeg(bool statusIsTravelFlight, std::uint64_t issuedStamp,

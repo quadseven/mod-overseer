@@ -347,6 +347,12 @@ void AnErrandBoardsOnlyTheFlightItIssued()
           ErrandAllowsRpgAction(true, Tick::Other, false) &&
               ErrandAllowsRpgAction(true, Tick::IdleRoll, false),
           true);
+    Check("on the walkway to Lothos nothing is rolled between two steps",
+          ErrandAllowsRpgAction(true, Tick::IdleRoll, false, true), false);
+    Check("the step itself is still walked there",
+          ErrandAllowsRpgAction(true, Tick::Other, false, true), true);
+    Check("a character with no errand rolls as it likes",
+          ErrandAllowsRpgAction(false, Tick::IdleRoll, false, true), true);
     Check("a character with no errand flies as it likes",
           ErrandAllowsRpgAction(false, Tick::GroundTaxi, false), true);
 

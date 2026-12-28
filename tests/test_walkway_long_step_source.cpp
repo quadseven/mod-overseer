@@ -77,7 +77,8 @@ int main()
           Has(leg, "moverReaches && GroundHolds(bot, pick.point.x, pick.point.y, footing)"));
     Check("a long step that fails falls back to the short step, asked the same questions",
           Has(leg, "if (held || !longStep)\n                break;\n            stepYards = W::STEP_YARDS;") &&
-              Has(leg, "if (!held)\n            return MoltenCoreWalkwayLegResult::Refused;"));
+              Has(Between(leg, "if (!held)\n        {", "step = WorldPosition("),
+                  "return MoltenCoreWalkwayLegResult::Refused;"));
     Check("the eight-yard step is no longer the only length",
           !Has(leg, "points, W::STEP_YARDS, TRAVEL_FIRST_LEG_STRIDE_YARDS"));
 
@@ -114,6 +115,19 @@ int main()
     Check("the walkway is asked before the surveyed route",
           first != std::string::npos && asked != std::string::npos &&
               planned != std::string::npos && first < asked && asked < planned);
+
+    // On the walkway the travel poll also stops the idle roll between two steps,
+    // and a step that does not hold is said.
+    std::string const arm = Between(source, "bool const onWalkway =", "A CHARACTER IN THE AIR");
+    Check("the travel poll tells the gate that he is on the walkway",
+          Has(arm, "OverseerDecisions::WalkwayComesBeforeRoute(state.mapId, state.x, state.y, "
+                   "state.z,") &&
+              Has(arm, "state.flightSince ? state.flightStamp : 0, onWalkway);"));
+    Check("the gate hands it to the decision",
+          Has(source, "gate->errandOnWalkway = onWalkway;") &&
+              Has(source, "_gate->errandOnWalkway))"));
+    Check("a walkway step that does not hold is said",
+          Has(leg, "but its next step has no ground or no clear line"));
 
     if (failures == 0)
         std::printf("test_walkway_long_step_source: all checks passed\n");

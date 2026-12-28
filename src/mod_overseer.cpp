@@ -25578,7 +25578,24 @@ private:
             stepYards = W::STEP_YARDS;
         }
         if (!held)
+        {
+            // SAID, like a search that found no route (#2000): the way is there
+            // and its next step is not, which no line told apart before.
+            thread_local std::map<std::string, std::time_t> saidUnheld;
+            std::time_t const unheldAt = std::time(nullptr);
+            std::time_t& lastUnheld = saidUnheld[bot->GetName()];
+            if (unheldAt - lastUnheld >= 60)
+            {
+                lastUnheld = unheldAt;
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' has a Molten Core walkway route from ({:.1f}, {:.1f}, "
+                         "{:.1f}) toward {} but its next step has no ground or no clear line "
+                         "({} corners) (#2000)",
+                         bot->GetName(), bot->GetPositionX(), bot->GetPositionY(),
+                         bot->GetPositionZ(), toward, cornerCount);
+            }
             return MoltenCoreWalkwayLegResult::Refused;
+        }
         step = WorldPosition(want.GetMapId(), pick.point.x, pick.point.y, footing);
 
         thread_local std::map<std::string, std::time_t> said;
@@ -33549,7 +33566,14 @@ private:
             // AND IT BOARDS NO TAXI THIS ERRAND DID NOT ISSUE. CheckErrandFlight
             // above catches one on the ground only if a poll falls between the
             // roll and the boarding.
-            ArmErrandFlightGate(name, botAI, state.flightSince ? state.flightStamp : 0);
+            // On the way down to Lothos he also waits for the next step instead
+            // of rolling a walk of his own between two of them (#2000).
+            bool const onWalkway =
+                state.pinned && state.target == target && state.mapId == bot->GetMapId() &&
+                OverseerDecisions::WalkwayComesBeforeRoute(state.mapId, state.x, state.y, state.z,
+                                                           bot->GetPositionX(),
+                                                           bot->GetPositionY());
+            ArmErrandFlightGate(name, botAI, state.flightSince ? state.flightStamp : 0, onWalkway);
 
             // A CHARACTER IN THE AIR IS NOT DECIDED ABOUT AT ALL (#68). It
             // cannot be walked anywhere - Player::ActivateTaxiPathTo has
@@ -57610,6 +57634,7 @@ private:
         // The same two facts for a character on an errand (DriveTravel).
         std::atomic<bool> errand{false};
         std::atomic<uint64> errandIssued{0};
+        std::atomic<bool> errandOnWalkway{false};
     };
 
     // One plus the timestamp of the RPG status `ai` carries now.
@@ -57638,7 +57663,8 @@ private:
             if (OverseerDecisions::CrossingAllowsRpgAction(crossing, tick,
                                                            _gate->issued == stamp) &&
                 OverseerDecisions::ErrandAllowsRpgAction(errand, tick,
-                                                         _gate->errandIssued == stamp))
+                                                         _gate->errandIssued == stamp,
+                                                         _gate->errandOnWalkway))
                 return true;
             if (crossing)
                 _gate->issued = 0;
@@ -57687,11 +57713,13 @@ private:
     }
 
     // `issued` is the stamp of the leg the errand has running, or 0.
-    void ArmErrandFlightGate(std::string const& name, PlayerbotAI* ai, uint64 issued)
+    void ArmErrandFlightGate(std::string const& name, PlayerbotAI* ai, uint64 issued,
+                             bool onWalkway)
     {
         if (auto const gate = FlightGateFor(name, ai))
         {
             gate->errandIssued = issued;
+            gate->errandOnWalkway = onWalkway;
             gate->errand = true;
         }
     }
