@@ -7434,6 +7434,10 @@ bool IsLeaveGroupRow(std::string const& command);
 // Is this `guild` row the finder run rather than a DoGuild verb? On the first
 // word, the way a walk rides `mail` and `cast`, so no ENUM migration is needed.
 bool IsGuildFinderRow(std::string const& command);
+// First word is `wear-outfit` or `outfit-back` (#2003), on kind='bot'. Tested
+// before the playerbots verbs; a malformed row reaches its own parser. The bare
+// word `outfit` stays mod-playerbots' own chat command.
+bool IsOutfitRow(std::string const& command);
 // ------------------------- end of the dispatch vocabulary --
 
 // ------------------------------------------------------------- gear (#145) --
