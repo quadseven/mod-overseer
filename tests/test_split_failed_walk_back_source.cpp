@@ -70,6 +70,13 @@ int main()
     Require(walk, "DriveExitHearths(", "the stone is the existing hearth drive");
     Require(walk, "coord.strandedWalkSince.erase(clock)", "a member that leaves the walk loses its clock");
     Require(walk, "_strandedHearths[family]", "the episode is the family's own");
+    Require(walk, "episode.membersGoOnToDoor = true;",
+            "a walk back is not measured to the leader, who is inside");
+    Require(walk, "if (!episode.doorMapKnown || episode.mapId != door->map)",
+            "an episode at a door on map 0 is set up too, though 0 is an empty episode's map");
+    Require(Between(text, "bool DriveExitHearths(", "OverseerDecisions::ExitStep(reading)"),
+            "reading.membersGoOnToDoor = episode.membersGoOnToDoor;",
+            "the hearth drive hands that on");
     Require(walk, "\"the walk back to the door failed\"",
             "the hearth is cast with its reason, which DriveExitHearths writes to the run timeline");
 
