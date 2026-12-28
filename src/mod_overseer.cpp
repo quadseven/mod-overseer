@@ -27744,6 +27744,19 @@ private:
         // time (#344). One route carries one set of limits, and a glued route
         // would have to be walked under the wrong ones for half its length.
         state.routeAimIndex = -1;
+
+        // THE WAY DOWN TO LOTHOS COMES BEFORE THE SURVEY (#1573). GroundedStep
+        // has it, but only for the aim itself, so a walker still on a route was
+        // handed the route's next point and walked past above him. The route is
+        // kept: a walker the walkway refuses goes on along it.
+        if (OverseerDecisions::WalkwayComesBeforeRoute(
+                want.GetMapId(), want.GetPositionX(), want.GetPositionY(), want.GetPositionZ(),
+                bot->GetPositionX(), bot->GetPositionY()))
+        {
+            WorldPosition onWalkway;
+            if (MoltenCoreWalkwayLeg(bot, want, onWalkway) == MoltenCoreWalkwayLegResult::Ready)
+                return want;
+        }
         for (unsigned pass = 0; pass < 2; ++pass)
         {
             PlanRouteOnce(bot, want, state, name, target);

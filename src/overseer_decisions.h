@@ -34672,6 +34672,13 @@ struct WalkwaySearchTarget
 WalkwaySearchTarget WalkwaySearchTargetFor(float fromX, float fromY, float aimX, float aimY,
                                            float aimZ);
 
+// Is the walkway asked before a surveyed route here? Yes for an aim on it, once
+// the walker is within SEARCH_REACH_YARDS of Lothos, where the search aims at
+// him. The survey takes that aim for the Blackrock Depths door and joins its
+// corridor, which passes over his walkway on the upper ring and leads on.
+bool WalkwayComesBeforeRoute(std::uint32_t mapId, float aimX, float aimY, float aimZ, float fromX,
+                             float fromY);
+
 // Why a walkway search found no route, for the log line that says so (#1557).
 // The arguments are findPath's failure and its DT_OUT_OF_NODES and
 // DT_BUFFER_TOO_SMALL bits, and whether the corridor ends on the aim's own

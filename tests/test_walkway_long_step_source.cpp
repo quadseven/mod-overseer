@@ -102,6 +102,19 @@ int main()
           Has(stock, "== static_cast<uint32>(PATHFIND_NORMAL)") &&
               Has(stock, "OverseerDecisions::WalkwayStockPathWalks("));
 
+    // A walker inside the mountain is asked for the walkway before its surveyed
+    // route is planned or stepped, and leaves the route only for a walkway it has.
+    std::string const route = Between(source, "static WorldPosition RouteLeg(",
+                                      "static void ReportCorridorLegPath(");
+    std::string::size_type const first = route.find("OverseerDecisions::WalkwayComesBeforeRoute(");
+    std::string::size_type const asked = route.find(
+        "if (MoltenCoreWalkwayLeg(bot, want, onWalkway) == MoltenCoreWalkwayLegResult::Ready)\n"
+        "                return want;");
+    std::string::size_type const planned = route.find("PlanRouteOnce(bot, want, state,");
+    Check("the walkway is asked before the surveyed route",
+          first != std::string::npos && asked != std::string::npos &&
+              planned != std::string::npos && first < asked && asked < planned);
+
     if (failures == 0)
         std::printf("test_walkway_long_step_source: all checks passed\n");
     return failures == 0 ? 0 : 1;

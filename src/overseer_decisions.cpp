@@ -31544,6 +31544,14 @@ bool WalkwayStockPathWalks(bool wholePath, float endX, float endY, float endZ, f
     return wholePath && WalkwayRouteArrives(endX, endY, endZ, askedX, askedY, askedZ);
 }
 
+bool WalkwayComesBeforeRoute(std::uint32_t mapId, float aimX, float aimY, float aimZ, float fromX,
+                             float fromY)
+{
+    return std::isfinite(fromX) && std::isfinite(fromY) &&
+           AimOnMoltenCoreWalkway(mapId, aimX, aimY, aimZ) &&
+           !WalkwaySearchTargetFor(fromX, fromY, aimX, aimY, aimZ).gate;
+}
+
 WalkwaySearchTarget WalkwaySearchTargetFor(float fromX, float fromY, float aimX, float aimY,
                                            float aimZ)
 {
