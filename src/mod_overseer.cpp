@@ -52020,7 +52020,7 @@ private:
     {
         Queue,    // joined; the finder has not taken the group in yet
         Inside,   // the group is in its dungeon
-        Leaving,  // over; the living are being taken out before the disband
+        Leaving,  // over; the living are taken out, or left inside to be disbanded
     };
 
     struct GuildRun
@@ -52028,6 +52028,9 @@ private:
         uint32 id{0};
         std::string tank;
         std::string carried;
+        // Members the row named to stay (GuildRunDepartureOf). Empty when it
+        // named nobody, which is every row written before that pair existed.
+        std::vector<std::string> stay;
         // The tank first, then the healer, then the three damage dealers.
         std::vector<std::string> names;
         std::vector<OverseerDecisions::GuildSeat> seats;
@@ -52886,6 +52889,7 @@ private:
         run.names = names;
         run.carried = request.carried;
         normalizePlayerName(run.carried);
+        run.stay = request.stay;
         run.seats = seats;
         for (Player* p : players)
         {
@@ -52926,8 +52930,10 @@ private:
         WriteCommandRow(id, status, detail, result, "verifying", true);
     }
 
-    // THE RUN IS OVER: the living are taken out by the finder's own teleport,
-    // and the next poll disbands the group (see Leaving in DriveGuildFinderRuns).
+    // THE RUN IS OVER. The living are taken out by the finder's own teleport,
+    // unless a cleared run named a member to stay, in which case nobody is
+    // teleported. The next poll disbands the group (see Leaving in
+    // DriveGuildFinderRuns).
     void EndGuildRun(GuildRun& run, std::string const& outcome, std::string const& why,
                      std::time_t now)
     {
@@ -52952,7 +52958,16 @@ private:
         if (group && group->GetGUID().GetRawValue() == run.groupGuid && LeaveGuildRunQueue(group))
             LOG_INFO("module.overseer",
                      "overseer: guild finder run {} leaves the finder's queue", run.id);
-        if (group && group->isLFGGroup())
+        // A cleared run whose row names a member to stay disbands in place.
+        // Every other end still uses the finder's teleport out.
+        OverseerDecisions::GuildRunDepartureFacts departure;
+        departure.cleared = outcome == OverseerDecisions::GuildRunVerdictWord(
+                                           OverseerDecisions::GuildRunVerdict::Cleared);
+        departure.namesStay = !run.stay.empty();
+        OverseerDecisions::GuildRunDeparture const departureOf =
+            OverseerDecisions::GuildRunDepartureOf(departure);
+        if (departureOf == OverseerDecisions::GuildRunDeparture::TeleportOut &&
+            group && group->isLFGGroup())
         {
             for (std::string const& name : run.names)
             {
@@ -52965,6 +52980,13 @@ private:
                 leave.rpos(0);
                 p->GetSession()->HandleLfgTeleportOpcode(leave);
             }
+        }
+        else if (departureOf == OverseerDecisions::GuildRunDeparture::DisbandInPlace)
+        {
+            LOG_INFO("module.overseer",
+                     "overseer: guild finder run {} ends by disbanding the group in place; "
+                     "nobody is teleported out",
+                     run.id);
         }
         LOG_WARN("module.overseer",
                  "overseer: GUILD FINDER RUN {} ('{}', '{}') is over - {}: {}. {} death(s), {} "
@@ -54955,6 +54977,7 @@ private:
             run.names = names;
             run.carried = adoption.request.carried;
             normalizePlayerName(run.carried);
+            run.stay = adoption.request.stay;
             run.seats = {OverseerDecisions::GuildSeat::Tank, OverseerDecisions::GuildSeat::Healer};
             for (std::size_t i = 2; i < names.size(); ++i)
                 run.seats.push_back(OverseerDecisions::GuildSeat::Damage);
