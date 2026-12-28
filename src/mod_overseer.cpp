@@ -29786,12 +29786,14 @@ private:
     // the same column, aimed at the leader) must not claim in either phase.
     // Read off the per-member phase DriveRaidRun marks each poll.
     // The same holds for a living raider the run walks back to its door from
-    // inside (#1753), named in _raidDoorWalkers by DriveRaidSeatWalks.
+    // inside (#1753), named in _raidDoorWalkers by DriveRaidSeatWalks. Not for a
+    // member that crosses the sea with its head: the run aims it nowhere then.
     bool RaidAssembleHolds(std::string const& name) const
     {
         auto const phase = _raidRunPhaseByMember.find(name);
         return (phase != _raidRunPhaseByMember.end() &&
-                phase->second == OverseerDecisions::RaidRunPhase::Assemble) ||
+                phase->second == OverseerDecisions::RaidRunPhase::Assemble &&
+                !_raidCrossers.count(name)) ||
                _raidDoorWalkers.count(name) > 0;
     }
 
@@ -61572,6 +61574,13 @@ private:
         std::map<std::string, OverseerDecisions::RaidSeatWalkMemo> guildSeats;
         long seatsComingAt{0};
         bool guildSeatsOut{false};  // ASSEMBLE drives them now
+        // The family's crossing to the door's continent (#1187): what it answered
+        // this poll, since when this ASSEMBLE has read one, and whether the run
+        // still has one to end. See DriveRaidCrossing.
+        OverseerDecisions::GatheringCrossing crossing{
+            OverseerDecisions::GatheringCrossing::Gather};
+        time_t crossingSince{0};
+        bool crossingOut{false};
         time_t headAwaySince{0};    // since when the head is missing; 0 while he is there
         time_t steppedAt{0};        // the last poll that found the family with its leader
         bool headLateSaid{false};   // the head outlasted the ordinary wait, said once
@@ -61765,6 +61774,10 @@ private:
     // Living raiders the run is walking back to its door this poll (#1753),
     // so the follow drive's catch-up does not write the same aim column.
     std::set<std::string> _raidDoorWalkers;
+    // Family members whose raid's head is crossing the sea and who are not on the
+    // door's map yet (#1187): they go with him, so the run gives them no walk of
+    // their own and the follow drive may catch them up. Rebuilt with the phases.
+    std::set<std::string> _raidCrossers;
     // Ghosts the stuck-revival drive has said it stands down for, once each.
     std::set<std::string> _raidRunBackStoodDownSaid;
     // Each roster member of a family whose raid run is not idle, and its phase,
@@ -62776,9 +62789,9 @@ private:
     // the same map follows the head only as far as it can see him; one on
     // another continent stands idle. During ASSEMBLE each raider in the world
     // that is not at the staging point is given the same walk the head has,
-    // through the ordinary travel aim (which carries the map, so the travel
-    // drive makes any crossing and far walk on its own legs and with its own
-    // purse). Released when ASSEMBLE ends, so nobody is walked to a door the
+    // through the ordinary travel aim. That aim is walked on the door's own map
+    // only: the family crosses the sea with its head (DriveRaidCrossing), a guild
+    // seat by its own far walk. Released when ASSEMBLE ends, so nobody is walked to a door the
     // raid has already gone through. Nothing here teleports or summons.
     void ReleaseStayedSeat(RaidRunState& run, std::string const& name)
     {
@@ -63093,6 +63106,94 @@ private:
         run.seatsComingAt = 0;
     }
 
+    // THE RAID'S HEAD CROSSES THE SEA AS THE DUNGEON RUN'S LEADER DOES (#1187):
+    // his family gathers at the berth, boards the boat or zeppelin a player would
+    // take, and walks off at the far end. The coordinator's own crossing is driven,
+    // so its hold, its attempts and its backstop are the ones every other drive
+    // already reads. Asked after the family's coordinator, which does nothing on a
+    // raid job, and before a hold no path read is let go; DriveRaidRun reads the
+    // answer later in the same poll.
+    void DriveRaidCrossing(OverseerDecisions::FamilyRoster const& roster,
+                           std::vector<std::string> const& members,
+                           std::map<std::string, std::string> const& jobs,
+                           DungeonRunCoordinatorState& coord)
+    {
+        namespace D = OverseerDecisions;
+        auto const found = _raidRuns.find(roster.family);
+        if (found == _raidRuns.end())
+            return;
+        RaidRunState& run = found->second;
+        D::GatheringCrossing const before = run.crossing;
+        run.crossing = D::GatheringCrossing::Gather;
+        if (run.phase != D::RaidRunPhase::Assemble)
+            run.crossingSince = 0;
+
+        auto const jobIt = jobs.find(roster.leader);
+        std::string const job = jobIt == jobs.end() ? std::string("quest") : jobIt->second;
+        D::RaidDoor const* const door = D::RaidDoorFor(run.keyword);
+        Player* const head = ObjectAccessor::FindPlayerByName(roster.leader);
+        D::RaidCrossingFacts facts;
+        facts.phase = run.phase;
+        facts.dungeonOwns = IsDungeonJob(job) || coord.phase != DungeonRunPhase::Idle;
+        facts.headReady = door && head && head->IsInWorld() && head->IsAlive() &&
+                          SteerableAI(head) && head->GetMap() && !head->GetMap()->Instanceable();
+        facts.headMap = head ? head->GetMapId() : 0;
+        facts.doorMap = door ? door->outsideMapId : 0;
+        facts.originMap = coord.crossingOriginMap;
+        facts.underWay = run.crossingOut && coord.crossingSince != 0;
+        facts.passengers = run.crossingOut && coord.crossingPassengers;
+        if (!D::RaidReadsCrossing(facts))
+        {
+            if (!facts.dungeonOwns && !facts.passengers)
+                EndRaidCrossing(run, roster.leader, coord);
+            return;
+        }
+
+        DungeonPortal portal{};
+        portal.keyword = door->keyword;
+        portal.outsideMapId = door->outsideMapId;
+        portal.entryTriggerId = door->entryTriggerId;
+        portal.insideMapId = door->insideMapId;
+        portal.exitTriggerId = door->exitTriggerId;
+        time_t const now = std::time(nullptr);
+        if (!run.crossingSince)
+            run.crossingSince = now;
+        run.crossingOut = true;
+        D::CrossingStep step;
+        bool const read = DriveCampaignCrossing(
+            coord, members, roster.leader, head, job, portal,
+            facts.headMap != facts.doorMap ? facts.headMap : coord.crossingOriginMap, step);
+        // A head who uses his own hearth toward the berth is moved by it, and an aim
+        // now would walk him out of the cast.
+        D::CrossingAction const action = read ? step.action : D::CrossingAction::Hold;
+        run.crossing = D::GatheringCrossingStep(action, uint32(now - run.crossingSince),
+                                                CROSSING_BACKSTOP_SECONDS);
+        if (run.crossing != before)
+            LOG_INFO("module.overseer",
+                     "overseer: raid run for family '{}' - its head '{}' is on map {} and the {} "
+                     "door on map {}; the family's crossing reads '{}' after {}s",
+                     roster.family, roster.leader, facts.headMap, door->name, facts.doorMap,
+                     D::CrossingActionName(action), uint32(now - run.crossingSince));
+    }
+
+    // The raid wants its crossing no more, with nobody aboard: the walk to the berth is
+    // given back while it is still the crossing's own, and its clock stops, so no other
+    // drive waits for a crossing nobody reads. The hold on the head is let go by the
+    // poll that did not read it (ReleaseUnreadCrossingHold).
+    void EndRaidCrossing(RaidRunState& run, std::string const& leaderName,
+                         DungeonRunCoordinatorState& coord)
+    {
+        if (!run.crossingOut)
+            return;
+        run.crossingOut = false;
+        auto const attempts = _crossingAttempts.find(leaderName);
+        if (coord.crossingSince && attempts != _crossingAttempts.end() &&
+            _travelAims.RunOwns(leaderName, attempts->second.record.berth))
+            _travelAims.Release(leaderName, "the raid no longer crosses");
+        coord.crossingSince = 0;
+        coord.crossingSaid = 255;
+    }
+
     // THE RAID'S SEAT WALKS. In ASSEMBLE (#765) every raider in the world is
     // walked to the staging point. Inside the door (`toDoor`, #1753), every
     // living raider off the raid map is walked back the same way, and then
@@ -63280,6 +63381,14 @@ private:
                 ReleaseStayedSeat(run, name);
                 continue;
             }
+            // IT CROSSES WITH ITS HEAD (#1187): a walk to a point on another map is
+            // refused where it stands, and the boat waits for it at the berth.
+            if (_raidCrossers.count(name))
+            {
+                if (run.seatsWalking.erase(name))
+                    _travelAims.ReleaseRunAim(name, aim, "it crosses with the raid's head");
+                continue;
+            }
             // A FIGHT LED IT OFF THE DOOR. In the fight its hold is left alone; after it
             // the hold ends here, before the seat is sent back or given the raid's
             // `+stay`: two holds over one `stay` would take it off twice.
@@ -63330,6 +63439,7 @@ private:
         _raidRunDoorByMember.clear();
         _raidRunBackGhosts.clear();
         _raidDoorWalkers.clear();
+        _raidCrossers.clear();
         std::set<std::string> ghostsWalked;
         for (OverseerDecisions::FamilyRoster const& roster : LoadFamilyRosters())
         {
@@ -63381,6 +63491,18 @@ private:
             facts.headAlive = head && head->IsInWorld() && head->IsAlive();
             Group* group = head ? head->GetGroup() : nullptr;
             facts.raidFormed = group && group->isRaidGroup();
+            facts.headCrosses = OverseerDecisions::RaidCrossingOwnsHead(run.crossing);
+            facts.headOffDoorMap = facts.headAlive && door &&
+                                   head->GetMapId() != door->outsideMapId &&
+                                   head->GetMapId() != door->insideMapId;
+            // THE WAIT IS FOR WALKING TO THE DOOR, and a crossing is not that yet
+            // (#1187): it starts over while the family is moved and on the landing.
+            if (run.phase == OverseerDecisions::RaidRunPhase::Assemble &&
+                OverseerDecisions::RaidCrossingHoldsClock(run.crossing))
+            {
+                run.phaseSince = std::time(nullptr);
+                run.seatsComingAt = 0;
+            }
             facts.heldSeconds = run.phaseSince ? long(std::time(nullptr) - run.phaseSince) : 0;
             facts.headApproachFailures = run.headApproachFailures;
             facts.stoneSummonPending = !run.stoneRowSource.empty();
@@ -64254,6 +64376,12 @@ private:
                     }
                 }
             }
+
+            if (facts.headCrosses)
+                for (OverseerDecisions::FamilyMember const& member : roster.members)
+                    if (Player const* const seat = ObjectAccessor::FindPlayerByName(member.name))
+                        if (seat->GetMapId() != door->outsideMapId)
+                            _raidCrossers.insert(member.name);
 
             if (!run.seatsWalking.empty() || run.seatsToDoor || step.aimSeats ||
                 step.seatsToDoor || run.guildSeatsOut)
@@ -65292,6 +65420,7 @@ private:
             std::vector<std::string> const members = FamilyRunParty(*roster);
             _dungeonRunCoordinators[roster->family].crossingReadThisPoll = false;
             DriveDungeonRunFor(roster->family, members, roster->leader, jobs);
+            DriveRaidCrossing(*roster, members, jobs, _dungeonRunCoordinators[roster->family]);
             ReleaseUnreadCrossingHold(_dungeonRunCoordinators[roster->family], roster->leader);
             bool familyMemberInsideInstance = false;
             for (std::string const& memberName : members)

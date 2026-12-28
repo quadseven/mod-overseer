@@ -19462,6 +19462,26 @@ GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
     return byRoster;
 }
 
+bool RaidReadsCrossing(RaidCrossingFacts const& facts)
+{
+    if (facts.dungeonOwns || !facts.headReady ||
+        !GatheringReadsCrossing(facts.headMap, facts.doorMap, facts.passengers, facts.originMap))
+        return false;
+    return facts.passengers || facts.phase == RaidRunPhase::Assemble ||
+           (facts.phase == RaidRunPhase::Restage && facts.underWay);
+}
+
+bool RaidCrossingOwnsHead(GatheringCrossing answer)
+{
+    return answer == GatheringCrossing::CrossHeld || answer == GatheringCrossing::CrossTimed ||
+           answer == GatheringCrossing::Ended;
+}
+
+bool RaidCrossingHoldsClock(GatheringCrossing answer)
+{
+    return answer == GatheringCrossing::CrossHeld || answer == GatheringCrossing::Landed;
+}
+
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
 {
     RaidRunStep step;
@@ -19484,6 +19504,10 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
         step.why = "the attempt was ended; letting go of the raid once nobody is inside";
         return step;
     }
+
+    // The door's aim is a walk on the door's own map, and a crossing keeps its
+    // own aim for the head (#1187).
+    bool const headMayWalk = !facts.headOffDoorMap && !facts.headCrosses;
 
     // INSIDE, in the order of what overrides what (see StepRaidRun's header).
     bool const wasInside = RaidRunIsInside(current);
@@ -19577,7 +19601,7 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                 return step;
             }
             step.phase = RaidRunPhase::Assemble;
-            step.aimStaging = true;
+            step.aimStaging = headMayWalk;
             step.aimSeats = true;
             step.form = facts.addable > 0;
             step.why = facts.addable > 0 ? "the raid is formed; seats that would not "
@@ -19655,7 +19679,7 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                     return step;
                 }
                 step.phase = RaidRunPhase::Assemble;
-                step.aimStaging = !facts.headAssembled;
+                step.aimStaging = !facts.headAssembled && headMayWalk;
                 step.headHolds = facts.headAssembled;
                 step.aimSeats = true;
                 step.summonStragglers = true;
@@ -19666,12 +19690,17 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
             step.phase = RaidRunPhase::Assemble;
             // A head already inside the assemble radius is not walked again (#1703):
             // the walk arrived, and re-claiming it every poll only churns.
-            step.aimStaging = !facts.headAssembled;
+            step.aimStaging = !facts.headAssembled && headMayWalk;
             step.headHolds = facts.headAssembled;
             step.aimSeats = true;
             step.summonStragglers = facts.headAssembled &&
                                     facts.heldSeconds >= RAID_STONE_SUMMON_AFTER_SECONDS;
-            step.why = !facts.headAssembled ? "the head is walking to the door"
+            step.why = facts.headCrosses
+                           ? "the head and his family cross to the door's continent first"
+                       : facts.headOffDoorMap
+                           ? "the head is on another map than the door, and no crossing takes "
+                             "him there now"
+                       : !facts.headAssembled ? "the head is walking to the door"
                        : step.summonStragglers
                            ? "waiting for the raid at the door; stragglers are summoned "
                              "at the meeting stone"
@@ -19699,7 +19728,7 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                     return step;
                 }
                 step.phase = RaidRunPhase::Assemble;
-                step.aimStaging = true;
+                step.aimStaging = headMayWalk;
                 step.aimSeats = true;
                 step.form = facts.addable > 0;
                 step.why = "the capped door walks have rested; trying staging "
@@ -19723,7 +19752,7 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
             if (facts.heldSeconds >= RAID_HEAD_RESTAGE_WAIT_SECONDS)
             {
                 step.phase = RaidRunPhase::Assemble;
-                step.aimStaging = true;
+                step.aimStaging = headMayWalk;
                 step.aimSeats = true;
                 step.form = facts.addable > 0;
                 step.why = "the head's door walk rested; trying staging again with the same raid";
