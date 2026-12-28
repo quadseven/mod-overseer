@@ -20,6 +20,7 @@
 #include <iterator>
 #include <string>
 
+using OverseerDecisions::CrossingAction;
 using OverseerDecisions::GatheringCrossing;
 using OverseerDecisions::RaidCrossingFacts;
 using OverseerDecisions::RaidCrossingHoldsClock;
@@ -94,7 +95,49 @@ void WhatIsUnderWayIsFinished()
     Check("nobody is left on a deck, whatever became of the order", RaidReadsCrossing(facts));
 
     facts.headMap = 0;
+    facts.headCameByBoat = true;
     Check("and the landing is watched to its end", RaidReadsCrossing(facts));
+}
+
+// The meeting stone can summon him out of the middle of a crossing.
+void AHeadWhoWasSummonedIsLeftAlone()
+{
+    RaidCrossingFacts facts = Across();
+    facts.underWay = true;
+    facts.passengers = true;
+    facts.originMap = 1;
+    facts.headMap = 0;
+    Check("he is not held at the door for a boat he did not come by", !RaidReadsCrossing(facts));
+
+    // Were it read all the same, no reading walks him to a berth again.
+    OverseerDecisions::CrossingWorld world;
+    world.originMap = 1;
+    world.destinationMap = 0;
+    world.transportFound = world.berthKnown = world.landingKnown = true;
+    world.dwellLeftMs = 60000;
+    OverseerDecisions::CrossingMember head;
+    head.name = "Head";
+    head.isLeader = true;
+    head.readable = true;
+    head.mapId = 0;
+    OverseerDecisions::CrossingMember rider;
+    rider.name = "Rider";
+    rider.readable = true;
+    OverseerDecisions::CrossingLimits const limits;
+    for (unsigned const riderMap : {0u, 1u})
+        for (bool const aboard : {false, true})
+            for (bool const docked : {false, true})
+            {
+                rider.mapId = riderMap;
+                rider.aboard = aboard;
+                world.dockedAtDestination = docked && riderMap == 0;
+                world.dockedAtOrigin = docked && riderMap == 1;
+                CrossingAction const action =
+                    OverseerDecisions::ReadCrossing(world, {head, rider}, limits).action;
+                Check("a head at the door is walked to no berth and no deck",
+                      action == CrossingAction::Refuse || action == CrossingAction::Disembark ||
+                          action == CrossingAction::Done);
+            }
 }
 
 void WhoHasTheHeadAndTheClock()
@@ -201,6 +244,10 @@ void TheAdapterAsksForIt()
     Check("no teleport and no summon in it",
           !drive.empty() && !Has(drive, "TeleportTo") && !Has(drive, "Summon"));
 
+    std::string const end = Body(text, "    void EndRaidCrossing(");
+    Check("a crossing let go leaves no passengers behind it for a drive to wait on",
+          Has(end, "coord.crossingPassengers = false;"));
+
     std::string const seats = Body(text, "    void DriveRaidSeatWalks(");
     Check("a family member that crosses with its head gets no walk of its own",
           Has(seats, "_raidCrossers.count(name)"));
@@ -214,6 +261,7 @@ int main()
 {
     WhenTheCrossingIsRead();
     WhatIsUnderWayIsFinished();
+    AHeadWhoWasSummonedIsLeftAlone();
     WhoHasTheHeadAndTheClock();
     TheHeadIsNotSentWhereHeCannotWalk();
     TheWaitStillEnds();

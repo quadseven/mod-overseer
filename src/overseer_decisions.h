@@ -23076,6 +23076,10 @@ struct RaidCrossingFacts
     std::uint32_t originMap{0};  // where the crossing under way began
     bool underWay{false};        // the family has taken its first step toward the berth
     bool passengers{false};      // somebody was aboard on the last poll
+    // The head stands on the door's map because the boat or zeppelin brought him.
+    // One whom the meeting stone summoned out of the crossing has no landing to
+    // be held at, and whoever is still aboard is a stranded member.
+    bool headCameByBoat{false};
 };
 
 // Is the raid's crossing read on this poll? ASSEMBLE starts one. A rest between

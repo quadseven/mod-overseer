@@ -19465,7 +19465,8 @@ GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
 bool RaidReadsCrossing(RaidCrossingFacts const& facts)
 {
     if (facts.dungeonOwns || !facts.headReady ||
-        !GatheringReadsCrossing(facts.headMap, facts.doorMap, facts.passengers, facts.originMap))
+        !GatheringReadsCrossing(facts.headMap, facts.doorMap,
+                                facts.passengers && facts.headCameByBoat, facts.originMap))
         return false;
     return facts.passengers || facts.phase == RaidRunPhase::Assemble ||
            (facts.phase == RaidRunPhase::Restage && facts.underWay);

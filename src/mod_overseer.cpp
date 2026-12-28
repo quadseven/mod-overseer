@@ -61581,6 +61581,7 @@ private:
             OverseerDecisions::GatheringCrossing::Gather};
         time_t crossingSince{0};
         bool crossingOut{false};
+        bool headCameByBoat{false};  // seen aboard on the door's map
         time_t headAwaySince{0};    // since when the head is missing; 0 while he is there
         time_t steppedAt{0};        // the last poll that found the family with its leader
         bool headLateSaid{false};   // the head outlasted the ordinary wait, said once
@@ -63142,9 +63143,18 @@ private:
         facts.originMap = coord.crossingOriginMap;
         facts.underWay = run.crossingOut && coord.crossingSince != 0;
         facts.passengers = run.crossingOut && coord.crossingPassengers;
+        if (!head || facts.headMap != facts.doorMap)
+            run.headCameByBoat = false;
+        else if (Transport* const deck = head->GetTransport())
+            run.headCameByBoat = run.headCameByBoat || deck->ToMotionTransport() != nullptr;
+        facts.headCameByBoat = run.headCameByBoat;
         if (!D::RaidReadsCrossing(facts))
         {
-            if (!facts.dungeonOwns && !facts.passengers)
+            // A head who is dead or away for a moment leaves his passengers their
+            // crossing; one who went to the door without them does not.
+            bool const comesBack = facts.passengers && !facts.headReady &&
+                                   !(head && head->GetMap() && head->GetMap()->Instanceable());
+            if (!facts.dungeonOwns && !comesBack)
                 EndRaidCrossing(run, roster.leader, coord);
             return;
         }
@@ -63176,9 +63186,10 @@ private:
                      D::CrossingActionName(action), uint32(now - run.crossingSince));
     }
 
-    // The raid wants its crossing no more, with nobody aboard: the walk to the berth is
-    // given back while it is still the crossing's own, and its clock stops, so no other
-    // drive waits for a crossing nobody reads. The hold on the head is let go by the
+    // The raid wants its crossing no more: the walk to the berth is given back while it is
+    // still the crossing's own, its clock stops and its passengers are forgotten, so no
+    // other drive waits for a crossing nobody reads; the drive for stranded members has
+    // whoever is still aboard. The hold on the head is let go by the
     // poll that did not read it (ReleaseUnreadCrossingHold).
     void EndRaidCrossing(RaidRunState& run, std::string const& leaderName,
                          DungeonRunCoordinatorState& coord)
@@ -63191,6 +63202,7 @@ private:
             _travelAims.RunOwns(leaderName, attempts->second.record.berth))
             _travelAims.Release(leaderName, "the raid no longer crosses");
         coord.crossingSince = 0;
+        coord.crossingPassengers = false;
         coord.crossingSaid = 255;
     }
 
