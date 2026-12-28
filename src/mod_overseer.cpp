@@ -7006,6 +7006,9 @@ public:
         // silent on purpose: a flight that never happens and never explains
         // itself is indistinguishable from the bug #68 is about.
         bool flightSaid{false};
+        // Flight masters this errand gave up because the way to them crosses
+        // lava (#1834). Asked before a flight is issued, cleared with the errand.
+        std::set<uint32> lavaMasters;
         // Why the last ConsiderFlight answered no; "" when it issued a flight.
         char const* noFlight{""};
         // The raid door this errand walks a guild seat to, whose dead landings
@@ -21972,6 +21975,8 @@ private:
             }
             return no("no flight master it can use answers for the nearest flight point");
         }
+        if (state.lavaMasters.count(fmEntry))
+            return no("the way to its flight master crosses lava it was walked into");
 
         // THE LEADER DOES NOT BOARD WHILE A FOLLOWER IS ON FOOT (#138), AND
         // SINCE #360 THE ANSWER TO THAT IS TO PUT THE FOLLOWER ON A TAXI.
@@ -32975,6 +32980,7 @@ private:
                 // is reset too, unless the character is already on the taxi
                 // that leg issued (#68, #1542).
                 state.flights = 0;
+                state.lavaMasters.clear();
                 if (!inFlight)
                     state.flightSince = 0;
                 state.flightSaid = false;
@@ -34466,6 +34472,27 @@ private:
                 }
             }
 
+            // WHAT THE LAVA CHECK READS (#1834), for the flight leg and for the walk.
+            auto const wadeIt = _wadeLast.find(name);
+            time_t const wadeNow = std::time(nullptr);
+            unsigned const activeWadeRepeats = OverseerDecisions::ActiveWadeRepeats(
+                wadeIt != _wadeLast.end(),
+                wadeIt != _wadeLast.end()
+                    ? static_cast<long long>(wadeNow - wadeIt->second.first)
+                    : 0,
+                static_cast<long long>(WADE_REPEAT_WINDOW_SECONDS),
+                wadeIt != _wadeLast.end() ? wadeIt->second.second : 0);
+            auto const legCrossesLava = [bot](WorldPosition const& dest) -> bool
+            {
+                return OverseerDecisions::LegLineCrossesLethalLiquid(
+                    bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                    dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(),
+                    TRAVEL_GROUND_SAMPLE_YARDS, TRAVEL_GROUND_DROP_YARDS,
+                    TRAVEL_ROUTE_LOOKAHEAD_YARDS,
+                    [bot](float x, float y, float from, float& out, bool& lethal)
+                    { return SurfaceAt(bot, x, y, from, out, &lethal); });
+            };
+
             // THE FLIGHT LEG, WHICH IS A WALK IN THE WRONG DIRECTION ON PURPOSE
             // (#68). Between issuing a flight and boarding it, the character
             // is walking to a flight master, which is usually AWAY from the
@@ -34519,6 +34546,32 @@ private:
                         state.flightSince = 0;
                         state.flightMasterYards = -1.f;
                     }
+                }
+                // THE WALK TO THE MASTER GOES THROUGH LAVA (#1834). Upstream's own
+                // mover walks this leg, and the poll ends below before the check
+                // further down is reached: two characters waded out and back in
+                // about every seven seconds for ten minutes. At the repeat cap
+                // the leg is given up and this errand does not choose that
+                // master again. An active wade-out is not interrupted.
+                if (auto const* const flightLeg =
+                        std::get_if<NewRpgInfo::TravelFlight>(&botAI->rpgInfo.data);
+                    state.flightSince && ownLeg && flightLeg && !bot->IsInFlight() &&
+                    !OverseerDecisions::MayResumeAfterWade(
+                        activeWadeRepeats, WADE_REPEAT_CAP,
+                        activeWadeRepeats >= WADE_REPEAT_CAP &&
+                            legCrossesLava(flightLeg->flightMasterPos)))
+                {
+                    LOG_WARN("module.overseer",
+                             "overseer: '{}' gives up its flight for the errand to '{}': the way "
+                             "to flight master {} crosses lava it was walked into {} times or "
+                             "more, and this errand does not choose that master again (#1834)",
+                             name, target, flightLeg->flightMasterEntry, activeWadeRepeats);
+                    state.lavaMasters.insert(flightLeg->flightMasterEntry);
+                    botAI->rpgInfo.ChangeToIdle();  // NewRpgInfo.h:110
+                    state.flightSince = 0;
+                    state.flightMasterYards = -1.f;
+                    if (!FeetInLethalLiquid(bot) && !_wadeIssuedAt.count(name))
+                        StopRefusedWalk(bot, botAI);
                 }
                 if (state.flightSince && ownLeg)
                 {
@@ -35154,30 +35207,11 @@ private:
             // Replan from the dry point first, and if no leg avoids the lava,
             // hold on the dry point with one line naming the blocked aim.
             {
-                auto const wadeIt = _wadeLast.find(name);
-                time_t const wadeNow = std::time(nullptr);
-                unsigned const activeWadeRepeats = OverseerDecisions::ActiveWadeRepeats(
-                    wadeIt != _wadeLast.end(),
-                    wadeIt != _wadeLast.end()
-                        ? static_cast<long long>(wadeNow - wadeIt->second.first)
-                        : 0,
-                    static_cast<long long>(WADE_REPEAT_WINDOW_SECONDS),
-                    wadeIt != _wadeLast.end() ? wadeIt->second.second : 0);
                 unsigned const effectiveWadeRepeats =
                     state.wadeLavaBlocked ? WADE_REPEAT_CAP : activeWadeRepeats;
                 if (!OverseerDecisions::MayResumeAfterWade(effectiveWadeRepeats, WADE_REPEAT_CAP,
                                                            true))
                 {
-                    auto legCrossesLava = [bot](WorldPosition const& dest) -> bool
-                    {
-                        return OverseerDecisions::LegLineCrossesLethalLiquid(
-                            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
-                            dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(),
-                            TRAVEL_GROUND_SAMPLE_YARDS, TRAVEL_GROUND_DROP_YARDS,
-                            TRAVEL_ROUTE_LOOKAHEAD_YARDS,
-                            [bot](float x, float y, float from, float& out, bool& lethal)
-                            { return SurfaceAt(bot, x, y, from, out, &lethal); });
-                    };
                     if (!OverseerDecisions::MayResumeAfterWade(effectiveWadeRepeats,
                                                                WADE_REPEAT_CAP,
                                                                legCrossesLava(aimAt)))

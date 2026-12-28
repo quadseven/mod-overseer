@@ -542,6 +542,29 @@ int main()
           Has(travelBody, "OverseerDecisions::MayResumeAfterWade("), true);
     Check("the travel drive samples the leg with LegLineCrossesLethalLiquid",
           Has(travelBody, "OverseerDecisions::LegLineCrossesLethalLiquid("), true);
+    // AND A FLIGHT LEG IS ASKED TOO (#1834). The leg to a flight master leaves
+    // the poll before the check above, for up to ten minutes.
+    std::size_t const leg = travelBody.find("if (state.flightSince)");
+    std::size_t const legHeld =
+        travelBody.find("std::time(nullptr) - state.flightSince <=", leg);
+    std::string const legBody = leg == std::string::npos || legHeld == std::string::npos
+                                    ? std::string()
+                                    : travelBody.substr(leg, legHeld - leg);
+    Check("a flight leg asks the same rule before it holds the poll",
+          Has(legBody, "OverseerDecisions::MayResumeAfterWade("), true);
+    Check("a character already in the air is left alone", 
+          Has(legBody, "!bot->IsInFlight() &&\n"
+                       "                    !OverseerDecisions::MayResumeAfterWade("),
+          true);
+    Check("the refused flight master is remembered",
+          Has(legBody, "state.lavaMasters.insert("), true);
+    Check("for that errand only", Has(travelBody, "state.lavaMasters.clear();"), true);
+    std::size_t const consider = text.find("bool ConsiderFlight(");
+    std::size_t const issue = text.find("ChangeToTravelFlight(", consider);
+    Check("and no flight is issued from it again",
+          consider != std::string::npos && issue != std::string::npos &&
+              Has(text.substr(consider, issue - consider), "state.lavaMasters.count(fmEntry)"),
+          true);
     Check("the travel drive holds on dry ground without interrupting an active wade-out",
           Has(travelBody, "if (!FeetInLethalLiquid(bot) && !_wadeIssuedAt.count(name))\n"
                           "                                StopRefusedWalk(bot, botAI);"),
