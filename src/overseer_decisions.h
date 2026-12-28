@@ -26399,6 +26399,14 @@ std::vector<RunTimelineEvent> RaidTimelineEvents(RaidTimelineSnapshot const& bef
 // Trainer::IsTrainerValidForPlayer, which for a class trainer is a class match.
 constexpr char const* RESPEC_AIM = "class trainer";
 
+// Does an arrival under `aim` buy the member its class spells? A family member
+// sent to its class trainer on an errand of its own used to stand there and
+// leave: only the family's training stop bought anything, and that stop walks
+// the leader, so a member far from him never came to a trainer. A talent reset
+// walks under the same words and needs the purse for itself, so while one is
+// pending nothing else is bought.
+bool ArrivalBuysClassSpells(std::string const& aim, bool respecPending);
+
 // Creature::CanResetTalents refuses anybody below level 10.
 constexpr uint32_t RESPEC_MIN_LEVEL = 10;
 
