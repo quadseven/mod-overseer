@@ -1133,6 +1133,11 @@ static bool IsTheOtherSidesGround(FactionTemplateEntry const& theirs,
     return (theirs.ourMask & PLAYER_SIDES & ~mine.ourMask) != 0;
 }
 
+//
+// A SPAWN THAT NEVER STARTS A FIGHT CLOSES NO GROUND. The flight master of the
+// other side in a neutral town is a civilian (OverseerDecisions::SpawnCanAggro),
+// and one of them closed every vendor of Cenarion Hold to the Alliance. A town
+// of the other side is still closed, by its guards.
 static void HostileSpawnsNearEach(Player* bot, uint32 mapId,
                                   std::vector<std::pair<float, float>> const& points,
                                   float radius, uint32 aboveLevel,
@@ -1161,6 +1166,12 @@ static void HostileSpawnsNearEach(Player* bot, uint32 mapId,
         if (!theirs || !theirs->IsHostileTo(*mine))
             continue;
         if (theOtherSideOnly && !IsTheOtherSidesGround(*theirs, *mine))
+            continue;
+        OverseerDecisions::DangerSpawn answers;
+        answers.canBeFought = true;
+        answers.trigger = (tmpl->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) != 0;
+        answers.civilian = (tmpl->flags_extra & CREATURE_FLAG_EXTRA_CIVILIAN) != 0;
+        if (!OverseerDecisions::SpawnCanAggro(answers))
             continue;
 
         for (std::size_t i = 0; i < points.size(); ++i)

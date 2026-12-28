@@ -77,6 +77,19 @@ void ACampIsStillTheOtherSides()
     Check("nobody of the other side, nothing to refuse", !DestinationIsTheOtherSides(0, 0, {}));
 }
 
+void ACivilianClosesNoGround()
+{
+    // The other side's flight master in a neutral town, and a guard of theirs.
+    DangerSpawn flightMaster;
+    flightMaster.canBeFought = true;
+    flightMaster.level = 65;
+    flightMaster.civilian = true;
+    Check("a civilian starts no fight", !SpawnCanAggro(flightMaster));
+    DangerSpawn guard = flightMaster;
+    guard.civilian = false;
+    Check("a guard does", SpawnCanAggro(guard));
+}
+
 std::string Between(std::string const& text, char const* start, char const* end)
 {
     std::size_t const a = text.find(start);
@@ -93,6 +106,14 @@ void TheAdapterIsWired()
     all << in.rdbuf();
     std::string const src = all.str();
     Check("mod_overseer.cpp was read", !src.empty());
+
+    std::string const sweep = Between(src, "static void HostileSpawnsNearEach(", "\n}\n");
+    Check("the sweep reads the civilian mark",
+          sweep.find("answers.civilian = (tmpl->flags_extra & CREATURE_FLAG_EXTRA_CIVILIAN)") !=
+              std::string::npos);
+    std::size_t const asks = sweep.find("if (!OverseerDecisions::SpawnCanAggro(answers))");
+    Check("...and leaves such a spawn out before it counts one",
+          asks != std::string::npos && asks < sweep.find("++threat.count;"));
 
     std::string const mark = Between(src, "static void OtherSidesDestinations(", "\n}\n");
     Check("the destination sweep asks the rule with the walker's own fighters",
@@ -118,6 +139,7 @@ int main()
     AHordeMemberIsWalkedToStonard();
     AnAllianceMemberIsNot();
     ACampIsStillTheOtherSides();
+    ACivilianClosesNoGround();
     TheAdapterIsWired();
     if (failures)
     {
