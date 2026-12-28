@@ -12534,6 +12534,48 @@ private:
     static constexpr time_t WADE_REPEAT_WINDOW_SECONDS = 60;
     static constexpr unsigned WADE_REPEAT_CAP = 3;
 
+    // WHO WALKED IT INTO THE LAVA (#1834), read before the wade-out replaces
+    // the mover. Memory only: no query, no write, no change to the character.
+    static OverseerDecisions::WadeMoverFacts ReadWadeMover(std::string const& name, Player* bot)
+    {
+        OverseerDecisions::WadeMoverFacts facts;
+        if (MotionMaster const* const motion = bot->GetMotionMaster())
+            facts.generator = FoldMovementGenerator(motion->GetCurrentMovementGeneratorType());
+        if (bot->movespline && !bot->movespline->Finalized())
+        {
+            G3D::Vector3 const end = bot->movespline->FinalDestination();
+            facts.hasAim = true;
+            facts.aimX = end.x;
+            facts.aimY = end.y;
+            facts.aimZ = end.z;
+        }
+        OverseerDecisions::ControllerFacts controller;
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        {
+            controller.bot = true;
+            controller.stay = botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT);
+            controller.follow = botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT);
+            controller.newRpg = botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT);
+            controller.grind = botAI->HasStrategy("grind", BOT_STATE_NON_COMBAT);
+            // The master, not the end of the step in flight toward it.
+            if (auto const* const leg =
+                    std::get_if<NewRpgInfo::TravelFlight>(&botAI->rpgInfo.data))
+            {
+                facts.flightLeg = true;
+                facts.hasAim = true;
+                facts.aimX = leg->flightMasterPos.GetPositionX();
+                facts.aimY = leg->flightMasterPos.GetPositionY();
+                facts.aimZ = leg->flightMasterPos.GetPositionZ();
+            }
+        }
+        facts.controller = OverseerDecisions::NameTheController(controller);
+        std::lock_guard<std::mutex> guard(g_aimMutex);
+        auto const it = g_aimSnapshot.find(LowerName(name));
+        if (it != g_aimSnapshot.end())
+            facts.errand = it->second.travelTarget;
+        return facts;
+    }
+
     // A LIVING CHARACTER IN LAVA WALKS TO THE NEAREST DRY GROUND (wow-overseer#2886).
     // Once a second, on the terrain poll. The walk is straight, with no generated
     // path: the stock filter may route back across the lava, and this is a short
@@ -12563,6 +12605,8 @@ private:
                 if (last != _wadeLast.end() &&
                     now - last->second.first > WADE_REPEAT_WINDOW_SECONDS)
                     _wadeLast.erase(last);
+                if (_wadeLast.find(name) == _wadeLast.end())
+                    _wadeMoverSaid.erase(name);
                 continue;
             }
             auto const issued = _wadeIssuedAt.find(name);
@@ -12609,6 +12653,18 @@ private:
                          "(repeat {}): the dry ground it walks to has {:.0f} yards of dry "
                          "ground measured round it (#1638)",
                          name, static_cast<int64>(sinceEarlier), repeats, pick.clearYards);
+            if (issued == _wadeIssuedAt.end())
+            {
+                OverseerDecisions::WadeMoverFacts const mover = ReadWadeMover(name, bot);
+                std::string const moverName = OverseerDecisions::WadeMoverName(mover);
+                std::string& said = _wadeMoverSaid[name];
+                if (OverseerDecisions::SayWadeMover(repeats, WADE_REPEAT_CAP, said, moverName))
+                {
+                    said = moverName;
+                    LOG_WARN("module.overseer", "overseer: {}",
+                             OverseerDecisions::WadeMoverLine(name, repeats, mover));
+                }
+            }
             _wadeIssuedAt[name] = now;
             _wadeLast[name] = {now, repeats};
             bot->GetMotionMaster()->MovePoint(WADE_POINT_ID, pick.x, pick.y, pick.z,
@@ -97259,6 +97315,9 @@ private:
     // not; dropped once the repeat window has passed. Lost on restart, which
     // costs one plain wade.
     std::map<std::string, std::pair<time_t, unsigned>> _wadeLast;
+    // The mover last named as walking each character back into lava (#1834):
+    // one line per mover in a run of repeats. Dropped with _wadeLast.
+    std::map<std::string, std::string> _wadeMoverSaid;
 
     std::map<std::string, RevivedSicknessState> _revivedSickness;
     // When each character's Resurrection Sickness from the spirit healer ends

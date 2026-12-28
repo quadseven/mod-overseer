@@ -47,7 +47,12 @@ using OverseerDecisions::LegLineCrossesLethalLiquid;
 using OverseerDecisions::MayResumeAfterWade;
 using OverseerDecisions::PickWadeOut;
 using OverseerDecisions::PickWadeOutRepeat;
+using OverseerDecisions::MoveGenerator;
 using OverseerDecisions::RetakeTheHold;
+using OverseerDecisions::SayWadeMover;
+using OverseerDecisions::WadeMoverFacts;
+using OverseerDecisions::WadeMoverLine;
+using OverseerDecisions::WadeMoverName;
 using OverseerDecisions::WadeOutPick;
 using OverseerDecisions::WadeRepeats;
 
@@ -383,6 +388,80 @@ int main()
     Check("at repeat 2 the same leg across the lake is not blocked yet",
           MayResumeAfterWade(2, 3, acrossLake), true);
 
+    // WHO WALKS A CHARACTER BACK INTO THE LAVA (#1834). Two characters went in
+    // about every seven seconds for ten minutes at the cap, and no line said
+    // which mover took them there.
+    {
+        WadeMoverFacts facts;
+        facts.controller = "a playerbot on 'new rpg'";
+        Check("no errand and no flight: whoever holds the character is named",
+              WadeMoverName(facts) == "a playerbot on 'new rpg'", true);
+        facts.errand = "vendor";
+        facts.generator = MoveGenerator::Point;
+        Check("an errand outranks the strategy",
+              WadeMoverName(facts) == "the errand to 'vendor'", true);
+        facts.generator = MoveGenerator::Follow;
+        Check("a follow in force is not called an errand", WadeMoverName(facts) == "follow", true);
+        facts.flightLeg = true;
+        facts.generator = MoveGenerator::Point;
+        Check("the walk to a flight master outranks the errand it serves",
+              WadeMoverName(facts) == "the walk to a flight master for the errand to 'vendor'",
+              true);
+        facts.errand.clear();
+        Check("a flight the game chose itself has no errand to name",
+              WadeMoverName(facts) == "the walk to a flight master", true);
+
+        facts.hasAim = true;
+        facts.aimX = -7504.1f;
+        facts.aimY = -2190.8f;
+        facts.aimZ = 165.3f;
+        std::string const line = WadeMoverLine("Tester", 3, facts);
+        Check("the line names the character", Has(line, "'Tester'"), true);
+        Check("the line names the mover", Has(line, "the walk to a flight master"), true);
+        Check("the line names the aim", Has(line, "(-7504.1, -2190.8, 165.3)"), true);
+        Check("the line names the generator", Has(line, "point generator"), true);
+        facts.hasAim = false;
+        Check("no aim is said, not printed as the origin",
+              Has(WadeMoverLine("Tester", 3, facts), "no aim it can name"), true);
+
+        Check("below the cap nothing is said", SayWadeMover(2, 3, "", "follow"), false);
+        Check("at the cap the mover is said", SayWadeMover(3, 3, "", "follow"), true);
+        Check("the same mover is said once", SayWadeMover(3, 3, "follow", "follow"), false);
+        Check("another mover is said again", SayWadeMover(3, 3, "follow", "the errand"), true);
+    }
+
+    // THE RECORDED POINTS, REPLAYED (#1834). From the dry point a character
+    // was sent to, it entered the lava again at (-7836, -1278). That heading is
+    // the flight master's its errand had been turned to, not the errand's own
+    // aim; and the check the travel drive makes at the cap refuses that very
+    // leg, so the walk was one the check is never asked about. The shore is
+    // drawn between the recorded dry points and the recorded lava points.
+    {
+        float const dry[3] = {-7842.1f, -1263.1f, 138.7f};
+        float const entered[2] = {-7836.0f, -1278.0f};
+        float const flightMaster[3] = {-7504.1f, -2190.8f, 165.3f};
+        float const errand[3] = {-6634.2f, -2179.0f, 244.1f};
+        auto const heading = [&dry](float x, float y)
+        { return std::atan2(y - dry[1], x - dry[0]) * 180.f / 3.14159265f; };
+        float const walked = heading(entered[0], entered[1]);
+        Check("the character walks toward the flight master",
+              std::fabs(walked - heading(flightMaster[0], flightMaster[1])) < 5.f, true);
+        Check("and not toward its errand",
+              std::fabs(walked - heading(errand[0], errand[1])) > 25.f, true);
+        auto const shore = [](float, float y, float, float& out, bool& lethal)
+        {
+            lethal = y < -1270.f;
+            out = lethal ? 130.f : 138.f;
+            return true;
+        };
+        bool const crosses = LegLineCrossesLethalLiquid(
+            dry[0], dry[1], dry[2], flightMaster[0], flightMaster[1], flightMaster[2], 4.f, 6.f,
+            60.f, shore);
+        Check("the leg to the flight master crosses the lava", crosses, true);
+        Check("so the check at the cap refuses it, had it been asked",
+              MayResumeAfterWade(3, 3, crosses), false);
+    }
+
     // THE ADAPTER ASKS THE RULE, from each place that can hold a character.
     std::ifstream source("src/mod_overseer.cpp");
     if (!source)
@@ -440,6 +519,14 @@ int main()
           true);
     Check("and drops it nowhere else", driveBody.find("_wadeLast.erase(") ==
                                            driveBody.rfind("_wadeLast.erase("), true);
+
+    // The mover is read BEFORE the wade-out is issued, which replaces it.
+    std::size_t const mover = driveBody.find("ReadWadeMover(name, bot)");
+    Check("the drive reads who walked the character in", mover != std::string::npos, true);
+    Check("before its own walk replaces that mover",
+          mover < driveBody.find("->MovePoint(WADE_POINT_ID"), true);
+    Check("the drive says it through the shared decision",
+          Has(driveBody, "OverseerDecisions::SayWadeMover("), true);
 
     // THE TRAVEL DRIVE GATES RESUMPTION AT THE WADE REPEAT CAP (#1834).
     std::size_t const travel = text.find("void DriveTravel()");

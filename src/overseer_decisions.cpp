@@ -1780,6 +1780,37 @@ unsigned ActiveWadeRepeats(bool hadLast, long long secondsSinceLast, long long w
     return lastRepeats;
 }
 
+std::string WadeMoverName(WadeMoverFacts const& facts)
+{
+    std::string const errand =
+        facts.errand.empty() ? std::string() : "the errand to '" + facts.errand + "'";
+    if (facts.flightLeg)
+        return errand.empty() ? "the walk to a flight master"
+                              : "the walk to a flight master for " + errand;
+    if (facts.generator == MoveGenerator::Follow)
+        return "follow";
+    return errand.empty() ? facts.controller : errand;
+}
+
+std::string WadeMoverLine(std::string const& name, unsigned repeats, WadeMoverFacts const& facts)
+{
+    char const* const generator = MoveGeneratorName(facts.generator);
+    std::string line = "'" + name + "' was walked back into lava (repeat " +
+                       std::to_string(repeats) + ") by " + WadeMoverName(facts) + ", " +
+                       (*generator ? generator : "unsampled") + " generator, ";
+    if (!facts.hasAim)
+        return line + "with no aim it can name (#1834)";
+    char aim[96];
+    std::snprintf(aim, sizeof aim, "aim (%.1f, %.1f, %.1f)", facts.aimX, facts.aimY, facts.aimZ);
+    return line + aim + " (#1834)";
+}
+
+bool SayWadeMover(unsigned repeats, unsigned cap, std::string const& said,
+                  std::string const& mover)
+{
+    return cap > 0 && repeats >= cap && said != mover;
+}
+
 bool LegCrossesLethalLiquid(std::vector<bool> const& lethalSamples)
 {
     for (bool const lethal : lethalSamples)

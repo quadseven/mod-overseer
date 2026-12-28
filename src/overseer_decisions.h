@@ -2147,6 +2147,33 @@ unsigned WadeRepeats(bool hadEarlier, long long secondsSinceEarlier, long long w
 unsigned ActiveWadeRepeats(bool hadLast, long long secondsSinceLast, long long windowSeconds,
                            unsigned lastRepeats);
 
+// WHO WALKS A CHARACTER BACK INTO THE LAVA (#1834). A character that wades out
+// and is in the lava again seconds later was taken there by some mover, and
+// the check above stands in one of them only. Read before the wade-out is
+// issued, which replaces the mover.
+struct WadeMoverFacts
+{
+    // Its `new rpg` status is a flight, so it walks to a flight master.
+    bool flightLeg{false};
+    // The travel target its errand carries, empty for none.
+    std::string errand;
+    MoveGenerator generator{MoveGenerator::Unsampled};
+    // Where that mover is taking it, when it can be read.
+    bool hasAim{false};
+    float aimX{0.f};
+    float aimY{0.f};
+    float aimZ{0.f};
+    // NameTheController's words for who holds it when nothing above does.
+    std::string controller;
+};
+std::string WadeMoverName(WadeMoverFacts const& facts);
+std::string WadeMoverLine(std::string const& name, unsigned repeats, WadeMoverFacts const& facts);
+
+// ONE LINE PER MOVER, AT THE CAP. `said` is the mover last named in this run of
+// repeats, empty for none.
+bool SayWadeMover(unsigned repeats, unsigned cap, std::string const& said,
+                  std::string const& mover);
+
 // DOES ANY SAMPLE ALONG A LEG HIT LETHAL LIQUID (#1834)?
 bool LegCrossesLethalLiquid(std::vector<bool> const& lethalSamples);
 
