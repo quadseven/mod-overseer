@@ -26425,6 +26425,13 @@ uint32_t PointsOutsideTree(uint32_t const (&pointsByTree)[3], uint8_t tree);
 // playerbot deciding its own strategies.
 uint8_t DominantTree(uint32_t const (&pointsByTree)[3]);
 
+// The tree a member is DRESSED for: the roster's own when
+// `specTab` names one, else the tree its points stand in, 255 when neither
+// says. Gear alone asks this. The talent spend and the paid reset read the
+// roster's choice, because points already spent are not a choice to spend
+// more or to pay for a reset.
+uint8_t GearTreeFor(uint8_t specTab, uint32_t const (&pointsByTree)[3]);
+
 enum class RespecStep : uint8_t
 {
     NoTree,        // spec_tab names no tree, so there is nothing to judge against
