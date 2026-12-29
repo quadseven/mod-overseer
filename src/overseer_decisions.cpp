@@ -23547,6 +23547,20 @@ bool TankMayPursue(TankPursuitFacts const& facts)
                                     facts.inMeleeRange);
 }
 
+bool WarriorTankDropsMeleeSpells(TankPursuitFacts const& facts)
+{
+    // Instance maps, other classes, non-tanks and idle warriors are not this
+    // rule. In melee reach of a victim the tank may attack, the combat engine
+    // keeps the strategy. Everywhere else a fighting warrior tank in the open
+    // world is selecting Rend, Disarm, Taunt or Shield Bash at nothing it can
+    // reach (#967), including when the chase itself is withheld.
+    if (facts.onInstanceMap || facts.classId != 1 || !facts.tanks || !facts.inCombat)
+        return false;
+    if (facts.hasVictim && facts.inMeleeRange)
+        return false;
+    return true;
+}
+
 std::string TankStrategyListedName(uint8_t classId)
 {
     switch (classId)

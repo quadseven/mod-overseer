@@ -26555,6 +26555,15 @@ struct TankPursuitFacts
 
 bool TankMayPursue(TankPursuitFacts const& facts);
 
+// THE TANK STRATEGY IS WHAT CASTS REND, DISARM, TAUNT AND SHIELD BASH (#967).
+// Those four are the melee abilities an open-world hour bucket counts when
+// they fail out of range. Take the strategy off a warrior tank that is in
+// combat in the open world and is not in melee reach of a victim it may
+// attack. A hold, a mount or a missing victim withholds the chase
+// (TankMayPursue) and must not leave the strategy on. An instance map keeps
+// it: the dungeon module holds the tank out of reach on purpose (#1055).
+bool WarriorTankDropsMeleeSpells(TankPursuitFacts const& facts);
+
 // THE NAME A CLASS'S TANK STRATEGY IS LISTED UNDER (#1212). `tank` is what the
 // combat engine is ASKED for, and mod-playerbots resolves it per class: its
 // strategy factories map `tank` to the class's own tank strategy, and the

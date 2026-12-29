@@ -105,8 +105,13 @@ int main()
         return Fail("a withheld pursuit must be said once per fight from TankPursuitWithheld "
                     "(#1212)");
 
+    std::size_t const drops = body.find("OverseerDecisions::WarriorTankDropsMeleeSpells(");
     std::size_t const suppress = body.find("std::string const change = \"-\" + tankStrategy;"),
                       restore = body.find("std::string const change = \"+\" + tankStrategy;");
+    if (drops == std::string::npos || suppress == std::string::npos || drops > suppress)
+        return Fail("the tank strategy must come off from WarriorTankDropsMeleeSpells, "
+                    "before the remove, while the warrior is out of melee in the open "
+                    "world (#967)");
     if (!(suppress < chase && restore < withheld))
         return Fail("a chasing tank must suspend its tank strategy and restore it when pursuit ends");
     std::size_t const keepStart = text.find("    void KeepTankStrategies()\n");
