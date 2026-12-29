@@ -64623,13 +64623,18 @@ private:
         // AFTER THE HOLDS, so one that ended at its ceiling gives back here too.
         for (auto it = _raidDoorStoodDown.begin(); it != _raidDoorStoodDown.end();)
         {
-            if (HasRaidDoorHold(it->first))
+            // Also one between two maps: the raid's own way in is a teleport.
+            Player* const bot = ObjectAccessor::FindPlayerByName(it->first, false);
+            D::RaidDoorGiveBack const back = D::RaidDoorGiveBackFor(
+                HasRaidDoorHold(it->first), bot != nullptr, bot && bot->IsInWorld());
+            if (back == D::RaidDoorGiveBack::Keep)
             {
                 ++it;
                 continue;
             }
-            Player* const bot = ObjectAccessor::FindPlayerByName(it->first);
-            if (PlayerbotAI* const ai = bot ? GET_PLAYERBOT_AI(bot) : nullptr)
+            PlayerbotAI* const ai =
+                back == D::RaidDoorGiveBack::Give ? GET_PLAYERBOT_AI(bot) : nullptr;
+            if (ai)
                 for (std::string const& strategy : it->second)
                     ai->ChangeStrategy(("+" + strategy).c_str(), BOT_STATE_NON_COMBAT);
             it = _raidDoorStoodDown.erase(it);

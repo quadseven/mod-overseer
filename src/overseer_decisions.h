@@ -22795,6 +22795,19 @@ enum class RaidDoorHold : std::uint8_t
 
 RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts);
 
+// What becomes of the strategies the hold took from a raider. The hold ends as the
+// raid goes in, so a raider can be between two maps then: still logged in, and in
+// no world. Nothing can be given back to it there, and forgetting it would leave it
+// without its loot, quest and travel strategies until its next login.
+enum class RaidDoorGiveBack : std::uint8_t
+{
+    Keep,    // still held, or between two maps: asked again on the next poll
+    Give,    // hand them back and forget the record
+    Forget,  // logged out: its next login builds the strategies anew
+};
+
+RaidDoorGiveBack RaidDoorGiveBackFor(bool held, bool loggedIn, bool inWorld);
+
 // The hold's own end if the raid's poll never comes back: longer than ASSEMBLE
 // can last (90 minutes for seats on their way, 15 more short of a quorum, and
 // RAID_HEAD_AWAY_SECONDS if the head goes missing at the end of that).
