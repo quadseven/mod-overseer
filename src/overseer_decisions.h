@@ -11536,6 +11536,21 @@ enum class FetchSweepStep : std::uint8_t
 
 FetchSweepStep ReadFetchSweep(time_t secondsSinceLastMark, time_t graceSeconds);
 
+// A REST IS EARNED BY A WALK (wow-overseer#3183). A member is not fetched again
+// for a while after a fetch, so that the leader does not go back and forth. The
+// fetch's clock runs from the poll that picked the member, also while another
+// errand has the leader, so a fetch can end without one step toward it. The
+// member then waited out that rest for attention it never had: on the dev realm
+// a fetch pended behind an errand for its whole 20 minutes and the member was
+// left alone for 15 more. `heldLeader` is whether the fetch was ever granted
+// the leader. A fetch that was, for however short a time, rests as before.
+//
+// NOT WHILE THE FAMILY'S RUN IS UNDER WAY OR CROSSING (`runUnderWay`). A staging
+// run restarts its clock while a fetch is pending, and a crossing is not read
+// while one is. Both count on the rest to come between two fetches: without it
+// a fetch behind the run's own aim would follow itself and hold the run open.
+bool FetchEarnsARest(bool heldLeader, bool runUnderWay);
+
 // (a) A DUNGEON RUN AND A FETCH. Where the run stands, as the fetch needs it.
 enum class FetchRunPhase : std::uint8_t
 {
