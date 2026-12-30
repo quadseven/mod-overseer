@@ -96823,7 +96823,7 @@ private:
         hello << guid;
         session->HandleGossipHelloOpcode(hello);
 
-        for (uint32 expected : D::BearTalkMenus)
+        for (uint32 expected : D::QuestTalkMenus(*request))
         {
             if (!incompleteInLog())
                 return "quest no longer active";

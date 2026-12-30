@@ -30298,14 +30298,27 @@ std::optional<QuestTalk> ParseQuestTalk(std::string const& command)
     return request;
 }
 
+std::vector<std::uint32_t> QuestTalkMenus(QuestTalk const& request)
+{
+    // The client menu has no quest ID. Bind the click to the creature's
+    // linked quest events so holding an unrelated quest cannot authorize it.
+    bool const bear = request.creature == 11956 && request.menu == BearTalkMenus.back() &&
+                      request.option == 0 && (request.quest == 5929 || request.quest == 5930);
+    if (bear)
+        return {BearTalkMenus.begin(), BearTalkMenus.end()};
+    bool const lunaclaw = request.creature == 12144 && request.menu == LunaclawTalkMenus.back() &&
+                          ((request.option == 0 && request.quest == 6001) ||
+                           (request.option == 1 && request.quest == 6002));
+    if (lunaclaw)
+        return {LunaclawTalkMenus.begin(), LunaclawTalkMenus.end()};
+    return {};
+}
+
 char const* QuestTalkRefusal(QuestTalk const& request, bool incompleteInLog)
 {
     if (!incompleteInLog)
         return "quest missing from log or no longer incomplete";
-    // The client menu has no quest ID. Bind the click to the creature's
-    // linked quest events so holding an unrelated quest cannot authorize it.
-    if (request.creature != 11956 || request.menu != BearTalkMenus.back() ||
-        request.option != 0 || (request.quest != 5929 && request.quest != 5930))
+    if (QuestTalkMenus(request).empty())
         return "no known dialogue for this quest and option";
     return nullptr;
 }

@@ -9723,6 +9723,11 @@ std::optional<QuestTalk> ParseQuestTalk(std::string const& command);
 
 // Each gossip_menu_option leads to the next menu via option zero.
 inline constexpr std::array<std::uint32_t, 4> BearTalkMenus{3882, 3881, 3883, 3884};
+// Lunaclaw's spirit has one menu: option 0 credits the Alliance's Body and Heart
+// (6001), option 1 the Horde's (6002).
+inline constexpr std::array<std::uint32_t, 1> LunaclawTalkMenus{3862};
+// The menus a talk clicks through in order; empty for a talk that is not known.
+std::vector<std::uint32_t> QuestTalkMenus(QuestTalk const& request);
 char const* QuestTalkRefusal(QuestTalk const& request, bool incompleteInLog);
 char const* QuestMenuRefusal(std::uint32_t expected, std::uint32_t shown, bool sameSender,
                              bool offered, bool coded, std::uint32_t cost);
