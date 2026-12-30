@@ -22433,6 +22433,10 @@ RaidDoor const* RaidDoorFor(std::string const& keyword);
 // for anything else, including a raid keyword this module has no door for.
 std::string RaidKeywordForJob(std::string const& job);
 
+// `job` is a raid whose door stands on `mapId`: a seat that is there already
+// waits for its leader instead of sailing off to him.
+bool RaidDoorIsOnMap(std::string const& job, std::uint32_t mapId);
+
 // Whether the raid's head may lead the run: in the world, and with a game
 // client attached when the realm asks for one (Overseer.Raid.RequireHeadClient,
 // default on). A realm no client can reach turns the requirement off.
