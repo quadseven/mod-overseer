@@ -19236,6 +19236,21 @@ struct HeldStillFacts
 // about its own pin, every tick, for as long as the hold stood.
 bool RetakeTheHold(HeldStillFacts const& facts, float slackYards);
 
+// WHAT A WALK TAKES OFF ITS WALKER WHILE A LEG RUNS (#2023). A walk moves its
+// walker under its own hold, and the default action of that hold's `stay` stops
+// a bot it finds moving: each leg ended at the walker's next thought, a tenth of
+// a second later for a seat whose raid is led by its own master. `stay` is also
+// what keeps `grind` from attacking on the way, so the two go and come together.
+struct WalkLegLease
+{
+    bool stay{false};
+    bool grind{false};
+};
+// Nothing when the hold found `stay` already on: that one is somebody else's.
+WalkLegLease LeaseForWalkLeg(bool holdAddedStay, bool hasStay, bool hasGrind);
+// No leg has renewed the walk: the walker stands, so it stands under `stay`.
+bool WalkLegLeaseIsOver(WalkLegLease const& lease, bool walkingOnPurpose);
+
 // A HOLD WAITS WHILE A WALK CROSSES GROUND THAT IS NOT THERE.
 //
 // A walk the navmesh cannot carry runs as a straight line through the rock of a
