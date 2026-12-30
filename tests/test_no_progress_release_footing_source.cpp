@@ -9,7 +9,8 @@
  * for feet off the walkable ground was never asked.
  *
  * What the reading decides is driven by test_ground_giveup_recovery.cpp and the
- * test_off_mesh_* tests; this file pins only that the three releases ask it.
+ * test_off_mesh_* tests; this file pins only that the three releases ask it,
+ * and that the three minute one also says four values of the character (#1952).
  */
 
 #include <cstddef>
@@ -83,6 +84,21 @@ int main()
         "OverseerDecisions::StallRecoveryMayRead(bot->IsAlive(), bot->IsInCombat())");
     Check(may != std::string::npos && may < stalled.find("ReadStalledFooting(bot, name, pos"),
           "no nearer for minutes: a dead or fighting character is not read");
+
+    // #1952: the same release says stand state, stuck attempts, movement
+    // generator and path type. The first three are read before the footing,
+    // which may stand the character up and start a walk; the path type is the
+    // one the footing computed. The order of the reads is what this pins.
+    std::size_t const footing = stalled.find("ReadStalledFooting(bot, name, pos, false, &pathType)");
+    Check(footing != std::string::npos, "no nearer for minutes: the footing hands its path type on");
+    for (char const* const read :
+         {"StandStateWord(bot)", "botAI->rpgInfo.stuckAttempts",
+          "MotionMaster const* const motion = bot->GetMotionMaster()"})
+        Check(stalled.find(read) < footing,
+              std::string("no nearer for minutes: read before the footing: ") + read);
+    std::size_t const said = stalled.find("name, target, standing, attempts, generatorWord, pathType);");
+    Check(said != std::string::npos && footing < said,
+          "no nearer for minutes: the four values are said after the footing");
 
     if (failures)
         return EXIT_FAILURE;

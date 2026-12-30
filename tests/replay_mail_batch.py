@@ -29,6 +29,7 @@ class MailBatchReplayTest(unittest.TestCase):
         start = mail.index('            describe("sent", "",')
         end = mail.index("            // The story of a notable item", start)
         fragments = {
+            "LEASE": function(source, "static void EndWalkLegLease("),
             "RELEASE": function(source, "static void ReleaseHold("),
             "ARRIVAL": function(source, "static void HoldAtTheMailbox("),
             "EXPIRY": function(source, "void ReleaseExpiredHolds()"),

@@ -94,5 +94,44 @@ int main()
                      "cancel, and log the airborne facts once\n";
         return EXIT_FAILURE;
     }
+    auto const sail = text.find("case OverseerDecisions::StrandedWay::Sail:");
+    auto const arm = text.find("ArmCrossingFlightGate(name, ai)", sail);
+    auto const publish = text.find("_loneCrossings[name] = started;", sail);
+    auto const issue = text.find("botAI->rpgInfo.ChangeToTravelFlight(fmEntry, fmPos, path);");
+    auto const issuedRoute = text.find(
+        "AuthorizeCrossingFlight(name, state.target, botAI->rpgInfo.startT)", issue);
+    auto const registerGate = text.find("std::shared_ptr<CrossingFlightGate> FlightGateFor(");
+    auto const listen = text.find("AddActionExecutionListener(new CrossingFlightListener", registerGate);
+    auto const endCrossing = text.find("void EndLoneCrossing(");
+    auto const erase = text.find("_loneCrossings.erase(memo);", endCrossing);
+    auto const disarm = text.find("gate->active = false;", endCrossing);
+    if (publish == std::string::npos || arm >= publish || listen == std::string::npos ||
+        issuedRoute >= text.find("return true;", issue) || erase == std::string::npos || disarm >= erase)
+    {
+        std::cerr << "the crossing must arm the action fence before taking ownership, "
+                     "authorize the issued route and disarm when it ends\n";
+        return EXIT_FAILURE;
+    }
+
+    // An errand's leg is one flight: both places that issue one record its
+    // stamp and clear it at once, the travel poll arms the fence before its
+    // airborne return, and the leg is held open for that stamp only.
+    std::string const recorded = "flightStamp = FlightStamp(";
+    std::size_t const first = text.find(recorded);
+    std::size_t const second = text.find(recorded, first + 1);
+    std::size_t const disarmErrands = text.find("DisarmErrandFlightGates();", drive);
+    std::size_t const armErrand = text.find("ArmErrandFlightGate(name, botAI,", drive);
+    std::size_t const airborne = text.find("if (bot->IsInFlight())", drive);
+    std::size_t const ownLeg = text.find("FlightStatusIsIssuedLeg(", drive);
+    if (second == std::string::npos ||
+        text.find("AuthorizeErrandFlight(", first) >= second ||
+        text.find("AuthorizeErrandFlight(", second) >= drive ||
+        disarmErrands >= armErrand || armErrand >= airborne || airborne >= ownLeg ||
+        ownLeg == std::string::npos)
+    {
+        std::cerr << "an errand must board only the flight it issued, and hold its leg "
+                     "open for that flight alone\n";
+        return EXIT_FAILURE;
+    }
     return EXIT_SUCCESS;
 }

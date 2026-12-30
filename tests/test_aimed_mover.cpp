@@ -316,7 +316,7 @@ void OnlyTheTwoGrantsGrant()
 // The live failure: a bridge pass aimed all five of the family at 'vendor',
 // four of them followers. Every one of those four reaches RefuseInFormation,
 // is told to have its leader aimed instead and walks nowhere - and the drive
-// charged all four ERRAND_BUDGET_POLL_SECONDS on every poll anyway. A
+// charged all four the poll's own seconds on every poll anyway. A
 // follower's aim is never released either, because the arrival check that
 // releases it sits below the refusal that skips it, so the bucket filled to
 // the line without fail in about nine minutes and refused the family's vendor

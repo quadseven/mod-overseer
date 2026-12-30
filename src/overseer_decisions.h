@@ -667,9 +667,11 @@ bool BelowTerrainNeedsRecovery(float currentZ, float surfaceAboveZ,
                                float minimumGap);
 
 // A quest is stale only when it has no progress, is not the active aim, and
-// is at least the configured level gap below the character.
+// is at least the configured level gap below the character. A class quest is
+// never stale: its reward is a spell, a pet or a form, earned at any level
+// (#1996).
 bool QuestIsStale(int playerLevel, int questLevel, bool objectiveProgress,
-                  bool activeAim, int minimumLevelGap);
+                  bool activeAim, bool classQuest, int minimumLevelGap);
 
 bool WhisperWatcherIsGenuineListener(std::uint64_t senderGuid,
                                      std::uint64_t receiverGuid,
@@ -6579,9 +6581,10 @@ struct DoorWalkFacts
     uint32_t restarts{0};     // times this target has been preempted
     // The leader is the head of a raid run in ASSEMBLE and `aim` is the run's
     // door aim, which the run writes to the column itself. That walk is long
-    // whenever the head is on another map (the travel drive makes the crossing
-    // on its own legs) or at least `longYards` off on the same map; the
-    // `sameMap` rule that guards an ordinary point aim does not apply to it.
+    // whenever the head is on another map or at least `longYards` off on the
+    // same map; the `sameMap` rule that guards an ordinary point aim does not
+    // apply to it. The travel drive walks no such aim across the sea: the run
+    // makes the family's crossing first (RaidCrossingFacts).
     bool runDoorWalk{false};
 };
 
@@ -7426,6 +7429,7 @@ bool IsRetireRow(std::string const& command);
 bool IsEnchantForRow(std::string const& command);
 // First word is `use-portal`. A malformed row still reaches the parser.
 bool IsPortalUseRow(std::string const& command);
+bool IsQuestTalkRow(std::string const& command);
 // First word is one of the two verbs. A malformed row still reaches the
 // parser and is refused in its words.
 bool IsQuestUseRow(std::string const& command);
@@ -9582,6 +9586,20 @@ float QuestUseCreatureReach(float spellMaxRangeYards);
 // that keeps the hunter still are taken from this, so both cover the channel.
 uint32_t QuestUseSpellMs(uint32_t castMs, uint32_t channelMs);
 
+// talk creature:<entry> menu:<credit menu> option:<index> quest:<id>
+struct QuestTalk
+{
+    std::uint32_t creature{}, menu{}, option{}, quest{};
+};
+
+std::optional<QuestTalk> ParseQuestTalk(std::string const& command);
+
+// Each gossip_menu_option leads to the next menu via option zero.
+inline constexpr std::array<std::uint32_t, 4> BearTalkMenus{3882, 3881, 3883, 3884};
+char const* QuestTalkRefusal(QuestTalk const& request, bool incompleteInLog);
+char const* QuestMenuRefusal(std::uint32_t expected, std::uint32_t shown, bool sameSender,
+                             bool offered, bool coded, std::uint32_t cost);
+
 struct QuestUseRequest
 {
     bool gameObject{false};   // true: use-gameobject; false: use-item-on
@@ -10697,6 +10715,30 @@ enum class UnissuedFlightStep : std::uint8_t
     Airborne, // already flying: said, not stopped
 };
 
+enum class CrossingRpgAction : std::uint8_t { Other, IdleRoll, GroundTaxi };
+
+// The crossing borrows the RPG driver for walking and its own taxi. It may
+// neither roll a new idle destination nor board an unissued taxi.
+bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issued);
+
+// An errand walks and flies under the same driver. It may roll an idle status,
+// which the travel poll re-aims, but a taxi the errand did not issue does not
+// leave the ground: the poll is five seconds apart, and a character that has
+// just landed stands at a flight master, so a rolled flight is gone before the
+// poll can call it off.
+//
+// On the walkway to Lothos (`onWalkway`, WalkwayComesBeforeRoute) it rolls
+// nothing either. A step there can be eight yards, a second's walk, and the
+// status rolled for the rest of the poll walked him off the way down (#2000).
+bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued,
+                           bool onWalkway = false);
+
+// Whether the flight status a character carries is the leg this module issued.
+// Both arguments are one plus the RPG status timestamp; zero is "none issued".
+// A second flight rolled at the landing has a timestamp of its own.
+bool FlightStatusIsIssuedLeg(bool statusIsTravelFlight, std::uint64_t issuedStamp,
+                             std::uint64_t statusStamp);
+
 UnissuedFlightStep TownLeaderUnissuedFlight(bool mayCarryNewRpg, bool statusIsTravelFlight,
                                             bool moduleIssuedFlight, bool inFlight);
 
@@ -10707,6 +10749,38 @@ UnissuedFlightStep TownLeaderUnissuedFlight(bool mayCarryNewRpg, bool statusIsTr
 UnissuedFlightStep ErrandLeaderUnissuedFlight(bool statusIsTravelFlight, bool moduleIssuedFlight,
                                               bool inFlight, std::optional<float> goalYards,
                                               std::optional<float> landingYards);
+
+// A FLIGHT THAT STANDS STILL IN THE AIR (#2021). The core flies a taxi path up to
+// the last node before a map border and goes on only when the client says that
+// the path is done (HandleMoveSplineDoneOpcode). A bot has no client. The bot
+// module answers for it in NewRpgTravelFlightAction, which runs only while the
+// roaming state is still that flight, so a state replaced in the air left the
+// character there, refused every order, until its next login.
+struct StandingFlightFacts
+{
+    bool inFlight = false;
+    bool teleporting = false;
+    bool splineEnded = false;       // its movement is over and it still flies
+    bool flightDrives = false;      // on top, at a node of this map, and the core agrees
+    std::uint32_t node = 0;         // of its taxi path, and how many there are
+    std::uint32_t nodes = 0;
+    bool lastNodeOnThisMap = false; // the next node lies on another map
+};
+
+enum class StandingFlightStep : std::uint8_t
+{
+    Leave,  // it moves, it is no flight, or its next node is on this map
+    Wait,   // it stands, not yet for long enough
+    Cross,  // tell the core that the path is done, as a client does
+    GiveUp, // nothing of its own to go on with: said once
+};
+
+// Longer than the bot module takes to answer, and the wait between two tries.
+constexpr std::int64_t STANDING_FLIGHT_SECONDS = 60;
+constexpr unsigned STANDING_FLIGHT_TRIES = 3;
+
+StandingFlightStep StandingFlight(StandingFlightFacts const& facts, std::int64_t seconds,
+                                  unsigned tries);
 
 // SplitFollowerDrivesItself for a family in town. A cut-off follower on an
 // errand of its own still runs it; one with an empty column stands where it is
@@ -10858,6 +10932,10 @@ struct IndividualRoamFacts
     // FamilyReLinks (#1519): a dungeon or raid job, a run or a summon. An
     // unread job or an unknown family is read as linked.
     bool familyLinked{true};
+    // The member's or its leader's job is the town run (HoldsInTown). The family
+    // walks its counters together then, and a roamer is at none of them. An
+    // unread job is `familyLinked` above.
+    bool onTownRun{false};
     // The member's own `travel_npc`. Any aim is an errand, a catch-up, an
     // escort or a run's claim, and each of those has its own rule.
     std::string ownAim;
@@ -10898,6 +10976,7 @@ enum class RoamRefusal
     SwitchOff,
     Leader,
     FamilyLinked,
+    OnTownRun,
     HasErrand,
     OtherMap,
     FarFromLeader,
@@ -11520,6 +11599,21 @@ enum class FetchSweepStep : std::uint8_t
 
 FetchSweepStep ReadFetchSweep(time_t secondsSinceLastMark, time_t graceSeconds);
 
+// A REST IS EARNED BY A WALK (wow-overseer#3183). A member is not fetched again
+// for a while after a fetch, so that the leader does not go back and forth. The
+// fetch's clock runs from the poll that picked the member, also while another
+// errand has the leader, so a fetch can end without one step toward it. The
+// member then waited out that rest for attention it never had: on the dev realm
+// a fetch pended behind an errand for its whole 20 minutes and the member was
+// left alone for 15 more. `heldLeader` is whether the fetch was ever granted
+// the leader. A fetch that was, for however short a time, rests as before.
+//
+// NOT WHILE THE FAMILY'S RUN IS UNDER WAY OR CROSSING (`runUnderWay`). A staging
+// run restarts its clock while a fetch is pending, and a crossing is not read
+// while one is. Both count on the rest to come between two fetches: without it
+// a fetch behind the run's own aim would follow itself and hold the run open.
+bool FetchEarnsARest(bool heldLeader, bool runUnderWay);
+
 // (a) A DUNGEON RUN AND A FETCH. Where the run stands, as the fetch needs it.
 enum class FetchRunPhase : std::uint8_t
 {
@@ -11867,7 +11961,7 @@ bool AimedMoverGrants(AimedMover verdict);
 //
 //     Measured on the dev realm 2026-09-11: a bridge pass aimed all five at
 //     'vendor', four of them followers, and the four were charged
-//     ERRAND_BUDGET_POLL_SECONDS every poll for a walk that never started. A
+//     the time since the last poll, every poll, for a walk that never started. A
 //     follower's aim is additionally never RELEASED, because the arrival check
 //     that releases it sits below the refusal that skips it, so the bucket
 //     filled to the line in about nine minutes without fail and refused the
@@ -14368,6 +14462,15 @@ ErrandSpend ErrandSpendAfter(ErrandSpend const& before, time_t now, int64_t held
 // rule that waits to be sure spends the thing it is protecting.
 bool ErrandOverspent(ErrandSpend const& spend, ErrandBudgetLimits const& limits);
 
+// What one poll of an outstanding errand costs the budget: the time that passed
+// since the poll before it, and never more than the slowest poll takes.
+//
+// THE TRAVEL DRIVE HAS TWO PACES, 15 seconds and, while any family is escorted,
+// 5. A fixed 15 per poll charged a walk three times over at the faster one: on
+// the dev realm walks to a vendor were called off after 150 seconds of the 420
+// they may take, by an escort of another family.
+int64_t ErrandPollSeconds(uint32_t sinceLastPollMs, uint32_t slowestPollMs);
+
 // DOES THE BUDGET ABOVE EVEN APPLY TO THIS CHARACTER (infra#3613,
 // mod-overseer's own sibling of #435/#438)?
 //
@@ -14397,6 +14500,12 @@ bool ErrandOverspent(ErrandSpend const& spend, ErrandBudgetLimits const& limits)
 // LearnSkillPending fence: a standing errand this rule did not reason about
 // gets carved out of it by name, rather than the rule being loosened for
 // everybody.
+//
+// AND FOR JOB 'town run', by the same argument: the character was sent to the
+// counters, and the quest drive stands down for it. Such a walk keeps its other
+// limits here (the death breaker, and three minutes in which it gets no nearer),
+// and the pass that ordered the town run ends it: the walk after 20 minutes, the
+// whole errand after an hour, a wait for bag room after 45 minutes.
 bool MaintenanceBudgetApplies(std::string const& job);
 
 // ----------------------------------------------------------------- auction --
@@ -19189,6 +19298,21 @@ struct HeldStillFacts
 // about its own pin, every tick, for as long as the hold stood.
 bool RetakeTheHold(HeldStillFacts const& facts, float slackYards);
 
+// WHAT A WALK TAKES OFF ITS WALKER WHILE A LEG RUNS (#2023). A walk moves its
+// walker under its own hold, and the default action of that hold's `stay` stops
+// a bot it finds moving: each leg ended at the walker's next thought, a tenth of
+// a second later for a seat whose raid is led by its own master. `stay` is also
+// what keeps `grind` from attacking on the way, so the two go and come together.
+struct WalkLegLease
+{
+    bool stay{false};
+    bool grind{false};
+};
+// Nothing when the hold found `stay` already on: that one is somebody else's.
+WalkLegLease LeaseForWalkLeg(bool holdAddedStay, bool hasStay, bool hasGrind);
+// No leg has renewed the walk: the walker stands, so it stands under `stay`.
+bool WalkLegLeaseIsOver(WalkLegLease const& lease, bool walkingOnPurpose);
+
 // A HOLD WAITS WHILE A WALK CROSSES GROUND THAT IS NOT THERE.
 //
 // A walk the navmesh cannot carry runs as a straight line through the rock of a
@@ -19355,6 +19479,8 @@ struct CastWallGate
     bool grounded{true};    // not flying and not on a taxi
     bool unmounted{true};   // ...and not on a ground mount either, which is the
                             // same core check answering its other branch
+    bool formAllows{true};  // the form it is in, if any, may cast the spell
+                            // (SpellInfo::CheckShapeshift, Spell.cpp:5938)
     bool standing{true};    // Unit::IsStandState - a bot has no client to stand it
     bool still{true};       // not moving, which cancels any cast with the flag
     bool ready{true};       // the spell's own cooldown has finished
@@ -19377,6 +19503,8 @@ namespace CastWall
 {
 constexpr char const* InFlight = "the character was in flight when the cast was driven";
 constexpr char const* Mounted = "the character was on a mount when the cast was driven";
+constexpr char const* WrongForm =
+    "the character was in a form that cannot cast the spell when the cast was driven";
 constexpr char const* NotStanding = "the character was sitting when the cast was driven";
 constexpr char const* Moving = "the character was moving when the cast was driven";
 constexpr char const* OnCooldown = "the spell was on cooldown when the cast was driven";
@@ -19548,6 +19676,10 @@ char const* HearthStayedDetail(bool castWasSeen, bool castWasQueued);
 //     is following in every sense that matters here and is exactly the
 //     character #360 measured 4100 yards behind.
 //
+// One more since the raid run: a GUILD SEAT OF A RAID THAT IS FORMING OR
+// ASSEMBLING, which this module does not steer. See RaidLeavesSeatOutOfFlight
+// for who that is and who it is not.
+//
 // WHAT HAPPENS TO A MEMBER THAT IS DEAD, IN COMBAT, OR STRANDED WHEN THE REST
 // DEPART - the question #360 asks to have answered explicitly:
 //
@@ -19639,6 +19771,10 @@ struct PartyFlightMember
     // every other aimed errand is gated on, asked of the member rather than
     // assumed from the leader.
     bool steerable{true};
+    // A guild seat the raid run leaves out of its head's flight, as
+    // RaidLeavesSeatOutOfFlight answers it. It neither boards nor grounds.
+    // Never true of the leader; the plan does not read it there.
+    bool raidLeavesOut{false};
     // The four halves of "in reach", each answered by the adapter.
     bool hasDepartureNode{false};
     bool masterInReach{false};
@@ -19681,6 +19817,9 @@ struct PartyFlightPlan
     PartyFlightBlock block{PartyFlightBlock::None};
     // The node `blockedBy` has never discovered, when that is what stopped it.
     std::uint32_t blockedNode{0};
+    // How many members behind the leader were left out as guild seats of its
+    // raid, for the one line the caller writes when the flight starts.
+    unsigned raidSeatsLeftOut{0};
 };
 
 // `members` is the whole group including the leader, as read this poll. The
@@ -22242,6 +22381,12 @@ struct RaidDoor
     // the Upper Spire. Below RAID_SIZE the door quorum is cut to the order
     // (RaidQuorumForOrder, #1950).
     unsigned fullSeats;
+    // Flight points no seat is landed at on its way to this door
+    // (wow-overseer ticket 765), 0 for none. Flame Crest (70) and Morgan's Vigil (71)
+    // lie south of the mountain: of ten guild walks to the Molten Core door that
+    // landed there none arrived, against 32 of 52 from Thorium Point in the
+    // north. The Upper Spire's door is reached over the same southern road.
+    unsigned deadLandings[2];
 };
 
 // THE UPPER SPIRE'S DOOR IS THE SPIRE'S ONLY PORTAL (mod-overseer#1187). Read
@@ -22322,6 +22467,10 @@ RaidDoor const* RaidDoorFor(std::string const& keyword);
 // for anything else, including a raid keyword this module has no door for.
 std::string RaidKeywordForJob(std::string const& job);
 
+// `job` is a raid whose door stands on `mapId`: a seat that is there already
+// waits for its leader instead of sailing off to him.
+bool RaidDoorIsOnMap(std::string const& job, std::uint32_t mapId);
+
 // Whether the raid's head may lead the run: in the world, and with a game
 // client attached when the realm asks for one (Overseer.Raid.RequireHeadClient,
 // default on). A realm no client can reach turns the requirement off.
@@ -22365,12 +22514,31 @@ static_assert(RAID_HEAD_RESTAGE_CAP_WAIT_SECONDS == 2 * 60 * 60,
               "the capped rest is the two-hour rest");
 static_assert(RAID_HEAD_APPROACH_MAX_FAILURES == 3,
               "the budget is the three walks the cap allows");
+// AN ASSEMBLY WITHOUT ITS HEAD ENDS TOO (wow-overseer ticket 765). While the head is
+// out of the world, or in it without the client the run asks for, no other limit of
+// ASSEMBLE is read, and its walks and the holds at the door would stand for as long
+// as he is away. After this long in one absence the raid goes to RESTAGE: the order
+// and the raid stay, everybody is let go, and his return assembles it again. An
+// absence that ends sooner changes nothing, and starting again with the next one
+// cannot stretch ASSEMBLE for good: its own clock runs on and ends it on the first
+// poll that sees him.
+constexpr long RAID_HEAD_AWAY_SECONDS = 5 * 60;
 // A raider still on another continent is on a boat or a zeppelin with a long
 // road behind it, so ASSEMBLE waits this much longer while any raid member in
 // the world stands on a map that is neither the door's outside map nor its
 // inside map (wow-overseer#765). Bounded, so one lost seat cannot hold forty.
 constexpr long RAID_ASSEMBLE_CROSSING_EXTRA_SECONDS = 30 * 60;
-long RaidAssembleWaitSeconds(unsigned awayOnOtherMap);
+// AND WHILE GUILD SEATS ARE STILL ON THEIR WAY (wow-overseer ticket 765), up to this
+// ceiling and never past it. A far walk to the door took 13 minutes at the
+// median and 32 at the longest, about half of them arrive, and only
+// RAID_SEAT_WALKS_AT_ONCE run at a time, so a raid's seats need several rounds.
+constexpr long RAID_ASSEMBLE_SEATS_CEILING_SECONDS = 90 * 60;
+// How long the wait outlives the last poll that saw a seat coming, so one poll
+// with every walker dead or resting does not end it.
+constexpr long RAID_ASSEMBLE_SEATS_GRACE_SECONDS = 60;
+// `seatsComingAt` is how long ASSEMBLE had held when a guild seat was last on
+// its way (RaidSeatIsComing); 0 leaves the wait what it was.
+long RaidAssembleWaitSeconds(unsigned awayOnOtherMap, long seatsComingAt = 0);
 constexpr long RAID_ENTER_WAIT_SECONDS = 3 * 60;
 
 // THE QUORUM AT THE DOOR (#1457). The wait above ends ASSEMBLE, but it does not
@@ -22462,11 +22630,83 @@ enum class RaidRunPhase : std::uint8_t
 
 char const* RaidRunPhaseName(RaidRunPhase phase);
 
+// AN ASSEMBLY NOBODY STEPS ANY MORE ENDS TOO. A run is stepped through its family's
+// roster: with the leader's row switched off, or the family gone, no poll reaches it and
+// no clock of its own counts. RAID_HEAD_AWAY_SECONDS again, so that one roster that
+// could not be read changes nothing; a run that is stepped again counts anew.
+bool RaidAssemblyIsAbandoned(RaidRunPhase phase, long unsteppedSeconds);
+
 // DOES THE RAID RUN OWN ITS PARTY? (#1789) From ASSEMBLE on, the run walks the
 // head to the door and then plays the instance; a town trip for bag room must
 // neither open nor go on then, as a dungeon run already ends one. In FORM the
 // run's own pre-form bag gate deals with bag room, and IDLE is no run.
 bool RaidRunOwnsTheParty(RaidRunPhase phase);
+
+// Whether a raid run is still gathering its seats (FORM, ASSEMBLE or RESTAGE),
+// so non-leader raid members may walk to the door's meeting stone.
+bool RaidPhaseGathersForStone(RaidRunPhase phase);
+
+// DOES THE RAID LEAVE THIS MEMBER OUT OF ITS HEAD'S FLIGHT? A raid is formed
+// wherever its seats stand, so on the head's map there are guild seats this
+// module does not steer. PlanPartyFlight grounds a party for such a member, and
+// so one guild seat put a raid's head on foot while his family flew (measured
+// 2026-12-22 on the dev realm: node 2 to node 74 refused twice, both times for
+// a guild seat). While the run is in FORM or ASSEMBLE such a seat is left out:
+// it does not board and it does not ground the head. A seat left out here is
+// brought to the door by the raid run's own means or not at all.
+//
+// EVERY OTHER MEMBER KEEPS THE RULE IT HAD:
+//   * outside those two phases, or in a group that is not a raid, nobody is
+//     left out;
+//   * a roster character is never left out, steered or not: the family boards
+//     with its head or grounds him;
+//   * while the roster is not known nobody is left out, because then nobody can
+//     be told from the family;
+//   * a PERSON is never left out. A session with a client behind it grounds the
+//     head as before, because nobody else brings that player along;
+//   * a seat this module does steer is asked the same questions as anybody.
+struct RaidFlightSeatFacts
+{
+    RaidRunPhase headPhase{RaidRunPhase::Idle};  // of the run this leader heads
+    bool inRaidGroup{false};
+    bool rosterKnown{false};  // the last read of the roster named somebody
+    bool onRoster{false};
+    bool botSession{false};   // a session with no client socket behind it
+    bool steerable{false};    // what PartyFlightMember::steerable reads
+};
+bool RaidLeavesSeatOutOfFlight(RaidFlightSeatFacts const& facts);
+
+// DOES THIS FAMILY MEMBER WALK TO ITS RAID'S DOOR BY ITSELF (wow-overseer ticket
+// 765)? In ASSEMBLE the run writes each member's own walk into the travel column,
+// but a follower with `new rpg` and no escort had it taken off by the next party
+// poll, and the travel drive then refused the walk: "nothing walks it anywhere".
+//
+// So while the raid assembles and the run itself holds the claim on the aim, the
+// member may steer itself, as one on an errand of its own may. Leaving ASSEMBLE or
+// reaching the door ends the claim, and with it this; so does leaving the raid. Never
+// for a person's character: nothing is lent to somebody who plays by hand.
+bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool inItsRaid,
+                    bool playedByAPerson);
+
+// `new rpg` LENT FOR THAT WALK, AND WHEN IT IS TAKEN BACK. Only what the walk lent is
+// ever taken, and not while something else needs it or owes it.
+struct RaidWalkLoanFacts
+{
+    bool online{false};
+    bool assembles{false};     // its raid is in ASSEMBLE and it is in that raid
+    bool flies{false};         // in the air, or lent the strategy for a flight
+    bool held{false};          // another hold stands on it and may give it back
+    bool steersAnyway{false};  // an errand, an escort or the lead of its group
+};
+
+enum class RaidWalkLoan : std::uint8_t
+{
+    Keep,      // asked again on the next poll
+    Forget,    // no longer the walk's to take
+    TakeBack,
+};
+
+RaidWalkLoan ReadRaidWalkLoan(RaidWalkLoanFacts const& facts);
 
 // MAY A MEMBER LEAVE ITS FAMILY'S RAID FOR A GUILD FINDER RUN? A raid run does
 // not own its party in IDLE, FORM and RESTAGE (#1789), so a member whose group
@@ -22483,6 +22723,8 @@ struct RaidRunFacts
     // The head is in the world with a game client attached. The operator's rule
     // for any instance run: a family member is logged in and streaming.
     bool headStreaming{false};
+    // How long he has been missing without a break, in seconds; 0 while he is there.
+    long headAwaySeconds{0};
     // The head's group is a raid.
     bool raidFormed{false};
     // Seats whose character is in the world, not yet in the raid, and could be
@@ -22567,6 +22809,15 @@ struct RaidRunFacts
     // back in. Set by the adapter from the poll whose release did not finish
     // until the one whose release does.
     bool attemptEnding{false};
+
+    // ASSEMBLE: `heldSeconds` as it stood when a guild seat was last on its way
+    // to the door (RaidSeatIsComing); 0 when none was.
+    long seatsComingAt{0};
+
+    // The head stands on a map the door cannot be walked to from (#1187), and
+    // the family's crossing has him (RaidCrossingOwnsHead).
+    bool headOffDoorMap{false};
+    bool headCrosses{false};
 };
 
 struct RaidRunStep
@@ -22600,6 +22851,63 @@ struct RaidRunStep
     bool quorumEnds{false};
     char const* why{""};
 };
+
+// WHO HAS REACHED THE DOOR STANDS THERE (wow-overseer ticket 765). The run used to
+// write a line saying that its head holds, and held nobody, so raiders came to the
+// door and strolled off again. The staging point is a ledge over lava: most of the
+// deaths recorded beside it are characters standing in magma just below, idle, and
+// none is by a creature within 60 yards.
+//
+// From its arrival until ASSEMBLE ends each raider is held by the module's own
+// register. The hold lets go of a fight, leaves a sitting character eating, and
+// is over for the dead, so that release and revival go their way.
+struct RaidDoorHoldFacts
+{
+    bool assembling{false};     // its raid's run is in ASSEMBLE
+    bool atDoor{false};         // within RAID_ASSEMBLE_YARDS of the staging point
+    bool alive{false};
+    bool inLethalLiquid{false};
+    bool inCombat{false};
+    bool inFlight{false};
+    bool heldByAnother{false};  // another verb's hold stands on it
+    // A person plays it: no bot AI, or a game client on a character that is not
+    // the roster's. The family is streamed through clients too and is still held.
+    bool playedByAPerson{false};
+};
+
+enum class RaidDoorHold : std::uint8_t
+{
+    LetGo,    // release a hold that stands; place none
+    LeaveBe,  // place none, and leave one that stands: a fight, another's hold
+    Hold,     // place it, or assert it again
+};
+
+RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts);
+
+// What becomes of the strategies the hold took from a raider. The hold ends as the
+// raid goes in, so a raider can be between two maps then: still logged in, and in
+// no world. Nothing can be given back to it there, and forgetting it would leave it
+// without its loot, quest and travel strategies until its next login.
+enum class RaidDoorGiveBack : std::uint8_t
+{
+    Keep,    // still held, or between two maps: asked again on the next poll
+    Give,    // hand them back and forget the record
+    Forget,  // logged out: its next login builds the strategies anew
+};
+
+RaidDoorGiveBack RaidDoorGiveBackFor(bool held, bool loggedIn, bool inWorld);
+
+// The hold's own end if the raid's poll never comes back: longer than ASSEMBLE
+// can last (90 minutes for seats on their way, 15 more short of a quorum, and
+// RAID_HEAD_AWAY_SECONDS if the head goes missing at the end of that).
+constexpr std::uint32_t RAID_DOOR_HOLD_CEILING_SECONDS = 112 * 60;
+
+// A STRATEGY CHANGE WAITS WHILE THE HOLD IS ON. Upstream saves a character's live
+// strategies on every `nc` and `co` command and loads them at each login, so one
+// that lands now would save the hold's `stay` and lose its `follow` for good. ""
+// when the command may pass; the operator's own always does.
+std::string RaidDoorCommandRefusal(bool heldAtRaidDoor, std::string const& source,
+                                   std::string const& command);
 
 // Is the raid at the door a quorum? And when it is not, what is short, by duty.
 bool RaidQuorumMet(RaidRunFacts const& facts);
@@ -22881,6 +23189,40 @@ char const* RaidPullBossName(unsigned bossesDone);
 //     holds HOLD past that wait, but only until
 //     RAID_HOLD_COMBAT_CEILING_SECONDS from the start of HOLD (#1759).
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts);
+
+// A RAID WHOSE HEAD IS ON ANOTHER CONTINENT CROSSES FIRST (#1187). ASSEMBLE
+// gave the head nothing but a walk to a point on the door's map, and the travel
+// drive refuses such a point on any other map, so a head that started across
+// the sea stood where he was for the whole wait, rested, and was given the same
+// walk again. The dungeon run has a crossing for its leader and his family
+// (GatheringCrossing above). The raid run reads and drives the same one.
+struct RaidCrossingFacts
+{
+    RaidRunPhase phase{RaidRunPhase::Idle};
+    // A dungeon job, or a dungeon run under way: that run drives the crossing.
+    bool dungeonOwns{false};
+    // The head is in the world, alive, steered, and on no instance map.
+    bool headReady{false};
+    std::uint32_t headMap{0};
+    std::uint32_t doorMap{0};
+    std::uint32_t originMap{0};  // where the crossing under way began
+    bool underWay{false};        // the family has taken its first step toward the berth
+    bool passengers{false};      // somebody was aboard on the last poll
+    // The head stands on the door's map because the boat or zeppelin brought him.
+    // One whom the meeting stone summoned out of the crossing has no landing to
+    // be held at, and whoever is still aboard is a stranded member.
+    bool headCameByBoat{false};
+};
+
+// Is the raid's crossing read on this poll? ASSEMBLE starts one. A rest between
+// two assemblies does not call off a walk to the berth, and nothing leaves a
+// family on a deck.
+bool RaidReadsCrossing(RaidCrossingFacts const& facts);
+// The crossing decides where the head goes, so the raid aims him nowhere.
+bool RaidCrossingOwnsHead(GatheringCrossing answer);
+// The crossing moves the family, or has just landed it: ASSEMBLE's wait starts
+// over. Bounded by the budget GatheringCrossingStep is asked with.
+bool RaidCrossingHoldsClock(GatheringCrossing answer);
 
 // THE RAID HEAD'S ASSEMBLE DOOR WALK CAN STALL SILENTLY (#1788). The head's
 // travel aim is claimed once (the pinned once-per-errand "sent to" line) and
@@ -23900,6 +24242,11 @@ bool DungeonMapHeldByAnotherFamily(std::string const& family, unsigned insideMap
 // coordinator in this process already holds.
 unsigned NextCampaignId(unsigned tableNext, std::vector<unsigned> const& heldInProcess);
 
+// DOES A PERSON PLAY THIS RAIDER? A character without a bot AI is played by hand. So
+// is one with a game client that is not the roster's: the family is streamed through
+// clients of its own, everybody else's client has somebody sitting at it.
+bool PlayedByAPerson(bool hasBotAI, bool clientAttached, bool onRoster);
+
 bool RosterCharacterIsSteerable(bool clientAttached, bool inWorld,
                                 bool isBotSession, std::string const& name,
                                 bool requireClient,
@@ -24561,6 +24908,19 @@ struct MailWalkFacts
 // allowance. Then a far walk's own flight leg, which waits for the landing and
 // answers only to the timeout. Then arrival; then the clocks.
 MailWalkState JudgeMailWalk(MailWalkFacts const& facts);
+
+// A WALK ASKED FOR ITS HOLD BACK, after a fight, a flight or an offered flight. A hold
+// is not placed while the walker crosses ground that is not there (HoldGroundStep), and
+// that is not another verb's hold: the walk keeps its row and asks again on the next
+// poll, within the time the row has.
+enum class WalkHoldRetake : std::uint8_t
+{
+    Taken,
+    NotYet,
+    HeldByAnother,
+};
+
+WalkHoldRetake ReadWalkHoldRetake(bool anotherVerbHolds, bool holdStands);
 
 // "walking", "arrived", ... for the result JSON.
 char const* MailWalkStateWord(MailWalkState state);
@@ -25690,6 +26050,11 @@ struct FarWalkFlightFacts
     bool far{false};
     bool askedThisStretch{false};
     bool grouped{false};
+    // A guild seat a raid run walks to its door (wow-overseer ticket 765). It follows
+    // nobody there: the raid's head is on his own way and boards without it, so
+    // the group is no reason to walk a continent. Only the raid's own walk sets
+    // this.
+    bool raidSeat{false};
     float yardsToGo{0.f};
     uint32_t flights{0};
 };
@@ -25727,6 +26092,124 @@ enum class FarFlightLoanStep : std::uint8_t
     Forget,
 };
 FarFlightLoanStep ReadFarFlightLoan(FarFlightLoanFacts const& facts);
+
+// ----------------- a raid's guild seats walk to the door (wow-overseer ticket 765) --
+//
+// Of forty seats only the family's own can be walked by the travel column, which
+// holds the roster and nobody else. The other seats were told to stand still for
+// the whole of ASSEMBLE, so no raid could have more than the family at its door.
+// Such a seat now takes the guild far walk to the staging point. One on another
+// map is named and not walked: its crossing comes later. Every refusal a guild
+// walk meets is asked of it unchanged; only the follower wall and the group's flight rule
+// open, because both speak of a follower and this seat follows nobody yet.
+
+// The row id a raid's walks carry. No row has it, and it is not 0,
+// which is the mark of a crossing's own walk to its berth.
+constexpr uint32_t RAID_SEAT_WALK_ROW = 0xFFFFFFFFu;
+
+// THE RAID'S OWN CAP, so a raid never takes every far walk the realm allows.
+// The dev realm allows twelve; four are left for everybody else. The realm's
+// own ceiling is asked as well.
+constexpr unsigned RAID_SEAT_WALKS_AT_ONCE = 8;
+// Walks one seat gets in one ASSEMBLE, and the deaths after which it is not sent again for the rest of the order.
+constexpr unsigned RAID_SEAT_WALK_TRIES = 3;
+constexpr unsigned RAID_SEAT_WALK_DEATHS = 2;
+// A refused seat, or one whose walk ended short of the door, is asked again
+// after this long, not on the next poll.
+constexpr int64_t RAID_SEAT_ASK_AGAIN_SECONDS = 5 * 60;
+
+// Does the follower wall stand for this character? It opens for a seat of the
+// raid that is assembling, and for nobody else.
+bool FollowerWallStands(bool groupedFollower, bool seatOfThisRaid, RaidRunPhase phase);
+
+// What the run remembers of one guild seat.
+struct RaidSeatWalkMemo
+{
+    unsigned walks{0};
+    unsigned deaths{0};
+    int64_t askAgainAt{0};
+    // The last answer was a refusal, not a walk that ended.
+    bool refused{false};
+    // The last thing said about it, so each answer is said once.
+    std::string said;
+};
+
+enum class RaidSeatWay : std::uint8_t
+{
+    OnItsWay,         // its walk is under way
+    Walk,             // start its walk now
+    WaitsItsTurn,     // the raid or the realm has as many walks as it may
+    WaitsToAskAgain,  // refused or ended short; its clock has not run out
+    WaitsToPass,      // a wall stands that goes by itself (WalkRefusalTransient)
+    Refused,          // a wall stands that does not
+    GivenUp,          // out of tries, or it died too often
+};
+
+struct RaidSeatWayFacts
+{
+    // A person plays it: no bot AI, or a game client on a character that is not
+    // the roster's. Such a seat is not walked and is given no strategy.
+    bool playedByAPerson{false};
+    bool underWay{false};
+    bool onDoorMap{false};
+    // MailWalkGate's answer, "" when no wall stands.
+    char const* wall{""};
+    // FarWalkBudgetGate's answer, "" when the budget allows a walk.
+    char const* budget{""};
+    unsigned raidWalksUnderWay{0};
+    int64_t now{0};
+};
+
+struct RaidSeatWayStep
+{
+    RaidSeatWay way{RaidSeatWay::Refused};
+    // Why, for the seat's one line; "" for a seat on its way or setting off.
+    char const* why{""};
+};
+
+RaidSeatWayStep DecideRaidSeatWay(RaidSeatWayFacts const& facts, RaidSeatWalkMemo const& memo);
+
+// The answer to a wall. A fight, a flight, a logout or another job's hold passes
+// within moments: the seat is asked again on the next poll and ASSEMBLE goes on
+// waiting for it. Any other wall is a refusal, and starts the seat's clock.
+RaidSeatWayStep RaidSeatMeetsWall(char const* wall);
+
+// Is there a line to say about this answer? Every new reason once; a wall that
+// passes only when nothing was said yet, or each fight would bring a line.
+bool RaidSeatAnswerIsNews(RaidSeatWayStep const& step, RaidSeatWalkMemo const& memo);
+
+// Is this flight point one of the door's dead landings?
+bool RaidLandingIsDead(RaidDoor const& door, unsigned node);
+
+namespace RaidSeatRefusal
+{
+constexpr char const* OnlyDeadLanding =
+    "the only flight point near the door it knows lies on the side nobody has arrived from";
+constexpr char const* PlayedByAPerson = "a person plays it, and it is theirs to walk";
+constexpr char const* OtherMap =
+    "it stands on another map, and a raid seat is not walked across the sea yet";
+}  // namespace RaidSeatRefusal
+
+// THE LANDING WALL. A seat too far to walk that knows a dead landing, and no
+// other flight point that would bring it nearer to the door, is not sent: its
+// flight would land there. `otherLandingYards` is the way from the nearest other
+// known flight point to the door, negative when it knows none; `savingYards` is
+// how much nearer a flight has to bring it. "" when it may go.
+char const* RaidSeatLandingWall(float walkYards, bool knowsDeadLanding, float otherLandingYards,
+                                float savingYards);
+
+// Does ASSEMBLE wait for this seat? For one on its way, waiting for its turn or
+// for a wall to pass, and for one that rests between two walks. Not for a
+// refused or given up seat: nothing is bringing it.
+bool RaidSeatIsComing(RaidSeatWay way, RaidSeatWalkMemo const& memo);
+
+// What an answer costs the seat. A start spends a try; a refusal or an end short
+// of the door starts the clock; an arrival gives the tries back, never the deaths.
+void NoteRaidSeatStart(RaidSeatWalkMemo& memo);
+void NoteRaidSeatRefusal(RaidSeatWalkMemo& memo, int64_t now);
+void NoteRaidSeatEnd(RaidSeatWalkMemo& memo, bool arrived, bool died, int64_t now);
+// ASSEMBLE is over: a new one starts with fresh tries. The deaths stay.
+void NoteRaidSeatAssembleEnds(RaidSeatWalkMemo& memo);
 
 // ------------------------------------- a far walk reads its road (2026-10-10) --
 //
@@ -26114,6 +26597,13 @@ uint32_t PointsOutsideTree(uint32_t const (&pointsByTree)[3], uint8_t tree);
 // playerbot deciding its own strategies.
 uint8_t DominantTree(uint32_t const (&pointsByTree)[3]);
 
+// The tree a member is DRESSED for: the roster's own when
+// `specTab` names one, else the tree its points stand in, 255 when neither
+// says. Gear alone asks this. The talent spend and the paid reset read the
+// roster's choice, because points already spent are not a choice to spend
+// more or to pay for a reset.
+uint8_t GearTreeFor(uint8_t specTab, uint32_t const (&pointsByTree)[3]);
+
 enum class RespecStep : uint8_t
 {
     NoTree,        // spec_tab names no tree, so there is nothing to judge against
@@ -26243,6 +26733,15 @@ struct TankPursuitFacts
 };
 
 bool TankMayPursue(TankPursuitFacts const& facts);
+
+// THE TANK STRATEGY IS WHAT CASTS REND, DISARM, TAUNT AND SHIELD BASH (#967).
+// Those four are the melee abilities an open-world hour bucket counts when
+// they fail out of range. Take the strategy off a warrior tank that is in
+// combat in the open world and is not in melee reach of a victim it may
+// attack. A hold, a mount or a missing victim withholds the chase
+// (TankMayPursue) and must not leave the strategy on. An instance map keeps
+// it: the dungeon module holds the tank out of reach on purpose (#1055).
+bool WarriorTankDropsMeleeSpells(TankPursuitFacts const& facts);
 
 // THE NAME A CLASS'S TANK STRATEGY IS LISTED UNDER (#1212). `tank` is what the
 // combat engine is ASKED for, and mod-playerbots resolves it per class: its
@@ -26619,6 +27118,15 @@ struct ExitHearthFacts
     bool doorMapKnown{false};
     uint32_t doorMapId{0};
     uint32_t bindMapId{0};
+    // WHERE THIS MEMBER COMES OUT, WHEN THAT IS NOT WHERE THE DOOR LEADS. The
+    // core sends a dungeon finder group's member back to its own entry point.
+    // Measured on the dev realm 2026-12-23: three members left Dire Maul East,
+    // whose door leads to map 1, and came out on map 0, where the finder had
+    // taken them in. The two left inside, bound on map 0, were refused their
+    // stones for the door's map 1. Read from ExitLandingMapFor. Unknown means
+    // the door's map, and it is not asked while `doorMapKnown` is false.
+    bool ownLandingKnown{false};
+    uint32_t ownLandingMapId{0};
     // HOW LONG THE WALK OUT HAS BEEN FAILING (#1202). The withhold above is a
     // preference for the walk, so it holds only while the walk can still
     // succeed. Past OFF_CONTINENT_HEARTH_AFTER_SECONDS the stone is the only way
@@ -26645,6 +27153,33 @@ struct ExitHearthFacts
     bool landingWithinLeaderWalkRange{true};
 };
 
+// WHERE ONE MEMBER COMES OUT WHEN IT LEAVES THROUGH THE DOOR, as the core
+// decides it for a member of a dungeon finder group that stands in a dungeon:
+// at its entry point, or at its hearthstone's bind when it has none. For
+// everybody else the door's own target counts, and the answer is unknown.
+// Asked on every poll: the entry point is each member's own, and the core
+// empties it when it is used.
+struct ExitLandingFacts
+{
+    bool inFinderGroup{false};
+    bool inDungeon{false};
+    bool entryPointKnown{false};
+    uint32_t entryPointMapId{0};
+    uint32_t bindMapId{0};
+};
+
+struct ExitLandingMap
+{
+    bool known{false};  // false: the map the door leads to
+    uint32_t mapId{0};
+};
+
+ExitLandingMap ExitLandingMapFor(ExitLandingFacts const& facts);
+
+// The map a stone is measured against: the member's own landing map when it is
+// known, the door's otherwise.
+uint32_t ExitComesOutOnMap(ExitHearthFacts const& facts);
+
 // How long a walk out must have failed before a stone bound off the door's
 // continent is let through. The same ten minutes EVACUATION_WALK_BOUND_SECONDS
 // gives a walk, which is the module's measure of a walk that is not coming back.
@@ -26670,7 +27205,7 @@ enum class ExitHearthStep
     StopFirst,   // moving: hold it still this poll, cast on a later one
     Waiting,     // a hearth is in flight, or combat has to end first
     Impossible   // dead, no stone, stone on cooldown, the attempts are spent,
-                 // or the stone is bound off the door's map (#1142)
+                 // or the stone is bound off the map it comes out on (#1142)
 };
 
 // How many casts one episode may ask of one character. A cast that never
@@ -26723,8 +27258,8 @@ bool HearthMovingIsStale(bool splineInFlight, MoveGenerator generator);
 char const* ExitHearthStepWord(ExitHearthStep step);
 
 // Why a member cannot hearth, in the words the log and the timeline use; empty
-// for a member that can, or is not inside. A stone bound off the door's map
-// names both maps and says it is withheld.
+// for a member that can, or is not inside. A stone bound off the map the member
+// comes out on names both maps and says it is withheld.
 // Whether a stone bound off the door's continent is let through anyway. It was
 // true once the walk had failed for OFF_CONTINENT_HEARTH_AFTER_SECONDS or the
 // family had hearthed out (#1202, #1316); it is never true since #1388, which
@@ -26764,8 +27299,9 @@ bool ExitHearthHoldsAdoption(std::vector<ExitHearthStep> const& steps,
 // module owns which step each member takes, including the two-pass landing
 // preflight against the leader, and whether the episode holds adoption.
 
-// One member as read this poll. `facts` carries what is the member's own; the
-// module fills in the door map, the family's hearth state and the landing check.
+// One member as read this poll. `facts` carries what is the member's own, the
+// map it comes out on included; the module fills in the door map, the family's
+// hearth state and the landing check.
 struct ExitMemberReading
 {
     std::string name;
@@ -27891,7 +28427,7 @@ struct WeaponOffer
 // Index of the offer to walk to, or -1. The best item level that beats the
 // worn main hand by at least `minGain` and costs no more than the purse less
 // `reserve`; on a tie the cheaper, then the nearer. An offer that is not
-// `wearable` is never picked.
+// `wearable` is never picked. The first of RankedWeaponOffers' order.
 int ChooseWeaponOffer(std::vector<WeaponOffer> const& offers, uint32_t wornItemLevel,
                       uint64_t purse, uint64_t reserve, uint32_t minGain);
 
@@ -27925,6 +28461,125 @@ struct CarriedWeapon
 std::vector<std::size_t> WeaponsWorthTraining(std::vector<CarriedWeapon> const& carried,
                                               uint32_t level, uint32_t wornMainLevel,
                                               uint32_t wornRangedLevel, uint32_t minGain);
+
+// ------------------ open water in the way is no vendor (#1992) ----------
+//
+// The weapon drive once sent members on shopping walks over open sea, on a
+// straight-line wander that drowned its walker; the pick had read the map,
+// the straight distance and the faction, and never the water between. But the
+// walk it starts is not a straight line either: the bot asks the server for a
+// path leg by leg and goes around hills and walls, so a slope or a house on
+// the straight line refuses nothing. Only OPEN WATER refuses, because water
+// is where a leg cannot detour: the straight line is sampled, and the walk
+// stands down only when deep water runs unbroken across it. What is new here
+// is only the rule over the samples, which candidates a poll pays a read
+// for, and what is remembered about the ones it read: the reads run on the
+// world thread, so a refusal keeps a spawn out of the running for a while
+// instead of planning the same refused walk every poll. The measured walks
+// and the drownings are the ticket's to tell (#1992).
+
+// Every eligible offer, best first: the order ChooseWeaponOffer picks from.
+// The first is ChooseWeaponOffer's own pick; the rest are the order the drive
+// falls back along when the best vendor has open water in the way.
+std::vector<std::size_t> RankedWeaponOffers(std::vector<WeaponOffer> const& offers,
+                                            uint32_t wornItemLevel, uint64_t purse,
+                                            uint64_t reserve, uint32_t minGain);
+
+// One remembered route refusal, keyed by the spawn it was read against. (x, y)
+// is where the reader stood when it read this: a refusal is about the straight
+// walk FROM THAT PLACE, and a member that has moved away from it asks again.
+struct VendorRouteRefusal
+{
+    uint32_t spawnId{0};
+    int64_t refusedUntil{0};   // epoch seconds
+    float x{0.f};              // where the reader stood when it read this
+    float y{0.f};
+};
+
+// What a route read came back as for one candidate. Unasked is a candidate
+// this poll did not pay a read for - over the budget, or one a refusal
+// already answers - and it never wins the pick: walking blind is what sent
+// the member into the sea.
+enum class VendorRouteVerdict : std::uint8_t
+{
+    Reached,   // no open water in the way: the walk may start to it
+    Refused,   // open water runs unbroken across the straight line
+    Unasked,   // this poll paid no read for this candidate
+};
+
+// How long a refusal keeps a spawn out of the running. Half the item bench's
+// hour: long enough that a refused walk is never re-planned inside one
+// shopping errand, short enough that a wrong refusal - a water body misread
+// one day, a spawn that moved - retires a vendor for half an hour at most,
+// not for the session.
+constexpr uint32_t VENDOR_ROUTE_REFUSAL_SECONDS = 1800;
+
+// How far the reader may have drifted from where a refusal was read before
+// the refusal stops speaking for it: the water the refusal refuses is the
+// straight line from where the reader stood, and a member that has walked
+// away from that place is asking about a different line.
+constexpr float VENDOR_ROUTE_REFUSAL_STALE_YARDS = 60.f;
+
+// How many route reads one poll pays for, per member. Three is the few best:
+// the reads are on the world thread, and with the refusals remembered a
+// member's neighbourhood is fully verdicted after a poll or two, after which
+// a poll pays nothing.
+constexpr std::size_t VENDOR_ROUTE_PROBES_PER_POLL = 3;
+
+// THE OPEN-WATER RULE'S OWN NUMBERS. A walk shorter than the ask line is
+// never asked at all - the towns these walks mostly run through are small.
+// Beyond it the straight line is sampled at the sample stride, a sample is
+// deep water where the terrain's liquid level stands more than the deep
+// margin over its own ground, and the walk is refused only when deep water
+// runs UNBROKEN for the open-water length: a river, a harbour edge or a
+// small lake does not refuse a walk.
+constexpr float VENDOR_ROUTE_ASK_YARDS = 250.f;
+constexpr float VENDOR_ROUTE_SAMPLE_YARDS = 25.f;
+constexpr float VENDOR_ROUTE_DEEP_YARDS = 5.f;
+constexpr float VENDOR_ROUTE_OPEN_WATER_YARDS = 150.f;
+
+// One straight-line sample the adapter reads from the map's own terrain
+// (Map::GetGridHeight and Map::GetWaterLevel at the pin: two readings that
+// need no height to start from). Each height comes with whether the map
+// measured it at all; a sample nothing could measure is not water.
+struct VendorWaterSample
+{
+    float terrainZ{0.f};            // the ground's own height, where measured
+    float liquidZ{0.f};             // the liquid's level over it, where measured
+    bool terrainMeasured{false};
+    bool liquidMeasured{false};
+};
+
+// TRUE WHEN OPEN WATER LIES ACROSS THE STRAIGHT LINE. `straightYards` is the
+// walk's straight length and `samples` the line read at
+// VENDOR_ROUTE_SAMPLE_YARDS apart, in walk order. A walk under
+// VENDOR_ROUTE_ASK_YARDS is never asked; a sample is deep water when measured
+// liquid stands more than VENDOR_ROUTE_DEEP_YARDS over measured terrain; the
+// refusal is VENDOR_ROUTE_OPEN_WATER_YARDS of unbroken deep water. Hills,
+// walls, shallow water, rivers, small lakes and stretches the map cannot
+// measure all let the walk go - the legs go around the first two, and the
+// rest are not wide enough to drown in.
+bool VendorWalkCrossesOpenWater(float straightYards,
+                                std::vector<VendorWaterSample> const& samples);
+
+// The candidates worth a route read this poll, best candidate first.
+// `candidates` are already in the order the caller would try them; the
+// returned values index that order. One try per spawn (a spawn with two
+// offers on it is read once, at its best candidate). A spawn a refusal still
+// holds - not expired, and read within VENDOR_ROUTE_REFUSAL_STALE_YARDS of
+// where the reader stands now - is skipped without a read; anything else is
+// read, until `maxProbes` reads are owed.
+std::vector<std::size_t> VendorRouteProbes(std::size_t candidateCount,
+                                           std::vector<uint32_t> const& spawnOfCandidate,
+                                           std::vector<VendorRouteRefusal> const& refusals,
+                                           int64_t now, float readerX, float readerY,
+                                           std::size_t maxProbes);
+
+// The candidate the walk may start to: the first, in the caller's own order,
+// whose verdict is Reached. A candidate the read refused loses to everything
+// behind it however much nearer it stands, an Unasked one is never walked to
+// blind, and when nothing was reached there is no walk.
+int ChooseReachedCandidate(std::vector<VendorRouteVerdict> const& verdictOfCandidate);
 
 // Drop marks older than `minutes` before `now`.
 void PruneGuildDeathMarks(std::vector<GuildDeathMark>& marks, int64_t now, uint32_t minutes);
@@ -27976,8 +28631,8 @@ bool SpawnStandsNow(int32_t gameEvent, bool eventActive);
 //
 // A GROUP OF PLAYERS WAITING IN A CITY WALKS TO THE TRAINERS TOGETHER. The
 // head keeps the lead and walks the family to one member's trainer at a time;
-// living roster members on the same map are included even when they are still
-// catching up, and whoever stands there with a learn that trainer teaches buys
+// living roster members on the same map are included while they are still
+// catching up, up to TRAINING_STOP_TOGETHER_YARDS, and whoever stands there with a learn that trainer teaches buys
 // it (TrainOnArrival, the same purchase a learn trip ends in).
 //
 // BOUNDED, NEVER A CANCELLATION. A stop runs only while the campaign is
@@ -28021,6 +28676,21 @@ constexpr uint32_t CLASS_LEARN_MAX_PASSES = 12;
 // A NEWLY STARTED CAMPAIGN RUN WAITS THIS LONG FOR THE TRAINING STOP.
 constexpr uint32_t TRAINING_STOP_RUN_HOLD_SECONDS = 20 * 60;
 
+// HOW FAR FROM THE HEAD A MEMBER MAY STAND AND STILL BE WALKED FOR. On the
+// head's map was the whole question, and a map is a continent: a questing head
+// was walked 2,329 yards off its bank trip to the class trainer of a member
+// 14,093 yards away, waited there for it, and was aimed there three more times.
+// The follow drive's own line for a follower that is stranded and no longer
+// following (FOLLOW_CATCH_UP_YARDS in mod_overseer.cpp, held equal there).
+constexpr float TRAINING_STOP_TOGETHER_YARDS = 500.f;
+
+// HOW LONG A TOWN ERRAND KEEPS THE COLUMN WHILE BAG ROOM HOLDS THE FAMILY, from
+// the first poll the stop yielded to it. That errand is what makes the room.
+// Bounded, because a stop that waited for an empty column without end never had
+// a turn (2026-09-29): as long as one stop may run, like the wait for a quest
+// objective.
+constexpr uint32_t TRAINING_STOP_BAG_ERRAND_SECONDS = 15 * 60;
+
 struct TrainingStopMember
 {
     std::string name;
@@ -28029,7 +28699,10 @@ struct TrainingStopMember
     // that it has the gold for (2026-09-29). A class spell is a learn too: with
     // Overseer.Train.Factory off nothing else buys one for the family.
     uint32_t classSpells{0};
-    bool onHeadMap{false};     // alive and on the head's map; followers may still be catching up
+    bool onHeadMap{false};     // alive and on the head's map
+    // How far the member stands from the head, or below zero when that was not
+    // measured (it is on another map).
+    float headYards{-1.f};
     // How far the head stands from the nearest trainer that teaches this
     // member its learn, or below zero when no trainer on the map does.
     float trainerYards{-1.f};
@@ -28039,6 +28712,10 @@ struct TrainingStopMember
 // Does the member have anything a trainer could sell it: a profession or a
 // class spell it can pay for?
 bool TrainingStopWants(TrainingStopMember const& member);
+
+// Is the member with the head, so that a walk of the head's brings it along: on
+// its map and within TRAINING_STOP_TOGETHER_YARDS. Unmeasured is not.
+bool TrainingStopMemberIsThere(TrainingStopMember const& member);
 
 struct TrainingStopFacts
 {
@@ -28059,6 +28736,9 @@ struct TrainingStopFacts
     // auctioneer errand's, and a stop that waited for an empty column never had
     // a turn (2026-09-29).
     bool columnPreemptible{false};
+    // How long the stop has yielded to such an errand while bag room holds the
+    // family (TrainingStopBagErrandSince).
+    uint32_t bagErrandSeconds{0};
     // How long the last stop asked to rest (TrainingStopRestSeconds).
     uint32_t restSeconds{TRAINING_STOP_REST_SECONDS};
     // Seconds since this stop's first leg, or 0 when no stop is open.
@@ -28083,6 +28763,7 @@ enum class TrainingStopStep : uint8_t
     Resting,          // the last stop ended less than TRAINING_STOP_REST_SECONDS ago
     SpentItsTime,     // this stop has run TRAINING_STOP_MAX_SECONDS
     NobodyOnHeadMap,    // every member with a learn is on another map or unavailable
+    NobodyWithHead,     // those on the head's map are past TRAINING_STOP_TOGETHER_YARDS
     NoTrainerInTown,  // every learn's trainer is past TrainingStopReach, or on no spawn
     QuestObjectiveOpen,  // a questing head finishes the objective it is partway through first
     ColumnTaken,      // an errand the stop may not take holds the head's travel column
@@ -28108,6 +28789,15 @@ float TrainingStopReach(TrainingStopFacts const& facts);
 // member use cannot hold the stop.
 TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
                                     std::vector<TrainingStopMember> const& members);
+
+// Does the stop leave the column to a town errand it could take, because bag
+// room holds the family: for TRAINING_STOP_BAG_ERRAND_SECONDS.
+bool TrainingStopYieldsToBagErrand(TrainingStopFacts const& facts);
+
+// When that wait began, after a poll that answered `step`, or 0 when there is
+// none. A leg that claims the column ends it too, which the caller writes.
+std::int64_t TrainingStopBagErrandSince(std::int64_t since, std::int64_t now, TrainingStopStep step,
+                                        TrainingStopFacts const& facts);
 
 // Is a leg's result a failure to try again: the member's trainer offered
 // spells (`offered` > 0) and none was learned, with tries left in this stop.
@@ -29167,6 +29857,7 @@ bool ArmingHeldForKeyHolder(bool outside, std::time_t heldSeconds);
 // and role, and a `guild` row carries its pick here:
 //
 //   finder-run <keyword> <healer> <dps> <dps> <dps>
+//              [pug <name>] [carry <member>] [stay <member>]
 //
 // with the row's target as the tank, who leads. The keyword is a portal row's
 // (FindDungeonPortal), so the finder's own entry for that door is the one the
@@ -29175,7 +29866,8 @@ bool ArmingHeldForKeyHolder(bool outside, std::time_t heldSeconds);
 // other four follow it and mod-dungeon-clear takes its `dc on`, joins the
 // finder with each member's seat as its role, accepts the proposal, and reads
 // the run back until it is over. Nothing is granted and nobody is moved by
-// this module: the finder's own teleport takes the group in and out.
+// this module: the finder's own teleport takes the group in and, except a
+// cleared run that names a member to stay, out.
 constexpr char GUILD_FINDER_VERB[] = "finder-run";
 constexpr unsigned GUILD_FINDER_GROUP_SIZE = 5;
 // A run nobody ends is ended here. A careful group rests between every pull,
@@ -29271,6 +29963,10 @@ GuildRunRecoveryStep GuildRunRecoveryNext(GuildRunRecoveryFacts const& facts);
 // only member who need not be in the guild; it must be on the guild's side.
 constexpr char GUILD_FINDER_PUG_WORD[] = "pug";
 constexpr unsigned GUILD_FINDER_MAX_PUGS = 4;
+// A member the row names to stay, after the six-word head, the way a pug or
+// a carry is named. A cleared run that names one disbands in place
+// (GuildRunDepartureOf). A row without the word names nobody.
+constexpr char GUILD_FINDER_STAY_WORD[] = "stay";
 
 enum class GuildFinderRefusal : std::uint8_t
 {
@@ -29295,7 +29991,33 @@ struct GuildFinderRequest
     std::vector<std::string> pugs;
     // Optional non-tank passenger; names are compared without case.
     std::string carried;
+    // Members the row names to stay when a cleared run ends. Empty when the
+    // row has no stay pair. Names are compared without case, as the pugs are.
+    std::vector<std::string> stay;
 };
+
+// HOW A FINISHED GUILD FINDER RUN LEAVES. The finder's teleport out puts each
+// member back where it queued. A cleared run whose row names a member to stay
+// disbands the group instead, and nobody is teleported out: the core then
+// gives the members its usual minute and puts them at the graveyard nearest
+// the dungeon. A run that names nobody, a wipe and a run that is given up
+// still leave by the teleport. Any end that is not a clear does too.
+enum class GuildRunDeparture : std::uint8_t
+{
+    TeleportOut,
+    DisbandInPlace,
+};
+
+struct GuildRunDepartureFacts
+{
+    // The run is ending cleared: every boss is down, or the finder says the
+    // dungeon is finished. A wipe, an abandon, a stall and a timeout are not.
+    bool cleared{false};
+    // The row named at least one member to stay.
+    bool namesStay{false};
+};
+
+GuildRunDeparture GuildRunDepartureOf(GuildRunDepartureFacts const& facts);
 
 // Is `name` one of the request's pugs (names compare without case, as the
 // core's own lookups do).
@@ -33519,6 +34241,11 @@ enum class BossKillBasis
 
 BossKillBasis ClassifyBossKill(bool inDungeon, bool encounterCredit, bool dungeonBossFlag);
 
+// Whose boss kill is recorded: a roster character's, and a story guild
+// member's, whose guild runs would otherwise count bosses no row names
+// (#1993). A stranger's is not.
+bool ShouldRecordBossKill(ItemStoryWho killer);
+
 // "encounter Mr. Smite", or "dungeon boss flag".
 std::string BossKillDetail(BossKillBasis basis, std::string const& encounterName);
 
@@ -34204,6 +34931,13 @@ struct WalkwaySearchTarget
 };
 WalkwaySearchTarget WalkwaySearchTargetFor(float fromX, float fromY, float aimX, float aimY,
                                            float aimZ);
+
+// Is the walkway asked before a surveyed route here? Yes for an aim on it, once
+// the walker is within SEARCH_REACH_YARDS of Lothos, where the search aims at
+// him. The survey takes that aim for the Blackrock Depths door and joins its
+// corridor, which passes over his walkway on the upper ring and leads on.
+bool WalkwayComesBeforeRoute(std::uint32_t mapId, float aimX, float aimY, float aimZ, float fromX,
+                             float fromY);
 
 // Why a walkway search found no route, for the log line that says so (#1557).
 // The arguments are findPath's failure and its DT_OUT_OF_NODES and

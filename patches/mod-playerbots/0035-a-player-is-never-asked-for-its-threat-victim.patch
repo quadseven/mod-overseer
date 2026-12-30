@@ -1,0 +1,62 @@
+Subject: [PATCH] playerbots: never ask a player's threat list for its victim
+
+WHY THIS PATCH EXISTS
+
+mod-overseer#2011. The worldserver ended by itself on
+`ASSERTION FAILED ... _owner->ToCreature()`. In the pinned core
+ThreatManager::GetCurrentVictim runs UpdateVictim when it holds no victim, and
+that ends in ProcessAIUpdates, which asserts that the owner is a creature. A
+player holds no victim, so the question ends the server at once.
+
+Two places in this module ask it of any target:
+
+  1. MovementAction::Flee, of the unit the bot flees from.
+  2. FindTargetForTankStrategy::CheckAttacker, of each attacker a tank weighs.
+
+Both can be a player.
+
+WHAT IT CHANGES
+
+Both ask CanHaveThreatList first and otherwise read GetVictim, which every unit
+has. For a creature with a threat list nothing changes.
+
+WHAT WOULD LET THIS PATCH BE DELETED
+
+A pin that carries upstream's own guard: mod-playerbots master has the same two
+lines.
+
+APPLIES TO
+
+    mod-playerbots @ 40884e9c135c1daf27ffd894a6047502a5701130
+    src/Ai/Base/Actions/MovementActions.cpp, MovementAction::Flee
+    src/Ai/Base/Value/TankTargetValue.cpp, FindTargetForTankStrategy
+
+diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
+index 580811b..995c38a 100644
+--- a/src/Ai/Base/Actions/MovementActions.cpp
++++ b/src/Ai/Base/Actions/MovementActions.cpp
+@@ -1414,7 +1414,9 @@ bool MovementAction::Flee(Unit* target)
+         }
+     }
+ 
+-    Unit* currentVictim = target->GetThreatMgr().GetCurrentVictim();
++    // Only a creature has a threat list; asked of a player, the core asserts and the server ends.
++    Unit* currentVictim =
++        target->CanHaveThreatList() ? target->GetThreatMgr().GetCurrentVictim() : target->GetVictim();
+     if (currentVictim && currentVictim == bot)  // bot is target - try to flee to tank or master
+     {
+         if (Group* group = bot->GetGroup())
+diff --git a/src/Ai/Base/Value/TankTargetValue.cpp b/src/Ai/Base/Value/TankTargetValue.cpp
+index 7b16015..f55cf13 100644
+--- a/src/Ai/Base/Value/TankTargetValue.cpp
++++ b/src/Ai/Base/Value/TankTargetValue.cpp
+@@ -30,7 +30,8 @@ public:
+             result = creature;
+         }
+         // neglect if victim is main tank, or no victim (for untauntable target)
+-        if (Unit* victim = threatMgr->GetCurrentVictim())
++        // Only a creature has a threat list; asked of a player, the core asserts and the server ends.
++        if (Unit* victim = threatMgr->CanHaveThreatList() ? threatMgr->GetCurrentVictim() : creature->GetVictim())
+         {
+             if (victim->ToPlayer() && PlayerbotAI::IsMainTank(victim->ToPlayer()))
+                 return;
