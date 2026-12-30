@@ -32265,19 +32265,26 @@ float WayYards(std::vector<MailWalkPoint> const& way)
     return yards;
 }
 
-std::vector<MailWalkPoint> SpireDoorWayBook::Ahead(
-    std::string const& name, MailWalkPoint at, MailWalkPoint aim, std::int64_t nowSeconds,
+std::vector<MailWalkPoint> SpireDoorWayBook::Ahead(std::string const& name, MailWalkPoint at,
+                                                   MailWalkPoint aim) const
+{
+    auto const found = _kept.find(name);
+    if (found == _kept.end())
+        return {};
+    MailWalkPoint const& to = found->second.aim;
+    if (std::hypot(to.x - aim.x, to.y - aim.y, to.z - aim.z) > SpireDoorSearch::SAME_AIM_YARDS)
+        return {};
+    return RestOfWay(found->second.way, at);
+}
+
+std::vector<MailWalkPoint> SpireDoorWayBook::Search(
+    std::string const& name, MailWalkPoint aim, std::int64_t nowSeconds,
     std::function<std::vector<MailWalkPoint>()> const& search)
 {
     namespace S = SpireDoorSearch;
     Kept& kept = _kept[name];
-    if (std::hypot(kept.aim.x - aim.x, kept.aim.y - aim.y, kept.aim.z - aim.z) <= S::SAME_AIM_YARDS)
-    {
-        std::vector<MailWalkPoint> rest = RestOfWay(kept.way, at);
-        if (!rest.empty())
-            return rest;
-    }
-    if (nowSeconds <= _lastSearch || nowSeconds - kept.searchedAt < S::AGAIN_SECONDS)
+    std::int64_t const pause = kept.way.empty() ? S::AGAIN_AFTER_NONE_SECONDS : S::AGAIN_SECONDS;
+    if (nowSeconds <= _lastSearch || nowSeconds - kept.searchedAt < pause)
         return {};
     _lastSearch = nowSeconds;
     kept.searchedAt = nowSeconds;

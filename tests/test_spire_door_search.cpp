@@ -7,6 +7,7 @@
 // reading the source: no test outside the server can walk its navmesh.
 #include "overseer_decisions.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -99,39 +100,85 @@ void TheRestOfAWay()
                                                  {30.f, 40.f, 12.f}}) - 62.f) < 0.01f);
 }
 
+// What the adapter does for a walker on one poll, `corePath` being the core's word.
+std::vector<MailWalkPoint> Poll(OverseerDecisions::SpireDoorWayBook& book, std::string const& name,
+                                MailWalkPoint at, MailWalkPoint aim, long now, bool corePath,
+                                std::vector<MailWalkPoint> const& found, int& searches)
+{
+    std::vector<MailWalkPoint> const kept = book.Ahead(name, at, aim);
+    if (!kept.empty() || corePath)
+        return kept;
+    return book.Search(name, aim, now,
+                       [&]
+                       {
+                           ++searches;
+                           return found;
+                       });
+}
+
 void AFoundWayIsKept()
 {
     OverseerDecisions::SpireDoorWayBook book;
     MailWalkPoint const aim = RAMP.back();
     int searches = 0;
-    auto const found = [&searches] { ++searches; return RAMP; };
-    auto const none = [&searches] { ++searches; return std::vector<MailWalkPoint>{}; };
+    auto const zug = [&](MailWalkPoint at, MailWalkPoint to, long now)
+    { return Poll(book, "Zug", at, to, now, false, RAMP, searches); };
 
-    Check("the first look searches", book.Ahead("Zug", {0.f, 0.f, 0.f}, aim, 1000, found).size() == 4);
+    Check("nothing is known before a search", book.Ahead("Zug", {0.f, 0.f, 0.f}, aim).empty());
+    Check("the first look searches", zug({0.f, 0.f, 0.f}, aim, 1000).size() == 4);
     for (int i = 1; i <= 90; ++i)
         Check("a walker that stays on its way is answered from it",
-              !book.Ahead("Zug", {float(i), 0.f, 0.f}, aim, 1000 + i * 3, found).empty());
+              !zug({float(i), 0.f, 0.f}, aim, 1000 + i * 3).empty());
     Check("and nothing was searched for that", searches == 1);
-
     Check("a walker off its way is searched for again",
-          !book.Ahead("Zug", {50.f, -40.f, 0.f}, aim, 2000, found).empty() && searches == 2);
+          !zug({50.f, -40.f, 0.f}, aim, 2000).empty() && searches == 2);
+    Check("but not twice within its pause",
+          zug({50.f, -80.f, 0.f}, aim, 2009).empty() && searches == 2);
     Check("another aim is another way",
-          !book.Ahead("Zug", {50.f, 0.f, 0.f}, {0.f, 90.f, 0.f}, 3000, found).empty() &&
-              searches == 3);
+          !zug({50.f, 0.f, 0.f}, {0.f, 90.f, 0.f}, 3000).empty() && searches == 3);
 
     searches = 0;
-    Check("no way is no answer", book.Ahead("Grug", {0.f, 0.f, 0.f}, aim, 4000, none).empty());
-    book.Ahead("Grug", {0.f, 0.f, 0.f}, aim, 4009, none);
-    Check("a search that found none is not repeated at once", searches == 1);
-    book.Ahead("Grug", {0.f, 0.f, 0.f}, aim, 4010, none);
-    Check("but after its pause", searches == 2);
+    auto const grug = [&](long now)
+    { return Poll(book, "Grug", {0.f, 0.f, 0.f}, aim, now, false, {}, searches); };
+    Check("no way is no answer", grug(4000).empty() && searches == 1);
+    grug(4059);
+    Check("a search that found none waits long", searches == 1);
+    grug(4060);
+    Check("and is made again after that", searches == 2);
+}
 
-    searches = 0;
-    for (char const* name : {"Oogway", "Ugluk", "Zugzug"})
-        book.Ahead(name, {0.f, 0.f, 0.f}, aim, 5000, found);
-    Check("one poll pays for one search, whoever asks", searches == 1);
-    Check("the next has its turn a second later",
-          !book.Ahead("Ugluk", {0.f, 0.f, 0.f}, aim, 5001, found).empty() && searches == 2);
+// Ten seats polled in the same second, every five seconds: three the core has a
+// path for, two without any way, and behind them five with one.
+void EverySeatHasItsTurn()
+{
+    OverseerDecisions::SpireDoorWayBook book;
+    MailWalkPoint const aim = RAMP.back(), foot{0.f, 0.f, 0.f};
+    char const* const seats[] = {"Zug",   "Grug",   "Bork", "Oogway", "Ugluk",
+                                 "Zugzug", "Thrag", "Mog",  "Krull",  "Drog"};
+    int searches = 0, most = 0;
+    long lastFirstAnswer = 0;
+    bool answered[10] = {};
+    for (long now = 1000; now <= 1300; now += 5)
+    {
+        int const before = searches;
+        for (int i = 0; i < 10; ++i)
+        {
+            bool const has = !Poll(book, seats[i], foot, aim, now, i < 3,
+                                   i < 5 ? std::vector<MailWalkPoint>{} : RAMP, searches)
+                                  .empty();
+            if (has && !answered[i])
+            {
+                answered[i] = true;
+                lastFirstAnswer = now - 1000;
+            }
+            Check("a seat keeps the way it was given", has == answered[i]);
+        }
+        most = std::max(most, searches - before);
+    }
+    Check("one poll pays for one search, whoever asks", most == 1);
+    for (int i = 0; i < 10; ++i)
+        Check("every seat with a way has it, and no other", answered[i] == (i >= 5));
+    Check("the last of them within 40 seconds", lastFirstAnswer <= 40);
 }
 
 // The half path of the core's from the far side ends here: 15 yards from the door,
@@ -155,7 +202,7 @@ void TheAdapterAsksIt()
     std::string const source{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
     std::string const step =
         Between(source, "static bool GroundedStep(Player* bot", "// 2. AND OTHERWISE A SHORT STEP");
-    std::string::size_type const wide = step.find("SpireDoorWay(bot, wx, wy, wz);");
+    std::string::size_type const wide = step.find("SpireDoorWay(bot, wx, wy, wz, coreHasIt);");
     std::string::size_type const guard = step.find("if (!halfPathOnly)\n        {");
     std::string::size_type const stock = step.find("if (NavmeshRoutes(bot, wx, wy, wz))");
     std::string::size_type const leg = step.find("if (NavmeshWalkingLeg(bot,");
@@ -163,13 +210,17 @@ void TheAdapterAsksIt()
     Check("the way found is asked first", wide != std::string::npos && wide < guard);
     Check("both rules that take a half path have no turn where there is only that",
           guard < stock && stock < leg && leg < after && after != std::string::npos &&
-              Has(step, "halfPathOnly = !way.empty() || !StockPathWalks(bot, wx, wy, wz);"));
+              Has(step, "halfPathOnly = !coreHasIt;"));
 
-    std::string const way = Between(source, "SpireDoorWay(Player* bot, float x,",
+    std::string const way = Between(source, "> SpireDoorWay(Player* bot, float x,",
                                     "THE WAY ROUND AN OBSTACLE (#316)");
-    Check("every search goes through the book", Has(way, "return book.Ahead("));
-    Check("no wide search where the core has a whole path",
-          way.find("if (StockPathWalks(bot, x, y, z))") < way.find("MoltenCoreWalkwayLeg("));
+    std::string::size_type const kept = way.find("KeptSpireDoorWay(bot, x, y, z);");
+    std::string::size_type const core = way.find("coreHasIt = StockPathWalks(bot, x, y, z);\n"
+                                                 "        if (coreHasIt)\n            return {};");
+    std::string::size_type const turn = way.find("SpireDoorWays().Search(");
+    Check("the kept way first, then the core's word, and only then a turn",
+          kept < core && core < turn && turn < way.find("MoltenCoreWalkwayLeg(") &&
+              turn != std::string::npos);
 
     std::string const search = Between(
         source, "static MoltenCoreWalkwayLegResult MoltenCoreWalkwayLeg(", "static bool WalkwayHeldStep(");
@@ -183,6 +234,8 @@ void TheAdapterAsksIt()
               Has(left, "SpireDoorWay(member,"));
     std::string const read =
         Between(source, "static void ReadDoorWay(", "static void GiveRaidWalkMoreTime(");
+    Check("reading it never searches",
+          Has(read, "KeptSpireDoorWay(member,") && !Has(read, " SpireDoorWay("));
     Check("a seat on it is read along it, and its clock is cut from it once",
           Has(read, "ev.nowYards = way;") && Has(read, "if (!ev.doorWayClockSet)"));
     Check("the raid seat's poll reads it", Has(source, "ReadDoorWay(bot, ev);"));
@@ -195,6 +248,7 @@ int main()
     WhichAims();
     TheRestOfAWay();
     AFoundWayIsKept();
+    EverySeatHasItsTurn();
     TheLedgeBesideTheDoorIsNoRoad();
     TheAdapterAsksIt();
     if (!failures)

@@ -132,11 +132,12 @@ MoltenCoreWalkwayLegResult MoltenCoreWalkwayLeg(Player *, WorldPosition const &,
 }
 // The wide search to the Upper Spire door reads the same navmesh (#2058): its
 // answer, and whether the step along it held, are readings here.
-bool StockPathWalks(Player *, float, float, float) { return false; }
 std::vector<OverseerDecisions::MailWalkPoint> doorWay;
 bool doorStepHolds = true;
 std::vector<OverseerDecisions::MailWalkPoint> SpireDoorWay(Player *, float,
-                                                           float, float) {
+                                                           float, float,
+                                                           bool &coreHasIt) {
+  coreHasIt = false;
   return doorWay;
 }
 bool WalkwayHeldStep(Player *,

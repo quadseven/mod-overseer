@@ -26056,33 +26056,52 @@ private:
         return held;
     }
 
-    // THE WAY TO THE UPPER SPIRE DOOR WHERE THE CORE HAS NO WHOLE PATH (#2058), from
-    // the character's own place; empty where the core has one, where the wide search
-    // does not serve, or while none is known. The book says when a search is due.
-    static std::vector<OverseerDecisions::MailWalkPoint> SpireDoorWay(Player* bot, float x,
-                                                                      float y, float z)
+    // One per thread, like the walkway's query: a character is updated on one.
+    static OverseerDecisions::SpireDoorWayBook& SpireDoorWays()
+    {
+        thread_local OverseerDecisions::SpireDoorWayBook book;
+        return book;
+    }
+
+    // The rest of the way to the Upper Spire door this character is on (#2058), empty
+    // when it is on none. It never searches.
+    static std::vector<OverseerDecisions::MailWalkPoint> KeptSpireDoorWay(Player* bot, float x,
+                                                                          float y, float z)
     {
         if (!OverseerDecisions::SpireDoorSearchServes(bot->GetMapId(), x, y, z,
                                                       bot->GetPositionX(), bot->GetPositionY()))
             return {};
-        thread_local OverseerDecisions::SpireDoorWayBook book;
-        return book.Ahead(
+        return SpireDoorWays().Ahead(
             bot->GetName(), {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
-            {x, y, z}, static_cast<std::int64_t>(std::time(nullptr)),
+            {x, y, z});
+    }
+
+    // THE WAY TO THE UPPER SPIRE DOOR WHERE THE CORE HAS NO WHOLE PATH (#2058), from
+    // the character's own place: the kept one, or a new one when a search is due. The
+    // core is asked before the book, so a character it has a whole path for, said in
+    // `coreHasIt`, takes no other's turn.
+    static std::vector<OverseerDecisions::MailWalkPoint> SpireDoorWay(Player* bot, float x,
+                                                                      float y, float z,
+                                                                      bool& coreHasIt)
+    {
+        coreHasIt = false;
+        if (!OverseerDecisions::SpireDoorSearchServes(bot->GetMapId(), x, y, z,
+                                                      bot->GetPositionX(), bot->GetPositionY()))
+            return {};
+        std::vector<OverseerDecisions::MailWalkPoint> kept = KeptSpireDoorWay(bot, x, y, z);
+        if (!kept.empty())
+            return kept;
+        coreHasIt = StockPathWalks(bot, x, y, z);
+        if (coreHasIt)
+            return {};
+        return SpireDoorWays().Search(
+            bot->GetName(), {x, y, z}, static_cast<std::int64_t>(std::time(nullptr)),
             [bot, x, y, z]() {
                 std::vector<OverseerDecisions::MailWalkPoint> way;
-                if (StockPathWalks(bot, x, y, z))
-                    return way;
                 WorldPosition unused;
                 bool const found =
                     MoltenCoreWalkwayLeg(bot, WorldPosition(bot->GetMapId(), x, y, z), unused,
                                          &way) == MoltenCoreWalkwayLegResult::Ready;
-                thread_local std::map<std::string, std::time_t> said;
-                std::time_t const now = std::time(nullptr);
-                std::time_t& last = said[bot->GetName()];
-                if (now - last < 60)
-                    return way;
-                last = now;
                 LOG_INFO("module.overseer",
                          "overseer: '{}' at ({:.1f}, {:.1f}, {:.1f}) has no whole path of the "
                          "core's to the Upper Spire door; the wide search {} ({:.0f} yards) (#2058)",
@@ -28545,9 +28564,10 @@ private:
             OverseerDecisions::SpireDoorSearchServes(want.GetMapId(), wx, wy, wz,
                                                      bot->GetPositionX(), bot->GetPositionY()))
         {
+            bool coreHasIt = false;
             std::vector<OverseerDecisions::MailWalkPoint> const way =
-                SpireDoorWay(bot, wx, wy, wz);
-            halfPathOnly = !way.empty() || !StockPathWalks(bot, wx, wy, wz);
+                SpireDoorWay(bot, wx, wy, wz, coreHasIt);
+            halfPathOnly = !coreHasIt;
             float stepYards = OverseerDecisions::WalkwayStepYards(way);
             float footing = 0.f;
             OverseerDecisions::FirstLegPick pick;
@@ -93830,8 +93850,9 @@ private:
             if (whole > 0.f)
                 return whole;
             // Round the Spire door the core has none where there is a way (#2058).
+            bool coreHasIt = false;
             float const wide = OverseerDecisions::WayYards(
-                SpireDoorWay(member, ev.boxX, ev.boxY, ev.boxZ));
+                SpireDoorWay(member, ev.boxX, ev.boxY, ev.boxZ, coreHasIt));
             return wide > 0.f ? wide : -1.f;
         }
         std::size_t const at = std::min<std::size_t>(ev.travel.routeCursor.at, road.size() - 1);
@@ -93847,7 +93868,7 @@ private:
     static void ReadDoorWay(Player* member, MailWalkEvidence& ev)
     {
         namespace D = OverseerDecisions;
-        float const way = D::WayYards(SpireDoorWay(member, ev.boxX, ev.boxY, ev.boxZ));
+        float const way = D::WayYards(KeptSpireDoorWay(member, ev.boxX, ev.boxY, ev.boxZ));
         bool const on = way > 0.f;
         if (on)
         {

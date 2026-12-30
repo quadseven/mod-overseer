@@ -35440,8 +35440,10 @@ constexpr float REACH_YARDS = 500.f;
 constexpr float ON_WAY_YARDS = 6.f;
 // An aim that moved less than this is the same aim.
 constexpr float SAME_AIM_YARDS = 5.f;
-// The least time between two searches for one walker.
+// The least time between two searches for one walker, and after one that found
+// none. The second is long, so walkers without a way leave the turns to others.
 constexpr std::int64_t AGAIN_SECONDS = 10;
+constexpr std::int64_t AGAIN_AFTER_NONE_SECONDS = 60;
 }  // namespace SpireDoorSearch
 
 // Is the wide search asked for a walk from (fromX, fromY) to this aim: the aim is
@@ -35457,16 +35459,21 @@ std::vector<MailWalkPoint> RestOfWay(std::vector<MailWalkPoint> const& way, Mail
 // The length of a way along its corners, in yards.
 float WayYards(std::vector<MailWalkPoint> const& way);
 
-// THE WAYS TO THE SPIRE DOOR THAT WERE FOUND, one per walker. A walker on its kept
-// way is answered from it. `search` is asked only when there is none, at most once
-// in AGAIN_SECONDS for one walker and once a second for all of them together, so
-// one poll never pays for two. An empty answer means "none known now".
+// THE WAYS TO THE SPIRE DOOR THAT WERE FOUND, one per walker.
 class SpireDoorWayBook
 {
 public:
-    std::vector<MailWalkPoint> Ahead(std::string const& name, MailWalkPoint at, MailWalkPoint aim,
-                                     std::int64_t nowSeconds,
-                                     std::function<std::vector<MailWalkPoint>()> const& search);
+    // What is left of the walker's kept way to this aim; empty when it has none or
+    // left it. Costs no search.
+    std::vector<MailWalkPoint> Ahead(std::string const& name, MailWalkPoint at,
+                                     MailWalkPoint aim) const;
+    // For a walker that Ahead had nothing for and the core has no whole path for:
+    // `search`, when it is due. Once a second for all walkers together, so one poll
+    // never pays for two, and see AGAIN_SECONDS for one walker. Empty when none was
+    // found or none is due.
+    std::vector<MailWalkPoint> Search(std::string const& name, MailWalkPoint aim,
+                                      std::int64_t nowSeconds,
+                                      std::function<std::vector<MailWalkPoint>()> const& search);
 
 private:
     struct Kept
