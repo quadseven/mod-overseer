@@ -40,7 +40,7 @@ int main()
         flies - stamped > 400)
         return Fail("the leader's flight leg must record toMaster right after flightSince");
 
-    std::size_t const leg = text.find("if (state.flightSince)\n            {\n                if (botAI->rpgInfo.GetStatus() == RPG_TRAVEL_FLIGHT)");
+    std::size_t const leg = text.find("if (state.flightSince)\n            {\n                bool const ownLeg = OverseerDecisions::FlightStatusIsIssuedLeg(");
     if (leg == std::string::npos)
         return Fail("cannot find the flight leg's hold");
     std::size_t const asks = text.find("OverseerDecisions::FlightLegStrayed(", leg);

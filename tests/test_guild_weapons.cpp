@@ -133,7 +133,7 @@ void AWeaponWithNoSkillIsNotBought()
 
     std::string const src = ReadModule();
     std::size_t const vendors = src.find("// 2. THE BEST WEAPON A VENDOR ON ITS MAP SELLS IT.");
-    std::size_t const pick = src.find("OverseerDecisions::ChooseWeaponOffer(", vendors);
+    std::size_t const pick = src.find("OverseerDecisions::RankedWeaponOffers(", vendors);
     Check(vendors != std::string::npos && pick != std::string::npos,
           "the vendor step and its pick are where the test looks");
     if (vendors == std::string::npos || pick == std::string::npos)

@@ -152,6 +152,14 @@ void LootWonDetailSaysHowAndFromWhat()
 
 void ABossIsWhatTheCoreCreditsOrFlags()
 {
+    using OverseerDecisions::ItemStoryWho;
+    using OverseerDecisions::ShouldRecordBossKill;
+    Check("a roster character's boss kill is recorded",
+          ShouldRecordBossKill(ItemStoryWho::Roster));
+    Check("a story guild member's boss kill is recorded",
+          ShouldRecordBossKill(ItemStoryWho::GuildMember));
+    Check("a stranger's boss kill is not",
+          !ShouldRecordBossKill(ItemStoryWho::Stranger));
     Check("an encounter credit is a boss kill",
           OverseerDecisions::ClassifyBossKill(true, true, false) == BossKillBasis::Encounter);
     Check("a dungeon boss flag is a boss kill",

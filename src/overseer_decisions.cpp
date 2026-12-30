@@ -739,9 +739,9 @@ bool LiftDestinationIsValid(float currentZ, float destinationZ,
 }
 
 bool QuestIsStale(int playerLevel, int questLevel, bool objectiveProgress,
-                 bool activeAim, int minimumLevelGap)
+                 bool activeAim, bool classQuest, int minimumLevelGap)
 {
-    if (minimumLevelGap <= 0 || objectiveProgress || activeAim)
+    if (minimumLevelGap <= 0 || objectiveProgress || activeAim || classQuest)
         return false;
     return playerLevel - questLevel >= minimumLevelGap;
 }
@@ -9230,6 +9230,27 @@ bool RunHoldsNewRpgOff(bool runStagedInsideOrClearing, bool onTheRunsMap)
     return runStagedInsideOrClearing && onTheRunsMap;
 }
 
+bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issued)
+{
+    return !crossing || action == CrossingRpgAction::Other ||
+           (action == CrossingRpgAction::GroundTaxi && issued);
+}
+
+bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued, bool onWalkway)
+{
+    if (!onErrand)
+        return true;
+    if (action == CrossingRpgAction::IdleRoll)
+        return !onWalkway;
+    return action != CrossingRpgAction::GroundTaxi || issued;
+}
+
+bool FlightStatusIsIssuedLeg(bool statusIsTravelFlight, std::uint64_t issuedStamp,
+                             std::uint64_t statusStamp)
+{
+    return statusIsTravelFlight && issuedStamp != 0 && issuedStamp == statusStamp;
+}
+
 UnissuedFlightStep TownLeaderUnissuedFlight(bool mayCarryNewRpg, bool statusIsTravelFlight,
                                             bool moduleIssuedFlight, bool inFlight)
 {
@@ -9238,6 +9259,20 @@ UnissuedFlightStep TownLeaderUnissuedFlight(bool mayCarryNewRpg, bool statusIsTr
     if (inFlight)
         return UnissuedFlightStep::Airborne;
     return statusIsTravelFlight ? UnissuedFlightStep::Cancel : UnissuedFlightStep::Leave;
+}
+
+StandingFlightStep StandingFlight(StandingFlightFacts const& facts, std::int64_t seconds,
+                                  unsigned tries)
+{
+    if (!facts.inFlight || facts.teleporting || !facts.splineEnded)
+        return StandingFlightStep::Leave;
+    bool const nodesLeft = facts.flightDrives && facts.node + 1 < facts.nodes;
+    if (nodesLeft && !facts.lastNodeOnThisMap)
+        return StandingFlightStep::Leave;
+    if (seconds < STANDING_FLIGHT_SECONDS)
+        return StandingFlightStep::Wait;
+    return nodesLeft && tries < STANDING_FLIGHT_TRIES ? StandingFlightStep::Cross
+                                                      : StandingFlightStep::GiveUp;
 }
 
 UnissuedFlightStep ErrandLeaderUnissuedFlight(bool statusIsTravelFlight, bool moduleIssuedFlight,
@@ -9381,6 +9416,8 @@ RoamRefusal IndividualRoamRefusal(IndividualRoamFacts const& facts)
         return RoamRefusal::Leader;
     if (facts.familyLinked)
         return RoamRefusal::FamilyLinked;
+    if (facts.onTownRun)
+        return RoamRefusal::OnTownRun;
     if (!facts.ownAim.empty())
         return RoamRefusal::HasErrand;
     if (facts.apartFromLeader)
@@ -9407,6 +9444,8 @@ char const* RoamRefusalName(RoamRefusal refusal)
             return "leads its party";
         case RoamRefusal::FamilyLinked:
             return "family linked";
+        case RoamRefusal::OnTownRun:
+            return "its family is on a town run";
         case RoamRefusal::HasErrand:
             return "has an errand";
         case RoamRefusal::OtherMap:
@@ -9787,6 +9826,11 @@ char const* FetchStepWord(FetchStep step)
         case FetchStep::GiveUp:   return "give up";
     }
     return "unknown";
+}
+
+bool FetchEarnsARest(bool heldLeader, bool runUnderWay)
+{
+    return heldLeader || runUnderWay;
 }
 
 FetchSweepStep ReadFetchSweep(time_t secondsSinceLastMark, time_t graceSeconds)
@@ -11042,8 +11086,8 @@ char const* StrandedOwnerWhy(StrandedOwner owner)
         case StrandedOwner::InsideRun:
             return "it is inside a dungeon a run has open";
         case StrandedOwner::FamilyComesHere:
-            return "its leader's dungeon door is on this member's continent and the family "
-                   "walks to it";
+            return "its leader's dungeon or raid door is on this member's continent and the "
+                   "family walks to it";
     }
     return "unknown";
 }
@@ -12096,6 +12140,11 @@ bool ErrandOverspent(ErrandSpend const& spend, ErrandBudgetLimits const& limits)
     return spend.seconds >= limits.spendSeconds;
 }
 
+int64_t ErrandPollSeconds(uint32_t sinceLastPollMs, uint32_t slowestPollMs)
+{
+    return std::min(sinceLastPollMs, slowestPollMs) / 1000;
+}
+
 bool MaintenanceBudgetApplies(std::string const& job)
 {
     // See the declaration in overseer_decisions.h for the whole argument.
@@ -12103,7 +12152,7 @@ bool MaintenanceBudgetApplies(std::string const& job)
     // default ('quest', which never reaches here because LoadJobs only
     // returns non-quest rows - see the loader's own comment) and every mode
     // that has not yet been given a reason of its own to stand outside it.
-    return job != "craft";
+    return job != "craft" && job != "town run";
 }
 
 // ----------------------------------------------------------------- auction --
@@ -16399,6 +16448,18 @@ FlightDiscoveryArrival FlightDiscoveryArrivalStep(bool inReach, bool oneIsNearby
 
 // ------------------- and a hold that is taken once is not a hold (#358) --
 
+WalkLegLease LeaseForWalkLeg(bool holdAddedStay, bool hasStay, bool hasGrind)
+{
+    if (!holdAddedStay || !hasStay)
+        return {};
+    return {true, hasGrind};
+}
+
+bool WalkLegLeaseIsOver(WalkLegLease const& lease, bool walkingOnPurpose)
+{
+    return (lease.stay || lease.grind) && !walkingOnPurpose;
+}
+
 bool RetakeTheHold(HeldStillFacts const& facts, float slackYards)
 {
     // THE FIVE REFUSALS FIRST, AND EACH OF THEM IS AN ANSWER RATHER THAN A
@@ -16489,6 +16550,8 @@ char const* CastWallBlocker(CastWallGate const& gate)
         return CastWall::InFlight;
     if (!gate.unmounted)
         return CastWall::Mounted;
+    if (!gate.formAllows)
+        return CastWall::WrongForm;
     if (!gate.standing)
         return CastWall::NotStanding;
     if (!gate.still)
@@ -18841,6 +18904,12 @@ std::string RaidKeywordForJob(std::string const& job)
     return RaidDoorFor(keyword) ? keyword : std::string();
 }
 
+bool RaidDoorIsOnMap(std::string const& job, std::uint32_t mapId)
+{
+    RaidDoor const* const door = RaidDoorFor(RaidKeywordForJob(job));
+    return door && door->outsideMapId == mapId;
+}
+
 bool RaidHeadMayLead(bool inWorld, bool clientAttached, bool requireHeadClient)
 {
     return inWorld && (clientAttached || !requireHeadClient);
@@ -18881,6 +18950,12 @@ bool RaidRunOwnsTheParty(RaidRunPhase phase)
 {
     return phase != RaidRunPhase::Idle && phase != RaidRunPhase::Form &&
            phase != RaidRunPhase::Restage;
+}
+
+bool RaidPhaseGathersForStone(RaidRunPhase phase)
+{
+    return phase == RaidRunPhase::Form || phase == RaidRunPhase::Assemble ||
+           phase == RaidRunPhase::Restage;
 }
 
 bool RaidLeavesSeatOutOfFlight(RaidFlightSeatFacts const& facts)
@@ -19389,6 +19464,15 @@ RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts)
     return RaidDoorHold::Hold;
 }
 
+RaidDoorGiveBack RaidDoorGiveBackFor(bool held, bool loggedIn, bool inWorld)
+{
+    if (held)
+        return RaidDoorGiveBack::Keep;
+    if (!loggedIn)
+        return RaidDoorGiveBack::Forget;
+    return inWorld ? RaidDoorGiveBack::Give : RaidDoorGiveBack::Keep;
+}
+
 bool RaidQuorumMet(RaidRunFacts const& facts)
 {
     return facts.assembled >= facts.quorumSeats && facts.assembledTanks >= facts.quorumTanks &&
@@ -19455,6 +19539,27 @@ RaidAtDoorCount CountRaidMemberAtDoor(bool alive, bool atStaging, GearRole duty,
     return count;
 }
 
+bool RaidReadsCrossing(RaidCrossingFacts const& facts)
+{
+    if (facts.dungeonOwns || !facts.headReady ||
+        !GatheringReadsCrossing(facts.headMap, facts.doorMap,
+                                facts.passengers && facts.headCameByBoat, facts.originMap))
+        return false;
+    return facts.passengers || facts.phase == RaidRunPhase::Assemble ||
+           (facts.phase == RaidRunPhase::Restage && facts.underWay);
+}
+
+bool RaidCrossingOwnsHead(GatheringCrossing answer)
+{
+    return answer == GatheringCrossing::CrossHeld || answer == GatheringCrossing::CrossTimed ||
+           answer == GatheringCrossing::Ended;
+}
+
+bool RaidCrossingHoldsClock(GatheringCrossing answer)
+{
+    return answer == GatheringCrossing::CrossHeld || answer == GatheringCrossing::Landed;
+}
+
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
 {
     RaidRunStep step;
@@ -19477,6 +19582,10 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
         step.why = "the attempt was ended; letting go of the raid once nobody is inside";
         return step;
     }
+
+    // The door's aim is a walk on the door's own map, and a crossing keeps its
+    // own aim for the head (#1187).
+    bool const headMayWalk = !facts.headOffDoorMap && !facts.headCrosses;
 
     // INSIDE, in the order of what overrides what (see StepRaidRun's header).
     bool const wasInside = RaidRunIsInside(current);
@@ -19570,7 +19679,7 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                 return step;
             }
             step.phase = RaidRunPhase::Assemble;
-            step.aimStaging = true;
+            step.aimStaging = headMayWalk;
             step.aimSeats = true;
             step.form = facts.addable > 0;
             step.why = facts.addable > 0 ? "the raid is formed; seats that would not "
@@ -19648,7 +19757,7 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                     return step;
                 }
                 step.phase = RaidRunPhase::Assemble;
-                step.aimStaging = !facts.headAssembled;
+                step.aimStaging = !facts.headAssembled && headMayWalk;
                 step.headHolds = facts.headAssembled;
                 step.aimSeats = true;
                 step.summonStragglers = true;
@@ -19659,12 +19768,17 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
             step.phase = RaidRunPhase::Assemble;
             // A head already inside the assemble radius is not walked again (#1703):
             // the walk arrived, and re-claiming it every poll only churns.
-            step.aimStaging = !facts.headAssembled;
+            step.aimStaging = !facts.headAssembled && headMayWalk;
             step.headHolds = facts.headAssembled;
             step.aimSeats = true;
             step.summonStragglers = facts.headAssembled &&
                                     facts.heldSeconds >= RAID_STONE_SUMMON_AFTER_SECONDS;
-            step.why = !facts.headAssembled ? "the head is walking to the door"
+            step.why = facts.headCrosses
+                           ? "the head and his family cross to the door's continent first"
+                       : facts.headOffDoorMap
+                           ? "the head is on another map than the door, and no crossing takes "
+                             "him there now"
+                       : !facts.headAssembled ? "the head is walking to the door"
                        : step.summonStragglers
                            ? "waiting for the raid at the door; stragglers are summoned "
                              "at the meeting stone"
@@ -19692,7 +19806,7 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                     return step;
                 }
                 step.phase = RaidRunPhase::Assemble;
-                step.aimStaging = true;
+                step.aimStaging = headMayWalk;
                 step.aimSeats = true;
                 step.form = facts.addable > 0;
                 step.why = "the capped door walks have rested; trying staging "
@@ -19716,7 +19830,7 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
             if (facts.heldSeconds >= RAID_HEAD_RESTAGE_WAIT_SECONDS)
             {
                 step.phase = RaidRunPhase::Assemble;
-                step.aimStaging = true;
+                step.aimStaging = headMayWalk;
                 step.aimSeats = true;
                 step.form = facts.addable > 0;
                 step.why = "the head's door walk rested; trying staging again with the same raid";
@@ -23459,6 +23573,11 @@ uint8_t DominantTree(uint32_t const (&pointsByTree)[3])
     return best;
 }
 
+uint8_t GearTreeFor(uint8_t specTab, uint32_t const (&pointsByTree)[3])
+{
+    return specTab <= 2 ? specTab : DominantTree(pointsByTree);
+}
+
 RespecStep JudgeRespec(RespecFacts const& facts)
 {
     if (facts.specTab > 2)
@@ -23538,6 +23657,20 @@ bool TankMayPursue(TankPursuitFacts const& facts)
         return false;
     return WarriorNeedsMeleePursuit(facts.classId, facts.tanks, facts.inCombat,
                                     facts.inMeleeRange);
+}
+
+bool WarriorTankDropsMeleeSpells(TankPursuitFacts const& facts)
+{
+    // Instance maps, other classes, non-tanks and idle warriors are not this
+    // rule. In melee reach of a victim the tank may attack, the combat engine
+    // keeps the strategy. Everywhere else a fighting warrior tank in the open
+    // world is selecting Rend, Disarm, Taunt or Shield Bash at nothing it can
+    // reach (#967), including when the chase itself is withheld.
+    if (facts.onInstanceMap || facts.classId != 1 || !facts.tanks || !facts.inCombat)
+        return false;
+    if (facts.hasVictim && facts.inMeleeRange)
+        return false;
+    return true;
 }
 
 std::string TankStrategyListedName(uint8_t classId)
@@ -24344,10 +24477,17 @@ GuildTrainingStep DecideGuildTraining(unsigned affordable, bool trainerFound, fl
     return yards <= reach ? GuildTrainingStep::Learn : GuildTrainingStep::Walk;
 }
 
-int ChooseWeaponOffer(std::vector<WeaponOffer> const& offers, uint32_t wornItemLevel,
-                      uint64_t purse, uint64_t reserve, uint32_t minGain)
+std::vector<std::size_t> RankedWeaponOffers(std::vector<WeaponOffer> const& offers,
+                                            uint32_t wornItemLevel, uint64_t purse,
+                                            uint64_t reserve, uint32_t minGain)
 {
-    int best = -1;
+    // The same gate, then the same key, ChooseWeaponOffer has always picked
+    // by: eligible offers, best item level first, on a tie the cheaper, then
+    // the nearer. A STABLE sort keeps index order among offers that tie all
+    // the way down, which is the answer the old strict-improvement loop gave
+    // too - it also kept the first of a full tie.
+    std::vector<std::size_t> order;
+    order.reserve(offers.size());
     for (std::size_t i = 0; i < offers.size(); ++i)
     {
         WeaponOffer const& o = offers[i];
@@ -24357,18 +24497,29 @@ int ChooseWeaponOffer(std::vector<WeaponOffer> const& offers, uint32_t wornItemL
             continue;
         if (purse < reserve || o.price > purse - reserve)
             continue;
-        if (best < 0)
-        {
-            best = static_cast<int>(i);
-            continue;
-        }
-        WeaponOffer const& b = offers[best];
-        if (o.itemLevel > b.itemLevel ||
-            (o.itemLevel == b.itemLevel &&
-             (o.price < b.price || (o.price == b.price && o.yards < b.yards))))
-            best = static_cast<int>(i);
+        order.push_back(i);
     }
-    return best;
+    std::stable_sort(order.begin(), order.end(), [&offers](std::size_t a, std::size_t b) {
+        WeaponOffer const& x = offers[a];
+        WeaponOffer const& y = offers[b];
+        if (x.itemLevel != y.itemLevel)
+            return x.itemLevel > y.itemLevel;
+        if (x.price != y.price)
+            return x.price < y.price;
+        return x.yards < y.yards;
+    });
+    return order;
+}
+
+int ChooseWeaponOffer(std::vector<WeaponOffer> const& offers, uint32_t wornItemLevel,
+                      uint64_t purse, uint64_t reserve, uint32_t minGain)
+{
+    // The pick is the head of the ranked order, so the one ranking can never
+    // drift from the order the drive falls back along when the head's vendor
+    // is one the walk cannot hold (VendorRouteProbes below).
+    std::vector<std::size_t> const ranked =
+        RankedWeaponOffers(offers, wornItemLevel, purse, reserve, minGain);
+    return ranked.empty() ? -1 : static_cast<int>(ranked.front());
 }
 
 uint32_t WeaponSkillSpellFor(uint32_t weaponSubclass)
@@ -24425,6 +24576,90 @@ std::vector<std::size_t> WeaponsWorthTraining(std::vector<CarriedWeapon> const& 
     for (auto const& gain : gains)
         out.push_back(gain.second);
     return out;
+}
+
+std::vector<std::size_t> VendorRouteProbes(std::size_t candidateCount,
+                                           std::vector<uint32_t> const& spawnOfCandidate,
+                                           std::vector<VendorRouteRefusal> const& refusals,
+                                           int64_t now, float readerX, float readerY,
+                                           std::size_t maxProbes)
+{
+    // A negative tolerance is refused rather than folded, and a nonsense
+    // budget is refused rather than read as "unlimited", for the same reason
+    // TravelEndpointWithinTolerance refuses a negative tolerance: a typo must
+    // not quietly become a rule LOOSER than the one written.
+    if (maxProbes == 0)
+        return {};
+
+    // One try per spawn, at its best candidate: two offers on one vendor are
+    // one walk and one read, and the read is the expensive half.
+    std::vector<uint32_t> asked;
+    std::vector<std::size_t> probes;
+    std::size_t const count = std::min(candidateCount, spawnOfCandidate.size());
+    for (std::size_t k = 0; k < count; ++k)
+    {
+        if (probes.size() >= maxProbes)
+            break;
+        uint32_t const spawn = spawnOfCandidate[k];
+        if (std::find(asked.begin(), asked.end(), spawn) != asked.end())
+            continue;
+
+        // A REFUSAL HOLDS WHILE IT IS FRESH AND ABOUT THIS PLACE. The walk it
+        // refused is the straight line from where the reader stood, so the
+        // same spawn read from somewhere else is a different walk and the
+        // question is asked again; see the header for the two bounds.
+        bool held = false;
+        for (VendorRouteRefusal const& r : refusals)
+        {
+            if (r.spawnId != spawn)
+                continue;
+            float const dx = r.x - readerX;
+            float const dy = r.y - readerY;
+            held = r.refusedUntil > now &&
+                   (dx * dx + dy * dy) <=
+                       VENDOR_ROUTE_REFUSAL_STALE_YARDS * VENDOR_ROUTE_REFUSAL_STALE_YARDS;
+            break;
+        }
+        asked.push_back(spawn);
+        if (!held)
+            probes.push_back(k);
+    }
+    return probes;
+}
+
+bool VendorWalkCrossesOpenWater(float straightYards,
+                                std::vector<VendorWaterSample> const& samples)
+{
+    // A walk this short is never asked, whatever the samples say: it is
+    // Reached without a read.
+    if (straightYards < VENDOR_ROUTE_ASK_YARDS)
+        return false;
+
+    // DEEP WATER REFUSES ONLY UNBROKEN. One deep sample is one stride of the
+    // line; the run counts consecutive ones and breaks on the first sample
+    // that is land, shallow, or nothing the map could measure.
+    std::size_t run = 0;
+    for (VendorWaterSample const& sample : samples)
+    {
+        bool const deep = sample.terrainMeasured && sample.liquidMeasured &&
+                          sample.liquidZ - sample.terrainZ > VENDOR_ROUTE_DEEP_YARDS;
+        run = deep ? run + 1 : 0;
+        if (run * VENDOR_ROUTE_SAMPLE_YARDS >= VENDOR_ROUTE_OPEN_WATER_YARDS)
+            return true;
+    }
+    return false;
+}
+
+int ChooseReachedCandidate(std::vector<VendorRouteVerdict> const& verdictOfCandidate)
+{
+    // First Reached in the caller's own order, which is best first: a vendor
+    // across water stands down for whatever the walk CAN hold behind it, and
+    // an Unasked candidate stands down too - walking blind is the walk that
+    // drowned somebody. Nothing reached, nothing walks.
+    for (std::size_t k = 0; k < verdictOfCandidate.size(); ++k)
+        if (verdictOfCandidate[k] == VendorRouteVerdict::Reached)
+            return static_cast<int>(k);
+    return -1;
 }
 
 void PruneGuildDeathMarks(std::vector<GuildDeathMark>& marks, int64_t now, uint32_t minutes)
@@ -24511,9 +24746,31 @@ bool TrainingStopWants(TrainingStopMember const& member)
     return member.learnSkill != 0 || member.classSpells != 0;
 }
 
+bool TrainingStopMemberIsThere(TrainingStopMember const& member)
+{
+    return member.onHeadMap && member.headYards >= 0.f &&
+           member.headYards <= TRAINING_STOP_TOGETHER_YARDS;
+}
+
 float TrainingStopReach(TrainingStopFacts const& facts)
 {
     return facts.campaignArmed ? TRAINING_STOP_YARDS : TRAINING_TRIP_YARDS;
+}
+
+bool TrainingStopYieldsToBagErrand(TrainingStopFacts const& facts)
+{
+    return facts.head.bagBlocked && !facts.columnFree && facts.columnPreemptible &&
+           facts.bagErrandSeconds < TRAINING_STOP_BAG_ERRAND_SECONDS;
+}
+
+std::int64_t TrainingStopBagErrandSince(std::int64_t since, std::int64_t now, TrainingStopStep step,
+                                        TrainingStopFacts const& facts)
+{
+    if (!facts.head.bagBlocked)
+        return 0;
+    if (since)
+        return since;
+    return step == TrainingStopStep::ColumnTaken && TrainingStopYieldsToBagErrand(facts) ? now : 0;
 }
 
 TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
@@ -24553,6 +24810,7 @@ TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
         return leg;
     }
     bool anyOnHeadMap = false;
+    bool anyThere = false;
     bool found = false;
     for (std::size_t i = 0; i < members.size(); ++i)
     {
@@ -24560,6 +24818,9 @@ TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
         if (!TrainingStopWants(member) || member.walkedThisStop || !member.onHeadMap)
             continue;
         anyOnHeadMap = true;
+        if (!TrainingStopMemberIsThere(member))
+            continue;
+        anyThere = true;
         if (member.trainerYards < 0.f || member.trainerYards > TrainingStopReach(facts))
             continue;
         leg.member = i;
@@ -24569,6 +24830,11 @@ TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
     if (!anyOnHeadMap)
     {
         leg.step = TrainingStopStep::NobodyOnHeadMap;
+        return leg;
+    }
+    if (!anyThere)
+    {
+        leg.step = TrainingStopStep::NobodyWithHead;
         return leg;
     }
     if (!found)
@@ -24581,8 +24847,8 @@ TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
         leg.step = TrainingStopStep::QuestObjectiveOpen;
         return leg;
     }
-    leg.step = facts.columnFree || facts.columnPreemptible ? TrainingStopStep::Walk
-                                                             : TrainingStopStep::ColumnTaken;
+    bool const mayTake = facts.columnPreemptible && !TrainingStopYieldsToBagErrand(facts);
+    leg.step = facts.columnFree || mayTake ? TrainingStopStep::Walk : TrainingStopStep::ColumnTaken;
     return leg;
 }
 
@@ -24590,6 +24856,7 @@ char const* TrainingStopStepWord(TrainingStopStep step)
 {
     static_assert(TRAINING_STOP_YARDS == 1500.f, "the NoTrainerInTown sentence below says 1500 yards");
     static_assert(TRAINING_TRIP_YARDS == 3000.f, "the NoTrainerInTown sentence below says 3000 yards");
+    static_assert(TRAINING_STOP_TOGETHER_YARDS == 500.f, "the NobodyWithHead sentence below says 500 yards");
     static_assert(TRAINING_TRIP_QUEST_HOLD_SECONDS == 15 * 60,
                   "the QuestObjectiveOpen sentence below says 15 minutes");
     switch (step)
@@ -24606,6 +24873,9 @@ char const* TrainingStopStepWord(TrainingStopStep step)
             return "this training stop has had its 15 minutes";
         case TrainingStopStep::NobodyOnHeadMap:
             return "every member with a learn is on another map or unavailable";
+        case TrainingStopStep::NobodyWithHead:
+            return "every member with a learn on the head's map is more than 500 yards from "
+                   "the head, and its turn comes when it is back with the family";
         case TrainingStopStep::NoTrainerInTown:
             return "no trainer for the learns left is within 1500 yards of the head in a "
                    "campaign's town, or 3000 on a questing family's trip";
@@ -24629,6 +24899,7 @@ uint32_t TrainingStopRestSeconds(TrainingStopStep step)
         case TrainingStopStep::SpentItsTime:
             return TRAINING_STOP_SPENT_REST_SECONDS;
         case TrainingStopStep::NobodyOnHeadMap:
+        case TrainingStopStep::NobodyWithHead:
         case TrainingStopStep::NoTrainerInTown:
         case TrainingStopStep::RunOwnsTravel:
         case TrainingStopStep::LearnsOwed:
@@ -25738,14 +26009,15 @@ GuildFinderRequest ParseGuildFinderRequest(std::string const& command, std::stri
         return out;
     }
     std::size_t const five = 2 + (GUILD_FINDER_GROUP_SIZE - 1);
-    // Optional pug and carry name pairs follow the five seats.
+    // Optional pug, carry and stay name pairs follow the five seats.
     if (words.size() < five || (words.size() - five) % 2 != 0)
     {
         out.error = GuildFinderRefusal::Malformed;
         return out;
     }
     for (std::size_t i = five; i < words.size(); i += 2)
-        if (words[i] != GUILD_FINDER_PUG_WORD && words[i] != "carry")
+        if (words[i] != GUILD_FINDER_PUG_WORD && words[i] != "carry" &&
+            words[i] != GUILD_FINDER_STAY_WORD)
         {
             out.error = GuildFinderRefusal::Malformed;
             return out;
@@ -25786,6 +26058,7 @@ GuildFinderRequest ParseGuildFinderRequest(std::string const& command, std::stri
         seen.push_back(lower);
     }
     std::vector<std::string> pugsSeen;
+    std::vector<std::string> staySeen;
     for (std::size_t i = five + 1; i < words.size(); i += 2)
     {
         if (!IsCharacterName(words[i]))
@@ -25796,8 +26069,10 @@ GuildFinderRequest ParseGuildFinderRequest(std::string const& command, std::stri
         std::string const lower = LowerName(words[i]);
         if (std::find(seen.begin(), seen.end(), lower) == seen.end())
         {
-            out.error = words[i - 1] == "carry" ? GuildFinderRefusal::Malformed
-                                                : GuildFinderRefusal::PugNotInGroup;
+            // A pug outside the five is named as that. A carry or a stay of
+            // somebody the row does not seat is not a row.
+            out.error = words[i - 1] == GUILD_FINDER_PUG_WORD ? GuildFinderRefusal::PugNotInGroup
+                                                             : GuildFinderRefusal::Malformed;
             return out;
         }
         if (words[i - 1] == "carry")
@@ -25808,6 +26083,17 @@ GuildFinderRequest ParseGuildFinderRequest(std::string const& command, std::stri
                 return out;
             }
             out.carried = words[i];
+            continue;
+        }
+        if (words[i - 1] == GUILD_FINDER_STAY_WORD)
+        {
+            if (std::find(staySeen.begin(), staySeen.end(), lower) != staySeen.end())
+            {
+                out.error = GuildFinderRefusal::SameNameTwice;
+                return out;
+            }
+            staySeen.push_back(lower);
+            out.stay.push_back(words[i]);
             continue;
         }
         if (std::find(pugsSeen.begin(), pugsSeen.end(), lower) != pugsSeen.end())
@@ -25822,6 +26108,13 @@ GuildFinderRequest ParseGuildFinderRequest(std::string const& command, std::stri
     out.healer = words[2];
     out.damage.assign(words.begin() + 3, words.begin() + five);
     return out;
+}
+
+GuildRunDeparture GuildRunDepartureOf(GuildRunDepartureFacts const& facts)
+{
+    if (facts.cleared && facts.namesStay)
+        return GuildRunDeparture::DisbandInPlace;
+    return GuildRunDeparture::TeleportOut;
 }
 
 bool GuildFinderIsPug(GuildFinderRequest const& request, std::string const& name)
@@ -25864,7 +26157,7 @@ char const* GuildFinderRefusalWord(GuildFinderRefusal refusal)
         case GuildFinderRefusal::NotThisVerb:   return "not a finder-run row";
         case GuildFinderRefusal::Malformed:
             return "a finder-run row is: finder-run <keyword> <healer> <dps> <dps> <dps> "
-                   "[pug <name>] [carry <member>]";
+                   "[pug <name>] [carry <member>] [stay <member>]";
         case GuildFinderRefusal::BadName:       return "a name in the row is not a character name";
         case GuildFinderRefusal::SameNameTwice: return "the row names one character twice";
         case GuildFinderRefusal::PugNotInGroup: return "a pug the row names is not one of the five";
@@ -29686,6 +29979,49 @@ bool QuestUseKeyed(std::string const& word, char const* key, std::uint32_t& valu
 
 }  // namespace
 
+bool IsQuestTalkRow(std::string const& command)
+{
+    auto const words = QuestUseWords(command);
+    return !words.empty() && words.front() == "talk";
+}
+
+std::optional<QuestTalk> ParseQuestTalk(std::string const& command)
+{
+    auto const words = QuestUseWords(command);
+    QuestTalk request;
+    if (words.size() != 5 || words[0] != "talk" ||
+        !QuestUseKeyed(words[1], "creature", request.creature) ||
+        !QuestUseKeyed(words[2], "menu", request.menu) ||
+        (words[3] != "option:0" && !QuestUseKeyed(words[3], "option", request.option)) ||
+        !QuestUseKeyed(words[4], "quest", request.quest))
+        return std::nullopt;
+    return request;
+}
+
+char const* QuestTalkRefusal(QuestTalk const& request, bool incompleteInLog)
+{
+    if (!incompleteInLog)
+        return "quest missing from log or no longer incomplete";
+    // The client menu has no quest ID. Bind the click to the creature's
+    // linked quest events so holding an unrelated quest cannot authorize it.
+    if (request.creature != 11956 || request.menu != BearTalkMenus.back() ||
+        request.option != 0 || (request.quest != 5929 && request.quest != 5930))
+        return "no known dialogue for this quest and option";
+    return nullptr;
+}
+
+char const* QuestMenuRefusal(std::uint32_t expected, std::uint32_t shown, bool sameSender,
+                             bool offered, bool coded, std::uint32_t cost)
+{
+    if (!sameSender || expected != shown)
+        return "creature did not show the expected menu";
+    if (!offered)
+        return "menu did not offer the option";
+    if (coded || cost)
+        return "option requires a code or money";
+    return nullptr;
+}
+
 bool IsQuestUseRow(std::string const& command)
 {
     std::vector<std::string> const words = QuestUseWords(command);
@@ -30651,6 +30987,11 @@ std::string LootWonDetail(std::string const& via, std::uint32_t count, std::stri
     return out;
 }
 
+bool ShouldRecordBossKill(ItemStoryWho killer)
+{
+    return killer != ItemStoryWho::Stranger;
+}
+
 BossKillBasis ClassifyBossKill(bool inDungeon, bool encounterCredit, bool dungeonBossFlag)
 {
     if (!inDungeon)
@@ -31389,6 +31730,14 @@ bool WalkwayStockPathWalks(bool wholePath, float endX, float endY, float endZ, f
                            float askedY, float askedZ)
 {
     return wholePath && WalkwayRouteArrives(endX, endY, endZ, askedX, askedY, askedZ);
+}
+
+bool WalkwayComesBeforeRoute(std::uint32_t mapId, float aimX, float aimY, float aimZ, float fromX,
+                             float fromY)
+{
+    return std::isfinite(fromX) && std::isfinite(fromY) &&
+           AimOnMoltenCoreWalkway(mapId, aimX, aimY, aimZ) &&
+           !WalkwaySearchTargetFor(fromX, fromY, aimX, aimY, aimZ).gate;
 }
 
 WalkwaySearchTarget WalkwaySearchTargetFor(float fromX, float fromY, float aimX, float aimY,

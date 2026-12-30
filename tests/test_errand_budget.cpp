@@ -48,6 +48,7 @@
 
 using OverseerDecisions::ErrandBudgetLimits;
 using OverseerDecisions::ErrandOverspent;
+using OverseerDecisions::ErrandPollSeconds;
 using OverseerDecisions::ErrandSpend;
 using OverseerDecisions::ErrandSpendAfter;
 
@@ -318,10 +319,34 @@ void DegenerateLimitsRefuseNobody()
     CheckHeld("switched off", ErrandOverspent(spend, off), false);
 }
 
+// THE PACE OF THE DRIVE IS NOT THE LENGTH OF THE WALK. One walk, looked at every
+// 15 seconds and every 5: it may take the same time. Measured at 5 with a fixed
+// charge of 15: called off after 150 seconds.
+void AWalkMayTakeTheSameTimeAtEitherPace()
+{
+    auto const calledOffAfter = [](uint32_t pollMs)
+    {
+        ErrandSpend spend;
+        long long walked = 0;
+        while (!ErrandOverspent(spend, LIMITS) && walked < 3600)
+        {
+            spend = ErrandSpendAfter(spend, T0 + static_cast<time_t>(walked),
+                                     ErrandPollSeconds(pollMs + 40, 15000), LIMITS);
+            walked += pollMs / 1000;
+        }
+        return walked;
+    };
+    CheckSeconds("called off at the slow pace", calledOffAfter(15000), 525);
+    CheckSeconds("called off at the fast pace", calledOffAfter(5000), 525);
+    // A stalled server is not a walk: one poll never costs more than the slow one.
+    CheckSeconds("after a stall", ErrandPollSeconds(90000, 15000), 15);
+}
+
 }  // namespace
 
 int main()
 {
+    AWalkMayTakeTheSameTimeAtEitherPace();
     AFreshCharacterIsNeverHeld();
     TheMeasuredLoopIsCaught();
     TheShareIsHeldOverTheLongRun();
