@@ -12414,6 +12414,9 @@ private:
             if (check.summonerName == name || check.ev.helper == name
                 || check.helperName == name || check.ev.heldHelper == name)
                 return true;
+        for (EyeFlight const& flight : _eyeFlights)
+            if (flight.targetName == name)
+                return true;
         // A mailbox walk owns its hold until it resolves (#569). Once it has
         // arrived the row is gone and the linger is the ceiling's to end.
         for (MailWalkCheck const& check : _pendingMailWalks)
@@ -73723,6 +73726,10 @@ private:
         // the quest log back for the objective they were driven at.
         ResolveQuestUseChecks(sincePollMs);
 
+        // ...and the Eyes of Acherus that are out: each poll reads where the
+        // Eye is and gives it its next step.
+        ResolveEyeFlights(sincePollMs);
+
         // ...and the naturalize rows, which wait for a clean logout and a
         // fresh login before they act, and for a reset's walk home after.
         ResolveNaturalizeChecks(sincePollMs);
@@ -74005,6 +74012,10 @@ private:
                 detail = DoQuestTalk(player, command, status, rowResult);
                 EndQuestHolderLinger(player);
             }
+            else if (kind == "quest" && OverseerDecisions::IsFlyEyeRow(command))
+                // THE EYE OF ACHERUS: click its mechanism, fly the Eye the
+                // character possesses over each building, and siphon there.
+                detail = DoFlyEye(player, command, status, rowResult, id);
             else if (kind == "quest" && OverseerDecisions::IsQuestUseRow(command))
                 // A QUEST OBJECTIVE THAT NEEDS A USE: an item used at a creature,
                 // or a gameobject clicked. Routed on the first word beside
@@ -96394,6 +96405,28 @@ private:
         session->HandleCastSpellOpcode(raw);
     }
 
+    // The character's half of the gate, read the same way for every use. `verb`
+    // is the caller's own hold, which is no wall to it.
+    static OverseerDecisions::QuestUseGateFacts QuestUserFacts(Player* who, char const* verb)
+    {
+        OverseerDecisions::QuestUseGateFacts gate;
+        WorldSession* session = who->GetSession();
+        Map* map = who->GetMap();
+        gate.hasBotAI = GET_PLAYERBOT_AI(who) != nullptr;
+        gate.inWorld = session && who->IsInWorld() && map;
+        gate.loggingOut = !session || SessionIsLoggingOut(session);
+        gate.alive = who->IsAlive();
+        gate.inFlight = who->IsInFlight();
+        gate.inCombat = who->IsInCombat();
+        gate.inInstance = map && map->Instanceable();
+        gate.moving = who->isMoving();
+        auto const& holds = HoldsInForce();
+        auto const hold = holds.find(who->GetName());
+        gate.heldByAnother = HeldStill(who->GetName()) && hold != holds.end()
+            && hold->second.verb != verb;
+        return gate;
+    }
+
     static char const* DoQuestUse(Player* who, std::string const& command, char const*& status,
                                   std::string& out, std::vector<QuestUseCheck>& parked,
                                   uint32 id)
@@ -96422,26 +96455,12 @@ private:
         WorldSession* session = who->GetSession();
         Map* map = who->GetMap();
 
-        D::QuestUseGateFacts gate;
+        D::QuestUseGateFacts gate = QuestUserFacts(who, QUEST_USE_HOLD_VERB);
         gate.gameObject = request.gameObject;
         gate.here = request.here;
-        gate.hasBotAI = GET_PLAYERBOT_AI(who) != nullptr;
-        gate.inWorld = session && who->IsInWorld() && map;
-        gate.loggingOut = !session || SessionIsLoggingOut(session);
-        gate.alive = who->IsAlive();
-        gate.inFlight = who->IsInFlight();
-        gate.inCombat = who->IsInCombat();
-        gate.inInstance = map && map->Instanceable();
-        gate.moving = who->isMoving();
         for (QuestUseCheck const& running : parked)
             if (running.targetName == ev.character)
                 gate.alreadyRunning = true;
-        {
-            auto const& holds = HoldsInForce();
-            auto const hold = holds.find(ev.character);
-            gate.heldByAnother = HeldStill(ev.character) && hold != holds.end()
-                && hold->second.verb != QUEST_USE_HOLD_VERB;
-        }
 
         // The target, and the item. Read whatever the character walls say, so a
         // refusal still carries what was there.
@@ -96810,6 +96829,294 @@ private:
         }
 
         _pendingQuestUses.swap(stillWaiting);
+    }
+
+    // ------------------------------------------------- the Eye of Acherus --
+    //
+    // kind='quest' `fly-eye quest:<id>` (wow-overseer#3666). What the order is
+    // for, what the core does by itself and every step's rule are at
+    // OverseerDecisions::FLY_EYE_VERB; the flight is pinned in
+    // tests/test_fly_eye.cpp. Here is only what a player's client does: the
+    // click (CMSG_GAMEOBJ_USE), the Eye's way (the MotionMaster of the creature
+    // the character possesses, as mod-playerbots steers the spirit of a player
+    // killed by Teron Gorefiend), and its two spells (CMSG_PET_CAST_SPELL, whose
+    // handler checks that the Eye is the character's and knows the spell).
+    static constexpr char const* FLY_EYE_HOLD_VERB = "flyeye";
+    static constexpr uint32 EYE_HOLD_CEILING_SECONDS =
+        OverseerDecisions::EYE_FLIGHT_CEILING_MS / 1000 + 30;
+
+    struct EyeBuilding
+    {
+        uint32 entry{0};
+        uint8 objective{0};
+        Position hover;
+        uint32 siphons{0};
+    };
+
+    struct EyeFlight
+    {
+        uint32 id{0};
+        std::string targetName;
+        std::string request;
+        OverseerDecisions::EyeErrand const* errand{nullptr};
+        std::vector<EyeBuilding> buildings;  // those without credit at the start
+        uint32 leftAfter{0};
+        bool eyeSeen{false};
+        uint32 recalls{0};
+        uint32 cuts{0};
+        uint32 waitedMs{0};
+        // An EyeRefusal literal, or "" when all is seen; null while it flies.
+        char const* ending{nullptr};
+        CastHoldReport hold;
+    };
+
+    std::vector<EyeFlight> _eyeFlights;
+
+    static std::string EyeFlightJson(EyeFlight const& flight, char const* outcome,
+                                     char const* reason)
+    {
+        std::ostringstream o;
+        o << "{\"outcome\":" << J(outcome)
+          << ",\"reason\":" << J(reason)
+          << ",\"retry\":" << J(*reason ? OverseerDecisions::TownRetryWord(
+                                              OverseerDecisions::EyeRetry(reason)) : "")
+          << ",\"character\":" << J(flight.targetName)
+          << ",\"quest\":" << (flight.errand ? flight.errand->quest : 0)
+          << ",\"buildings_before\":" << flight.buildings.size()
+          << ",\"buildings_left\":" << flight.leftAfter
+          << ",\"eye_seen\":" << (flight.eyeSeen ? "true" : "false")
+          << ",\"siphons\":[";
+        for (std::size_t i = 0; i < flight.buildings.size(); ++i)
+            o << (i ? "," : "") << "{\"entry\":" << flight.buildings[i].entry
+              << ",\"casts\":" << flight.buildings[i].siphons << "}";
+        o << "],\"waited_ms\":" << flight.waitedMs
+          << ",\"hold_applied\":" << (flight.hold.applied ? "true" : "false")
+          << ",\"request\":" << J(flight.request) << "}";
+        return o.str();
+    }
+
+    // Does the quest still want this objective? A quest that is complete, or no
+    // longer in the log, wants none.
+    static bool ObjectiveOpen(Player* who, uint32 questId, uint8 objective)
+    {
+        Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+        if (!quest || who->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE)
+            return false;
+        auto const& log = who->getQuestStatusMap();
+        auto const entry = log.find(questId);
+        return entry != log.end() && entry->second.CreatureOrGOCount[objective] <
+                                         quest->RequiredNpcOrGoCount[objective];
+    }
+
+    char const* DoFlyEye(Player* who, std::string const& command, char const*& status,
+                         std::string& out, uint32 id)
+    {
+        namespace D = OverseerDecisions;
+
+        EyeFlight flight;
+        flight.id = id;
+        flight.targetName = who->GetName();
+        flight.request = command;
+        auto refuse = [&](char const* reason) -> char const*
+        {
+            out = EyeFlightJson(flight, "refused", reason);
+            return reason;
+        };
+
+        uint32 const questId = D::ParseFlyEye(command);
+        if (!questId)
+            return refuse(D::EyeRefusal::Malformed);
+        flight.errand = D::EyeErrandFor(questId);
+        if (!flight.errand)
+            return refuse(D::EyeRefusal::NoErrand);
+
+        D::QuestUseGateFacts gate = QuestUserFacts(who, FLY_EYE_HOLD_VERB);
+        gate.gameObject = true;
+        for (EyeFlight const& running : _eyeFlights)
+            if (running.targetName == flight.targetName)
+                gate.alreadyRunning = true;
+        GameObject* mechanism = nullptr;
+        if (gate.inWorld)
+            mechanism = who->FindNearestGameObject(flight.errand->mechanism,
+                                                   D::QUEST_USE_SEARCH_YARDS, true);
+        gate.targetSeen = mechanism != nullptr;
+        if (mechanism)
+        {
+            gate.targetYards = who->GetDistance(mechanism);
+            gate.reachYards = mechanism->GetInteractionDistance();
+        }
+        if (char const* wall = D::QuestUseGate(gate); *wall)
+        {
+            // Stopped for the sender's next ask, as DoQuestUse does.
+            if (gate.moving && gate.hasBotAI && gate.inWorld)
+                HoldStillAndReport(who, flight.targetName, FLY_EYE_HOLD_VERB, flight.hold);
+            return refuse(wall);
+        }
+
+        Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+        if (!quest || who->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE)
+            return refuse(D::EyeRefusal::NotInLog);
+        for (uint8 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
+            if (quest->RequiredNpcOrGo[i] > 0 && ObjectiveOpen(who, questId, i))
+            {
+                EyeBuilding building;
+                building.entry = uint32(quest->RequiredNpcOrGo[i]);
+                building.objective = i;
+                flight.buildings.push_back(building);
+            }
+        std::size_t placed = 0;
+        for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
+        {
+            (void)spawnId;
+            if (data.mapid != who->GetMapId())
+                continue;
+            for (EyeBuilding& building : flight.buildings)
+                if (building.entry == data.id && building.hover.GetPositionZ() == 0.0f)
+                {
+                    building.hover.Relocate(data.posX, data.posY, data.posZ + D::EYE_HOVER_YARDS);
+                    ++placed;
+                }
+        }
+        flight.leftAfter = uint32(flight.buildings.size());
+        if (flight.buildings.empty() || placed != flight.buildings.size())
+            return refuse(D::EyeRefusal::NoMarker);
+
+        HoldStillAndReport(who, flight.targetName, FLY_EYE_HOLD_VERB, flight.hold,
+                           EYE_HOLD_CEILING_SECONDS);
+        DriveGameObjectUse(who->GetSession(), mechanism->GetGUID());
+        LOG_INFO("module.overseer",
+                 "overseer: '{}' takes the eye at gameobject {} for quest {}; {} building(s) to see",
+                 flight.targetName, flight.errand->mechanism, questId, flight.buildings.size());
+
+        status = "verifying";
+        out = EyeFlightJson(flight, "flying", "");
+        _eyeFlights.push_back(std::move(flight));
+        return "";
+    }
+
+    // CMSG_PET_CAST_SPELL: the caster's guid, castCount, spell, castFlags, then
+    // an empty target block. The Eye's spells find their own target.
+    static void DriveEyeCast(Player* who, Unit* eye, uint32 spellId)
+    {
+        WorldPacket raw(CMSG_PET_CAST_SPELL, 8 + 1 + 4 + 1 + 4);
+        raw << eye->GetGUID();
+        raw << uint8(1);  // castCount
+        raw << uint32(spellId);
+        raw << uint8(0);  // castFlags
+        raw << uint32(TARGET_FLAG_NONE);
+        raw.rpos(0);
+        who->GetSession()->HandlePetCastSpellOpcode(raw);
+    }
+
+    void ResolveEyeFlights(uint32 elapsedMs)
+    {
+        namespace D = OverseerDecisions;
+
+        std::vector<EyeFlight> stillFlying;
+        stillFlying.reserve(_eyeFlights.size());
+        for (EyeFlight& flight : _eyeFlights)
+        {
+            flight.waitedMs += elapsedMs;
+            Player* who = ObjectAccessor::FindPlayerByName(flight.targetName, false);
+            if (!who || !who->IsInWorld())
+            {
+                char const* const gone = D::EyeRefusal::LeftWorld;
+                ReleaseHold(flight.targetName, who, "the character left the world mid-flight",
+                            FLY_EYE_HOLD_VERB);
+                WriteCommandRow(flight.id, "error", gone, EyeFlightJson(flight, "unreadable", gone),
+                                "verifying", false);
+                continue;
+            }
+
+            Unit* eye = who->GetCharm();
+            if (eye && eye->GetEntry() != flight.errand->eye)
+                eye = nullptr;
+            flight.eyeSeen = flight.eyeSeen || eye;
+
+            // The next building is the nearest one without credit.
+            EyeBuilding* next = nullptr;
+            D::EyeFlightFacts facts;
+            for (EyeBuilding& building : flight.buildings)
+            {
+                if (!ObjectiveOpen(who, flight.errand->quest, building.objective))
+                    continue;
+                ++facts.buildingsLeft;
+                float const yards = eye ? eye->GetExactDist(&building.hover) : -1.0f;
+                if (!next || yards < facts.yardsToHover)
+                {
+                    next = &building;
+                    facts.yardsToHover = yards;
+                }
+            }
+            flight.leftAfter = facts.buildingsLeft;
+            facts.alive = who->IsAlive();
+            facts.eyeHeld = eye != nullptr;
+            facts.eyeSeen = flight.eyeSeen;
+            if (eye)
+            {
+                facts.eyeFree = eye->HasAura(flight.errand->flightAura) &&
+                                !eye->HasUnitState(UNIT_STATE_ROOT);
+                facts.eyeMoving = !eye->movespline->Finalized();
+                facts.eyeChanneling = eye->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
+            }
+            facts.siphonsHere = next ? next->siphons : 0;
+            facts.recalls = flight.recalls;
+            facts.cuts = flight.cuts;
+            facts.waitedMs = flight.waitedMs;
+
+            D::EyeVerdict const verdict = D::NextEyeStep(facts, flight.ending);
+            switch (verdict.step)
+            {
+                case D::EyeStep::Wait:
+                    break;
+                case D::EyeStep::Fly:
+                    // Straight through the air: a ground path has no answer for it.
+                    eye->GetMotionMaster()->MovePoint(0, next->hover.GetPositionX(),
+                                                      next->hover.GetPositionY(),
+                                                      next->hover.GetPositionZ(),
+                                                      FORCED_MOVEMENT_NONE, 0.f, 0.f, false);
+                    break;
+                case D::EyeStep::Siphon:
+                    ++next->siphons;
+                    DriveEyeCast(who, eye, flight.errand->siphonSpell);
+                    LOG_INFO("module.overseer",
+                             "overseer: the eye of '{}' siphons at marker {} (try {})",
+                             flight.targetName, next->entry, next->siphons);
+                    break;
+                case D::EyeStep::Recall:
+                    flight.ending = verdict.ending;
+                    ++flight.recalls;
+                    DriveEyeCast(who, eye, flight.errand->recallSpell);
+                    break;
+                case D::EyeStep::Cut:
+                    // What the recall's own script does to the character.
+                    flight.ending = verdict.ending;
+                    ++flight.cuts;
+                    who->RemoveAurasDueToSpell(flight.errand->controlSpell);
+                    break;
+                case D::EyeStep::End:
+                    flight.ending = verdict.ending;
+                    break;
+            }
+            if (verdict.step != D::EyeStep::End)
+            {
+                stillFlying.push_back(flight);
+                continue;
+            }
+
+            ReleaseHold(flight.targetName, who, "the eye's flight ended", FLY_EYE_HOLD_VERB);
+            bool const seenAll = *flight.ending == '\0';
+            LOG_INFO("module.overseer",
+                     "overseer: the eye of '{}' is back after {}ms, {} building(s) left: {}",
+                     flight.targetName, flight.waitedMs, flight.leftAfter,
+                     seenAll ? "all seen" : flight.ending);
+            if (seenAll)
+                SettleOnTheDeck(who, "eye flight");
+            WriteCommandRow(flight.id, seenAll ? "applied" : "unchanged", flight.ending,
+                            EyeFlightJson(flight, seenAll ? "progressed" : "nothing", flight.ending),
+                            "verifying", false);
+        }
+        _eyeFlights.swap(stillFlying);
     }
 
     // ----------------------------------------------------------------- hunt --
