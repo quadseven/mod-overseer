@@ -9330,6 +9330,11 @@ struct DestroySpec
 // `allow:starter` on `destroy` rows (#2034).
 constexpr char DESTROY_STARTER_CAPABILITY[] = "starter";
 
+// The value of the `stone_stander` build fact when this binary keeps
+// meeting-stone standers (guild and family) on their stand during ASSEMBLE
+// (#2032 / #2039).
+constexpr char STONE_STANDER_CAPABILITY[] = "stone";
+
 // The value of the `fly_eye` build fact when this binary carries `fly-eye
 // quest:<id>` (wow-overseer#3666).
 constexpr char FLY_EYE_CAPABILITY[] = "quest";
@@ -16679,6 +16684,13 @@ std::size_t ChooseRoadJoin(std::vector<RoadJoinOption> const& options,
 struct RouteCursor
 {
     std::uint32_t at{0};
+    // The point aimed at last, and for how many polls no point of the route has
+    // been at the walker's height. See RouteLegLimits::levelYards.
+    std::uint32_t aimed{0};
+    unsigned offLevelPolls{0};
+    // For how many polls the walker has stood on an aim of another height, since
+    // it last had one at its own.
+    unsigned onAimPolls{0};
 };
 
 // HAS A CHARACTER GOT FURTHER ALONG ITS SURVEYED ROUTE SINCE IT WAS LAST READ?
@@ -16846,6 +16858,30 @@ struct RouteLegLimits
     // not reached rather than forward to whichever point it happens to be
     // nearest, which on a route that doubles back is a point it never walked to.
     bool advanceOnArrival{false};
+    // HOW FAR ABOVE OR BELOW THE WALKER A POINT OF A SURVEYED ROUTE MAY LIE to
+    // count as near it or to be aimed at. A mountain road turns back above
+    // itself: measured on the map alone, a walker at the foot was nearest to
+    // the road over its head, and walked along the bottom under it. Asked only
+    // when the caller names the walker's height, and never of a measured
+    // corridor, which moves on arrival.
+    float levelYards{25.f};
+    // A HEIGHT CAN BE WRONG FOR A MOMENT: on a bridge, in water, in a fall, on a
+    // mount in the air. Then no point is at the walker's height, and it neither
+    // turns back nor stands: it keeps the aim it had. After this many polls of
+    // that the height is taken to be the survey's mistake, and the route is
+    // read on the map alone until a point is at the walker's height again. A
+    // walker that has stood as long on an aim of another height has reached it.
+    unsigned offLevelPolls{30};
+    // A PLAIN CLIMB IS NOT A FOLD. The next point of the road is always a good
+    // aim, or a steep piece would aim a walker at its own feet. A walker within
+    // `onRoadYards` of the road may also aim up it for the next
+    // `levelFreeYards` along it, and further, as far as before, while the way
+    // along the road is not longer than `foldRatio` times the straight line. The
+    // road out of the gorge is 1.6 times as long where it first rises over the
+    // walker, and twice at the end.
+    float onRoadYards{20.f};
+    float levelFreeYards{60.f};
+    float foldRatio{1.5f};
 };
 
 // WHICH POINT TO AIM AT THIS POLL, AND THE TWO RULES THAT ARE THE WHOLE OF IT.
@@ -16871,8 +16907,11 @@ struct RouteLegLimits
 //
 // NONSENSE LIMITS REFUSE rather than clamp, and a refusal here is `hasAim`
 // false, which every caller already handles as "aim at the errand".
+// `z` is the walker's own height, see RouteLegLimits::levelYards. Without it the
+// route is read on the map alone.
 RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
-                      float x, float y, RouteLegLimits const& limits);
+                      float x, float y, RouteLegLimits const& limits,
+                      std::optional<float> z = std::nullopt);
 
 // DOES THE PATH A MEASURED CORRIDOR LEG WAS GIVEN STAY ON THAT LEG? (#759)
 //
@@ -26236,8 +26275,14 @@ constexpr unsigned RAID_SEAT_WALK_DEATHS = 2;
 constexpr int64_t RAID_SEAT_ASK_AGAIN_SECONDS = 5 * 60;
 
 // Does the follower wall stand for this character? It opens for a seat of the
-// raid that is assembling, and for nobody else.
+// raid that is assembling or walking back while the raid is inside (HOLD,
+// CLEAR, RECOVER), and for nobody else.
 bool FollowerWallStands(bool groupedFollower, bool seatOfThisRaid, RaidRunPhase phase);
+
+// Whether a living guild seat outside while the raid is inside (HOLD, CLEAR or
+// RECOVER) is still inside its per-seat return window, bounded identically to
+// a ghost's run-back (RAID_RUNBACK_WAIT_SECONDS).
+bool RaidLivingSeatMayBeWalked(long outsideSeconds);
 
 // What the run remembers of one guild seat.
 struct RaidSeatWalkMemo

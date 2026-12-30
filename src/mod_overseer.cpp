@@ -11435,6 +11435,7 @@ private:
         bool removedMount{false};  // #1229: the re-mount source, suspended
         bool stoodItUp{false};
         bool dismountedIt{false};
+        bool atMeetingStone{false};  // mod-overseer#2032: stay: hold at a meeting stone
         time_t until{0};
         std::string verb;
         // WHERE THE HOLD MEANS, WHICH IS THE HALF #358 ADDED. Every field above
@@ -11588,6 +11589,18 @@ private:
     {
         static std::map<std::string, HoldRecord> holds;
         return holds;
+    }
+
+    // Whether `name` currently stands at a meeting stone on a `stay:` hold
+    // placed by a spawn walk arrival (mod-overseer#2032 / wow-overseer#2571).
+    static bool HasMeetingStoneStand(std::string const& name)
+    {
+        auto const& holds = HoldsInForce();
+        auto const it = holds.find(name);
+        if (it == holds.end() || it->second.verb != MAIL_WALK_HOLD_VERB ||
+            !it->second.atMeetingStone)
+            return false;
+        return it->second.until == 0 || time(nullptr) < it->second.until;
     }
 
     // Is this module holding this character still to cast right now? Asked by
@@ -27653,7 +27666,8 @@ private:
         OverseerDecisions::RouteLegLimits const first = RouteLimitsFor(state);
         OverseerDecisions::RouteCursor tried = state.routeCursor;
         OverseerDecisions::RouteAim const refused = OverseerDecisions::RouteLegStep(
-            tried, state.route, bot->GetPositionX(), bot->GetPositionY(), first);
+            tried, state.route, bot->GetPositionX(), bot->GetPositionY(), first,
+            bot->GetPositionZ());
         // An index no route has, when this poll's own aim came back empty.
         uint32 lastIndex = refused.hasAim ? refused.index
                                           : static_cast<uint32>(state.route.size());
@@ -27662,7 +27676,8 @@ private:
         {
             OverseerDecisions::RouteCursor copy = state.routeCursor;
             OverseerDecisions::RouteAim const aim = OverseerDecisions::RouteLegStep(
-                copy, state.route, bot->GetPositionX(), bot->GetPositionY(), limits);
+                copy, state.route, bot->GetPositionX(), bot->GetPositionY(), limits,
+                bot->GetPositionZ());
             // The same waypoint as the one just refused would be refused again.
             if (!aim.hasAim || aim.index == lastIndex)
                 continue;
@@ -27914,7 +27929,7 @@ private:
 
             OverseerDecisions::RouteAim const aim = OverseerDecisions::RouteLegStep(
                 state.routeCursor, state.route, bot->GetPositionX(),
-                bot->GetPositionY(), RouteLimitsFor(state));
+                bot->GetPositionY(), RouteLimitsFor(state), bot->GetPositionZ());
             if (!aim.hasAim)
             {
                 // Walked, or nothing left to offer. THE ROUTE IS DROPPED RATHER
@@ -61823,8 +61838,10 @@ private:
         // (wow-overseer ticket 765): what each has had, and how long ASSEMBLE had held
         // when one was last on its way.
         std::map<std::string, OverseerDecisions::RaidSeatWalkMemo> guildSeats;
+        std::map<std::string, int64_t> guildReturnSince;
+        std::set<std::string> guildReturnExpiredSaid;
         long seatsComingAt{0};
-        bool guildSeatsOut{false};  // ASSEMBLE drives them now
+        bool guildSeatsOut{false};  // ASSEMBLE or inside-return drives them now
         // The family's crossing to the door's continent (#1187): what it answered
         // this poll, since when this ASSEMBLE has read one, and whether the run
         // still has one to end. See DriveRaidCrossing.
@@ -62320,6 +62337,8 @@ private:
             _travelAims.Release(name, "the raid order ended");
         run.seatsWalking.clear();
         EndRaidSeatWalks(run, "the raid order ended");
+        run.guildReturnSince.clear();
+        run.guildReturnExpiredSaid.clear();
         ReleaseStayedSeats(run);
         run.stoneRowSource.clear();
         run.stoneRowTarget.clear();
@@ -63344,15 +63363,60 @@ private:
         CancelCrossBerthWalk(name, p, why, D::RAID_SEAT_WALK_ROW);
     }
 
-    // ASSEMBLE is over for this run, whatever ended it.
+    // ONE LIVING GUILD SEAT OUTSIDE WHILE THE RAID IS INSIDE (HOLD/CLEAR/RECOVER).
+    // Walks it back to the door via the guild far walk, bounded per seat by
+    // RAID_RUNBACK_WAIT_SECONDS (15m) like ghosts; combat and other walls are
+    // enforced inside DriveRaidGuildSeat -> RaidSeatWall.
+    void DriveRaidGuildSeatReturn(std::string const& family, RaidRunState& run,
+                                  OverseerDecisions::RaidDoor const* door, Player* member,
+                                  std::string const& name)
+    {
+        int64_t const now = static_cast<int64_t>(std::time(nullptr));
+        int64_t const since = run.guildReturnSince.emplace(name, now).first->second;
+        if (!OverseerDecisions::RaidLivingSeatMayBeWalked(static_cast<long>(now - since)))
+        {
+            if (RaidSeatWalkUnderWay(name))
+                EndRaidSeatWalk(name, "the return window expired");
+            if (run.guildReturnExpiredSaid.insert(name).second)
+                LOG_INFO("module.overseer",
+                         "overseer: raid run for family '{}' stops walking guild seat '{}' back "
+                         "to the {} door after {} minutes",
+                         family, name, door->name,
+                         static_cast<long>(OverseerDecisions::RAID_RUNBACK_WAIT_SECONDS / 60));
+            return;
+        }
+        DriveRaidGuildSeat(family, run, door, member, name);
+    }
+
+    // ASSEMBLE (or inside return) is over for this run, whatever ended it.
+    // While the raid stays inside (HOLD, CLEAR or RECOVER), keep each seat's
+    // return clock so a lone returning seat dying cannot reset its 15-minute
+    // window, and count a death if its walk was still under way when this poll
+    // beat RaidSeatWalkEnded.
     void EndRaidSeatWalks(RaidRunState& run, char const* why)
     {
+        namespace D = OverseerDecisions;
+        bool const inside = run.phase == D::RaidRunPhase::Hold ||
+                            run.phase == D::RaidRunPhase::Clear ||
+                            run.phase == D::RaidRunPhase::Recover;
+        if (!inside)
+        {
+            run.guildReturnSince.clear();
+            run.guildReturnExpiredSaid.clear();
+        }
         if (!run.guildSeatsOut)
             return;
+        int64_t const now = static_cast<int64_t>(std::time(nullptr));
         for (auto& [name, memo] : run.guildSeats)
         {
+            if (RaidSeatWalkUnderWay(name))
+            {
+                Player const* const member = ObjectAccessor::FindPlayerByName(name);
+                if (member && !member->IsAlive())
+                    D::NoteRaidSeatEnd(memo, false, true, now);
+            }
             EndRaidSeatWalk(name, why);
-            OverseerDecisions::NoteRaidSeatAssembleEnds(memo);
+            D::NoteRaidSeatAssembleEnds(memo);
         }
         run.guildSeatsOut = false;
         run.seatsComingAt = 0;
@@ -63467,10 +63531,18 @@ private:
     void DriveRaidSeatWalks(OverseerDecisions::FamilyRoster const& roster, RaidRunState& run,
                             Group* group, Player* head,
                             OverseerDecisions::RaidDoor const* door, bool walk, bool toDoor,
-                            std::set<std::string> const& misSaved)
+                            std::set<std::string> const& misSaved, unsigned quorumSeats = 0)
     {
         if (!walk || run.seatsToDoor != toDoor)
         {
+            if (group && group->isRaidGroup() &&
+                run.phase == OverseerDecisions::RaidRunPhase::Enter)
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* m = ref->GetSource();
+                    if (m && m->IsInWorld() && HasMeetingStoneStand(m->GetName()))
+                        ReleaseHold(m->GetName(), m, "the raid is going in", MAIL_WALK_HOLD_VERB);
+                }
             bool const wasToDoor = run.seatsToDoor;
             std::string away;
             unsigned stillAway = 0;
@@ -63556,6 +63628,19 @@ private:
             _travelAims.ReleaseRunAim(*it, aim, "it is no longer in the raid");
             it = run.seatsWalking.erase(it);
         }
+        unsigned seatsAtDoor = 0;
+        unsigned stoneStanders = 0;
+        if (!toDoor)
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* m = ref->GetSource();
+                if (!m || !m->IsInWorld() || !m->IsAlive())
+                    continue;
+                if (AtRaidDoor(m, door) || m->GetMapId() == door->insideMapId)
+                    ++seatsAtDoor;
+                else if (HasMeetingStoneStand(m->GetName()))
+                    ++stoneStanders;
+            }
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
@@ -63565,6 +63650,8 @@ private:
             bool const atDoor = AtRaidDoor(member, door);
             if (toDoor)
             {
+                if (HasMeetingStoneStand(name))
+                    ReleaseHold(name, member, "the raid is going in", MAIL_WALK_HOLD_VERB);
                 // Inside already, on the trigger (the knock takes it this
                 // poll), or saved to another copy: nothing to walk.
                 if (member->GetMapId() == door->insideMapId ||
@@ -63574,6 +63661,10 @@ private:
                 {
                     if (run.seatsWalking.erase(name))
                         _travelAims.Release(name, "the raider is back at the door");
+                    run.guildReturnSince.erase(name);
+                    run.guildReturnExpiredSaid.erase(name);
+                    if (RaidSeatWalkUnderWay(name))
+                        EndRaidSeatWalk(name, "the raider is back at the door");
                     continue;
                 }
                 _raidDoorWalkers.insert(name);
@@ -63586,6 +63677,10 @@ private:
                     // direct MovePoint used to bypass the travel safety gate.
                     if (run.seatsWalking.erase(name))
                         _travelAims.Release(name, "the raider reached the staging point");
+                    run.guildReturnSince.erase(name);
+                    run.guildReturnExpiredSaid.erase(name);
+                    if (RaidSeatWalkUnderWay(name))
+                        EndRaidSeatWalk(name, "the raider reached the staging point");
                     if (!SteerableAI(member) || member->IsInCombat())
                         continue;
                     MotionMaster* motion = member->GetMotionMaster();
@@ -63618,15 +63713,11 @@ private:
                                  roster.family, name, door->entryTriggerId, door->name);
                     continue;
                 }
-                // NOBODY WALKS A SEAT THAT IS NOT ON THE ROSTER BACK, so no aim is
-                // written for it and the line does not say that somebody does.
+                // Off-roster guild seats have no overseer_roster travel_npc row,
+                // so they return via the guild far walk bounded per seat like ghosts.
                 if (IsRaidGuildSeat(roster, name))
                 {
-                    if (run.seatsWalking.insert(name).second)
-                        LOG_INFO("module.overseer",
-                                 "overseer: raid run for family '{}' has '{}' alive outside {} "
-                                 "on map {} and no walk back for it: it is not on the roster",
-                                 roster.family, name, door->name, member->GetMapId());
+                    DriveRaidGuildSeatReturn(roster.family, run, door, member, name);
                     continue;
                 }
                 _travelAims.Claim(name, aim, OverseerDecisions::TravelOwner::Run);
@@ -63651,6 +63742,21 @@ private:
                 if (run.seatsWalking.erase(name))
                     _travelAims.ReleaseRunAim(name, aim, "it crosses with the raid's head");
                 continue;
+            }
+            // A SEAT STANDING AT A MEETING STONE FOR THE OTHERS (mod-overseer#2032):
+            // keep both guild and family seats on their stand while other seats are
+            // still needed, and release them last when only they remain for quorum.
+            if (!toDoor && HasMeetingStoneStand(name))
+            {
+                if (OverseerDecisions::RaidKeepAtMeetingStone(
+                        true, seatsAtDoor, quorumSeats, stoneStanders))
+                {
+                    if (run.seatsWalking.erase(name))
+                        _travelAims.ReleaseRunAim(name, aim, "it stands at the meeting stone");
+                    continue;
+                }
+                ReleaseHold(name, member, "the raid needs its last seats at the door",
+                            MAIL_WALK_HOLD_VERB);
             }
             // A FIGHT LED IT OFF THE DOOR. In the fight its hold is left alone; after it
             // the hold ends here, before the seat is sent back or given the raid's
@@ -64650,7 +64756,7 @@ private:
                 step.seatsToDoor || run.guildSeatsOut)
                 DriveRaidSeatWalks(roster, run, group, head, door,
                                    step.aimSeats || step.seatsToDoor, step.seatsToDoor,
-                                   misSavedNow);
+                                   misSavedNow, facts.quorumSeats);
 
             if (step.knockMembers || step.knockHead)
             {
@@ -64709,7 +64815,7 @@ private:
             if (OverseerDecisions::RaidAssemblyIsAbandoned(
                     run.phase, long(std::time(nullptr) - run.steppedAt)))
                 EndAbandonedAssembly(family, run);
-            if (run.phase != RaidRunPhase::Assemble)
+            if (run.phase != RaidRunPhase::Assemble && !run.seatsToDoor)
                 EndRaidSeatWalks(run, "the raid is no longer assembling");
         }
         DriveRaidDoorHolds();
@@ -93615,7 +93721,8 @@ private:
 
     // The same hold, kept standing at a quest party's objective for the seconds
     // the party has left rather than for the mailbox linger.
-    static void HoldAtTheObjective(Player* who, std::string const& name, uint32 seconds)
+    static void HoldAtTheObjective(Player* who, std::string const& name, uint32 seconds,
+                                   bool atMeetingStone = false)
     {
         auto& holds = HoldsInForce();
         auto const hold = holds.find(name);
@@ -93626,6 +93733,7 @@ private:
         hold->second.walkingUntil = 0;
         EndWalkLegLease(hold->second, GET_PLAYERBOT_AI(who));
         hold->second.until = time(nullptr) + seconds;
+        hold->second.atMeetingStone = atMeetingStone;
         AnchorHoldWhereItStands(hold->second, who);
     }
 
@@ -95495,7 +95603,14 @@ private:
                                        left > 0 ? static_cast<uint32>(left) : 0u);
                 }
                 else if (stays)
-                    HoldAtTheObjective(bot, check.targetName, ev.spawnStaySeconds);
+                {
+                    GameObjectTemplate const* const goTmpl =
+                        ev.spawnIsObject ? sObjectMgr->GetGameObjectTemplate(ev.mailboxEntry)
+                                         : nullptr;
+                    bool const atStone =
+                        goTmpl && goTmpl->type == GAMEOBJECT_TYPE_MEETINGSTONE;
+                    HoldAtTheObjective(bot, check.targetName, ev.spawnStaySeconds, atStone);
+                }
                 else if (arrivalHold == D::SpawnWalkArrivalHold::LingerForQuest)
                     LingerAtTheQuestHolder(bot, check.targetName);
                 else
