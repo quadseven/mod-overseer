@@ -19724,7 +19724,7 @@ private:
             facts.resting = bot->HasPlayerFlag(PLAYER_FLAGS_RESTING);
             uint32 const stone = HearthstoneSpellOf(bot);
             bool const hearthPending = HearthPendingFor(name);
-            facts.hearthReady = stone && !bot->HasSpellCooldown(stone) && !hearthPending;
+            facts.hearthReady = stone && !OverseerCompat::SpellOnCooldown(*bot, stone) && !hearthPending;
             facts.deathsHere = OverseerDecisions::CraftLoneDeathsInZone(
                 entry.second, bot->GetMapId(), bot->GetZoneId(), now);
             OverseerDecisions::CraftLoneDeathStep const step =
@@ -29522,7 +29522,7 @@ private:
             facts.ground = ReadLoneLegGround(bot, escort, aim, to.GetPositionX(),
                                              to.GetPositionY());
         uint32 const stone = HearthstoneSpellOf(bot);
-        facts.hearthReady = stone && !bot->HasSpellCooldown(stone);
+        facts.hearthReady = stone && !OverseerCompat::SpellOnCooldown(*bot, stone);
         if (bot->m_homebindMapId == bot->GetMapId())
         {
             float const bx = bot->m_homebindX - to.GetPositionX();
@@ -30117,7 +30117,7 @@ private:
                                             p->GetPositionY(), REVIVAL_AGGRO_RADIUS, 0).level;
                     ground.levelGap = LONE_LEG_LIMITS.levelGap;
                     uint32 const stone = HearthstoneSpellOf(p);
-                    ground.hearthReady = stone && !p->HasSpellCooldown(stone) &&
+                    ground.hearthReady = stone && !OverseerCompat::SpellOnCooldown(*p, stone) &&
                                          !HearthPendingFor(name) && !hearthRefused;
                     // A stone bound on another map is a hearth to another
                     // continent from the family (#274), never a way off here.
@@ -34642,7 +34642,7 @@ private:
                                               : ReadErrandRoad(bot, pos, state, name, target);
                     uint32 const stone = HearthstoneSpellOf(bot);
                     road.carriesStone = stone != 0;
-                    road.hearthReady = stone && !bot->HasSpellCooldown(stone);
+                    road.hearthReady = stone && !OverseerCompat::SpellOnCooldown(*bot, stone);
                     if (bot->m_homebindMapId == bot->GetMapId())
                     {
                         float const bx = bot->m_homebindX - pos.GetPositionX();
@@ -38539,7 +38539,7 @@ private:
                                 bot->GetPositionY(), REVIVAL_AGGRO_RADIUS, 0).level;
         facts.levelGap = LONE_LEG_LIMITS.levelGap;
         uint32 const stone = HearthstoneSpellOf(bot);
-        facts.hearthReady = stone && !bot->HasSpellCooldown(stone) && !HearthPendingFor(name);
+        facts.hearthReady = stone && !OverseerCompat::SpellOnCooldown(*bot, stone) && !HearthPendingFor(name);
         // A stone bound on another map is a hearth to another continent (#274).
         facts.boundOnMemberMap = bot->m_homebindMapId == bot->GetMapId();
         facts.restWhileSick = restWhileSick;
@@ -39406,7 +39406,7 @@ private:
             return true;
 
         uint32 const stone = HearthstoneSpellOf(bot);
-        bool const stoneOnCooldown = stone && bot->HasSpellCooldown(stone);
+        bool const stoneOnCooldown = stone && OverseerCompat::SpellOnCooldown(*bot, stone);
         bool const hearthReady = stone && !stoneOnCooldown && !HearthPendingFor(name);
         bool const inCombat = bot->IsInCombat();
         // The guild moving the member (a summon of it in flight) frees it from
@@ -44686,7 +44686,7 @@ private:
         facts.y = bot->GetPositionY();
         uint32 const stone = HearthstoneSpellOf(bot);
         facts.hasStone = stone != 0;
-        facts.stoneReady = stone && !bot->HasSpellCooldown(stone);
+        facts.stoneReady = stone && !OverseerCompat::SpellOnCooldown(*bot, stone);
         facts.sameMapBind = bot->m_homebindMapId == bot->GetMapId();
         facts.hearthPending = HearthPendingFor(bot->GetName());
         auto& state = _stallRecovery[LowerName(name)];
@@ -44780,7 +44780,7 @@ private:
         facts.walkSafe = walkSafe;
         uint32 const stone = HearthstoneSpellOf(bot);
         facts.hasStone = stone != 0;
-        facts.stoneReady = stone && !bot->HasSpellCooldown(stone);
+        facts.stoneReady = stone && !OverseerCompat::SpellOnCooldown(*bot, stone);
         facts.bindMap = bot->m_homebindMapId;
         facts.currentMap = bot->GetMapId();
         facts.hearthPending = HearthPendingFor(bot->GetName());
@@ -44962,7 +44962,7 @@ private:
         facts.onPlane = true;
         facts.groundOnRecord = groundOnRecord;
         facts.hasStone = stone != 0;
-        facts.stoneReady = stone && !bot->HasSpellCooldown(stone);
+        facts.stoneReady = stone && !OverseerCompat::SpellOnCooldown(*bot, stone);
         facts.bindMap = bot->m_homebindMapId;
         facts.currentMap = bot->GetMapId();
         facts.alreadyHearthedThisWindow =
@@ -45130,7 +45130,7 @@ private:
                 uint32 const spellId = HearthstoneSpellOf(bot);
                 member.facts.alive = bot->IsAlive();
                 member.facts.carriesStone = spellId != 0;
-                member.facts.onCooldown = spellId && bot->HasSpellCooldown(spellId);
+                member.facts.onCooldown = spellId && OverseerCompat::SpellOnCooldown(*bot, spellId);
                 member.facts.inCombat = bot->IsInCombat();
                 member.facts.moving = bot->isMoving();
                 member.facts.pending = HearthPendingFor(name);
@@ -45405,7 +45405,7 @@ private:
             uint32 const stone = HearthstoneSpellOf(member);
             if (HearthPendingFor(member->GetName()) ||
                 OverseerDecisions::StratholmeHearthLeavesTheYard(
-                    stone && !member->HasSpellCooldown(stone), member->m_homebindMapId,
+                    stone && !OverseerCompat::SpellOnCooldown(*member, stone), member->m_homebindMapId,
                     member->m_homebindX, member->m_homebindY))
                 hearthers.push_back(member->GetName());
         }
@@ -47785,7 +47785,7 @@ private:
                     uint32 const spellId = HearthstoneSpellOf(bot);
                     facts.alive = bot->IsAlive();
                     facts.carriesStone = spellId != 0;
-                    facts.onCooldown = spellId && bot->HasSpellCooldown(spellId);
+                    facts.onCooldown = spellId && OverseerCompat::SpellOnCooldown(*bot, spellId);
                     facts.inCombat = bot->IsInCombat();
                     facts.moving = bot->isMoving();
                     facts.pending = HearthPendingFor(name);
@@ -48150,7 +48150,7 @@ private:
                     uint32 const spellId = HearthstoneSpellOf(bot);
                     facts.alive = bot->IsAlive();
                     facts.carriesStone = spellId != 0;
-                    facts.onCooldown = spellId && bot->HasSpellCooldown(spellId);
+                    facts.onCooldown = spellId && OverseerCompat::SpellOnCooldown(*bot, spellId);
                     facts.inCombat = bot->IsInCombat();
                     facts.moving = bot->isMoving();
                     facts.pending = HearthPendingFor(name);
@@ -49620,7 +49620,7 @@ private:
                 m.inWorld = true;
                 m.alive = bot->IsAlive();
                 m.carriesStone = spellId != 0;
-                m.onCooldown = spellId && bot->HasSpellCooldown(spellId);
+                m.onCooldown = spellId && OverseerCompat::SpellOnCooldown(*bot, spellId);
                 m.bind.known = true;
                 m.bind.mapId = static_cast<uint32_t>(bot->m_homebindMapId);
                 m.bind.areaId = static_cast<uint32_t>(bot->m_homebindAreaId);
@@ -49843,7 +49843,7 @@ private:
                 uint32 const spellId = HearthstoneSpellOf(bot);
                 cast.alive = bot->IsAlive();
                 cast.carriesStone = spellId != 0;
-                cast.onCooldown = spellId && bot->HasSpellCooldown(spellId);
+                cast.onCooldown = spellId && OverseerCompat::SpellOnCooldown(*bot, spellId);
                 cast.inCombat = bot->IsInCombat();
                 cast.moving = bot->isMoving();
                 cast.pending = HearthPendingFor(name);
@@ -50958,7 +50958,7 @@ private:
                                          : -1.f;
                     m.alive = bot->IsAlive();
                     m.carriesStone = spellId != 0;
-                    m.onCooldown = spellId && bot->HasSpellCooldown(spellId);
+                    m.onCooldown = spellId && OverseerCompat::SpellOnCooldown(*bot, spellId);
                     m.inHearthSet =
                         bot->m_homebindMapId == plan.inn.mapId &&
                         std::hypot(bot->m_homebindX - plan.inn.x,
@@ -56644,7 +56644,7 @@ private:
             uint32 const spellId = HearthstoneSpellOf(bot);
             cast.alive = bot->IsAlive();
             cast.carriesStone = spellId != 0;
-            cast.onCooldown = spellId && bot->HasSpellCooldown(spellId);
+            cast.onCooldown = spellId && OverseerCompat::SpellOnCooldown(*bot, spellId);
             cast.inCombat = bot->IsInCombat();
             cast.moving = bot->isMoving();
             cast.pending = HearthPendingFor(name);
@@ -58157,7 +58157,7 @@ private:
                                     time_t(LONE_CROSSING_STANDDOWN_SECONDS * 2);
         uint32 const stone = HearthstoneSpellOf(p);
         facts.carriesStone = stone != 0;
-        facts.stoneReady = stone && !p->HasSpellCooldown(stone) &&
+        facts.stoneReady = stone && !OverseerCompat::SpellOnCooldown(*p, stone) &&
                            _strandedHearthTries[name] < OverseerDecisions::EXIT_HEARTH_ATTEMPTS;
         facts.hearthInFlight = HearthPendingFor(name);
 
@@ -58261,7 +58261,7 @@ private:
                 cast.onInsideMap = true;
                 cast.alive = facts.alive;
                 cast.carriesStone = facts.carriesStone;
-                cast.onCooldown = stone && p->HasSpellCooldown(stone);
+                cast.onCooldown = stone && OverseerCompat::SpellOnCooldown(*p, stone);
                 cast.inCombat = facts.inCombat;
                 cast.moving = p->isMoving();
                 cast.pending = facts.hearthInFlight;
@@ -61742,7 +61742,7 @@ private:
         }
         if (!spellId)
             return "item has no on-use spell";
-        if (who->HasSpellCooldown(spellId))
+        if (OverseerCompat::SpellOnCooldown(*who, spellId))
             return "item is on cooldown";
         WorldPacket raw(CMSG_USE_ITEM, 1 + 1 + 1 + 4 + 8 + 4 + 1 + 4);
         raw << uint8(item->GetBagSlot());
@@ -85031,7 +85031,7 @@ private:
                                     && !bot->HasUnitState(UNIT_STATE_IN_FLIGHT);
                     gate.standing = bot->IsStandState();
                     gate.moving = bot->isMoving();
-                    gate.spellReady = !bot->HasSpellCooldown(check.ev.spellId);
+                    gate.spellReady = !OverseerCompat::SpellOnCooldown(*bot, check.ev.spellId);
                     gate.globalReady = true;
                     if (SpellInfo const* info = sSpellMgr->GetSpellInfo(check.ev.spellId))
                         gate.globalReady =
@@ -86000,7 +86000,7 @@ private:
         // SPELL_FAILED_NOT_READY, and both of them report it to a client
         // (Player.cpp:7635 and Spell.cpp:5688). Asked here so the row says
         // `later` instead of `stayed`.
-        if (who->HasSpellCooldown(ev.spellId))
+        if (OverseerCompat::SpellOnCooldown(*who, ev.spellId))
             return refuse("hearthstone is on cooldown");
 
         ev.home = ReadHomeBind(who);
@@ -86137,9 +86137,9 @@ private:
                 gate.unmounted = !who->IsMounted();
                 gate.standing = who->IsStandState();
                 gate.still = !who->isMoving();
-                gate.ready = !who->HasSpellCooldown(ev.spellId);
+                gate.ready = !OverseerCompat::SpellOnCooldown(*who, ev.spellId);
                 // Spell::CheckCast:5711 returns SPELL_FAILED_NOT_READY on this
-                // and HasSpellCooldown above cannot see it. `conjure` has asked
+                // and the cooldown ask above cannot see it. `conjure` has asked
                 // it since #330; this gate had never been given the question.
                 gate.globalReady = !who->GetGlobalCooldownMgr().HasGlobalCooldown(spell);
                 gate.free = !who->IsNonMeleeSpellCast(false);
@@ -86269,7 +86269,7 @@ private:
 
             check.ev.now = ReadStandingPlace(bot);
             check.ev.cooldownAtVerdict =
-                check.ev.spellId && bot->HasSpellCooldown(check.ev.spellId) ? 1 : 0;
+                check.ev.spellId && OverseerCompat::SpellOnCooldown(*bot, check.ev.spellId) ? 1 : 0;
             check.ev.verdict = HearthReadBack(
                 check.ev.from, check.ev.home, check.ev.now,
                 OverseerDecisions::HEARTH_ARRIVED_YARDS,
@@ -86778,10 +86778,10 @@ private:
         if (spell->RequiresSpellFocus && !SpellFocusInReach(who, spell->RequiresSpellFocus))
             return refuse(Refusal::NoSpellFocus);
 
-        if (who->HasSpellCooldown(ev.spellId))
+        if (OverseerCompat::SpellOnCooldown(*who, ev.spellId))
             return refuse(Refusal::OnCooldown);
         // Spell::CheckCast:5711 returns SPELL_FAILED_NOT_READY on this and
-        // HasSpellCooldown above cannot see it.
+        // the cooldown ask above cannot see it.
         if (who->GetGlobalCooldownMgr().HasGlobalCooldown(spell))
             return refuse(Refusal::OnGlobalCooldown);
 
@@ -87001,7 +87001,7 @@ private:
                 gate.unmounted = !who->IsMounted();
                 gate.standing = who->IsStandState();
                 gate.still = !who->isMoving();
-                gate.ready = !who->HasSpellCooldown(ev.spellId);
+                gate.ready = !OverseerCompat::SpellOnCooldown(*who, ev.spellId);
                 gate.globalReady = !who->GetGlobalCooldownMgr().HasGlobalCooldown(spell);
                 gate.free = !who->IsNonMeleeSpellCast(false);
                 char const* const wall = OverseerDecisions::CastWallBlocker(gate);
@@ -87180,7 +87180,7 @@ private:
                     if (check.ev.powerAfter < check.ev.powerBefore)
                         read.costPaid = true;
                 }
-                check.ev.cooldownAtVerdict = bot->HasSpellCooldown(check.ev.spellId) ? 1 : 0;
+                check.ev.cooldownAtVerdict = OverseerCompat::SpellOnCooldown(*bot, check.ev.spellId) ? 1 : 0;
                 if (check.ev.cooldownAtVerdict)
                     read.costPaid = true;
             }
@@ -96012,7 +96012,7 @@ private:
             facts.spellKnown = who->HasSpell(request.spell) && info;
             item = who->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
             facts.mainHandEquipped = item && item->GetTemplate()->Class == ITEM_CLASS_WEAPON;
-            facts.spellOnCooldown = who->HasSpellCooldown(request.spell);
+            facts.spellOnCooldown = OverseerCompat::SpellOnCooldown(*who, request.spell);
             if (info && info->RequiresSpellFocus == 1552)
                 for (auto const& [spawnId, data] : sObjectMgr->GetAllGOData())
                 {
@@ -96037,7 +96037,7 @@ private:
             SpellInfo const* info = sSpellMgr->GetSpellInfo(request.spell);
             gate.wrongTarget = !info || !info->NeedsExplicitUnitTarget();
             gate.spellKnown = who->HasSpell(request.spell);
-            gate.itemOnCooldown = who->HasSpellCooldown(request.spell);
+            gate.itemOnCooldown = OverseerCompat::SpellOnCooldown(*who, request.spell);
             if (info && creature)
                 gate.reachYards = D::QuestUseCreatureReach(info->GetMaxRange(false, who));
         }
@@ -96068,7 +96068,7 @@ private:
                 // For a here use the missing spell is its own refusal, below.
                 gate.wrongTarget = !request.here && ev.spellId == 0;
                 gate.itemUsable = who->CanUseItem(item) == EQUIP_ERR_OK;
-                gate.itemOnCooldown = ev.spellId && who->HasSpellCooldown(ev.spellId);
+                gate.itemOnCooldown = ev.spellId && OverseerCompat::SpellOnCooldown(*who, ev.spellId);
             }
         }
 
@@ -96260,7 +96260,7 @@ private:
                     check.ev.itemAfter = int32(bot->GetItemCount(check.ev.itemEntry, false));
                     read.itemConsumed = check.ev.itemAfter < check.ev.itemBefore;
                 }
-                read.onCooldown = check.ev.spellId && bot->HasSpellCooldown(check.ev.spellId);
+                read.onCooldown = check.ev.spellId && OverseerCompat::SpellOnCooldown(*bot, check.ev.spellId);
             }
             check.ev.petGained =
                 D::QuestUsePetGained(check.ev.petBefore, bot->GetPetGUID().GetRawValue());
