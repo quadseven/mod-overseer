@@ -364,7 +364,7 @@ void StayHoldsAMeetingWalker()
     std::size_t const arrival = text.find("state == D::MailWalkState::Arrived && ev.goal == "
                                           "D::WalkGoal::Spawn");
     std::size_t const hold =
-        text.find("HoldAtTheObjective(bot, check.targetName, ev.spawnStaySeconds);", arrival);
+        text.find("HoldAtTheObjective(bot, check.targetName, ev.spawnStaySeconds, atStone);", arrival);
     std::size_t const release =
         text.find("ReleaseHold(check.targetName, bot, \"the walk to its work is over\"", arrival);
     Check("a walker with a stay is held at the spawn before the release branch",

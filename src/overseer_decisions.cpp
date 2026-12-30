@@ -2182,6 +2182,10 @@ std::vector<BuildFact> BuildReport(std::string const& coreVersion,
     // bridge writes `allow:starter` only while this fact reads "starter", so a
     // world without it is never sent a row it would refuse as malformed.
     facts.push_back(BuildFact{"destroy_starter", DESTROY_STARTER_CAPABILITY, SOURCE_COMPILED});
+    // MEETING-STONE STANDERS (#2032 / #2039): the bridge lets non-head family
+    // seats walk to the stone and click only while this fact reads "stone", so
+    // an older world never pulls them off the stone on the next ASSEMBLE poll.
+    facts.push_back(BuildFact{"stone_stander", STONE_STANDER_CAPABILITY, SOURCE_COMPILED});
     return facts;
 }
 
@@ -15146,7 +15150,8 @@ RoutePlan PlanFootRoute(std::vector<RouteNode> const& nodes,
 }
 
 RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
-                      float x, float y, RouteLegLimits const& limits)
+                      float x, float y, RouteLegLimits const& limits,
+                      std::optional<float> z)
 {
     RouteAim aim;
     if (route.empty())
@@ -15156,12 +15161,32 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
     if (cursor.at >= route.size())
         cursor.at = static_cast<std::uint32_t>(route.size()) - 1;
 
+    // A surveyed road may pass over the walker, see RouteLegLimits::levelYards.
+    bool heights = z && !limits.advanceOnArrival && limits.levelYards > 0.f;
+    auto const level = [&](RoutePoint const& point) {
+        return !heights || std::fabs(point.z - *z) <= limits.levelYards;
+    };
+    // ...and for a while the height itself may be what is wrong.
+    if (heights && cursor.offLevelPolls >= limits.offLevelPolls)
+    {
+        bool anyLevel = level(route[cursor.at]);
+        for (std::uint32_t i = cursor.at + 1; i < route.size() && !anyLevel; ++i)
+        {
+            float const d = PlaneDistance(route[i].x, route[i].y, x, y);
+            anyLevel = d <= limits.arrivedYards && level(route[i]);
+        }
+        if (anyLevel)
+            cursor.offLevelPolls = 0;
+        else
+            heights = false;
+    }
+
     // THE ROUTE IS SPENT WHEN ITS LAST POINT IS REACHED, and that is asked
     // FIRST. A character standing on the end of the route has a nearest point
     // and a lookahead like any other, and answering those before this one would
     // hand it its own feet every poll for the rest of the errand.
     RoutePoint const& last = route[route.size() - 1];
-    if (PlaneDistance(last.x, last.y, x, y) <= limits.arrivedYards)
+    if (PlaneDistance(last.x, last.y, x, y) <= limits.arrivedYards && level(last))
     {
         cursor.at = static_cast<std::uint32_t>(route.size()) - 1;
         aim.arrived = true;
@@ -15192,14 +15217,19 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
     // behind it, so a route cannot be walked backwards however the stepper
     // wanders.
     std::uint32_t nearest = cursor.at;
+    bool atLevel = level(route[cursor.at]);
     float nearestDistance = PlaneDistance(route[cursor.at].x, route[cursor.at].y, x, y);
     for (std::uint32_t i = cursor.at + 1; i < route.size(); ++i)
     {
         float const d = PlaneDistance(route[i].x, route[i].y, x, y);
         if (d < nearestDistance)
         {
-            nearest = i;
-            nearestDistance = d;
+            if (level(route[i]))
+            {
+                nearest = i;
+                nearestDistance = d;
+                atLevel = true;
+            }
             continue;
         }
         // Running away by more than a lookahead means the rest of the route is
@@ -15209,6 +15239,30 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
             break;
     }
     cursor.at = nearest;
+    if (heights && !atLevel)
+    {
+        // The aim it had, or as much of the way there as this reach allows.
+        ++cursor.offLevelPolls;
+        // ...and one that has reached that aim is not left standing on it.
+        if (cursor.aimed < route.size() &&
+            PlaneDistance(route[cursor.aimed].x, route[cursor.aimed].y, x, y) <=
+                limits.arrivedYards)
+            cursor.offLevelPolls = std::max(cursor.offLevelPolls, limits.offLevelPolls);
+        std::uint32_t kept = nearest;
+        while (kept + 1 < route.size() && kept < cursor.aimed &&
+               PlaneDistance(route[kept + 1].x, route[kept + 1].y, x, y) <=
+                   limits.lookaheadYards &&
+               !(limits.maxPointsAhead && kept - nearest >= limits.maxPointsAhead))
+            ++kept;
+        aim.hasAim = true;
+        aim.index = kept;
+        aim.x = route[kept].x;
+        aim.y = route[kept].y;
+        aim.z = route[kept].z;
+        return aim;
+    }
+    if (heights)
+        cursor.offLevelPolls = 0;
 
     // ...and the aim is the furthest point still inside the lookahead, and no
     // further ahead than the caller allows. See RouteLegLimits::maxPointsAhead:
@@ -15216,19 +15270,49 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
     // them does not work, so its caller passes one and gets the next point
     // rather than the furthest one it could see.
     std::uint32_t ahead = nearest;
-    while (ahead + 1 < route.size() &&
-           PlaneDistance(route[ahead + 1].x, route[ahead + 1].y, x, y) <= limits.lookaheadYards)
+    float along = 0.f;
+    for (std::uint32_t i = nearest + 1; i < route.size(); ++i)
     {
-        // Counted from the cursor, and the test is on how far `ahead` has
+        float const d = PlaneDistance(route[i].x, route[i].y, x, y);
+        if (d > limits.lookaheadYards)
+            break;
+        // Counted from the cursor, and the test is on how far `i - 1` has
         // ALREADY come rather than on where it is about to go: a bound of one
         // has to permit the first step or it would aim at the point the
         // character is standing on, which is the deadlock this whole limit
         // exists to avoid.
-        if (limits.maxPointsAhead && ahead - nearest >= limits.maxPointsAhead)
+        if (limits.maxPointsAhead && i - 1 - nearest >= limits.maxPointsAhead)
             break;
-        ++ahead;
+        along += PlaneDistance(route[i - 1].x, route[i - 1].y, route[i].x, route[i].y);
+        // A road overhead is passed over and not aimed at. The next point is
+        // always good, and so is a plain climb, see RouteLegLimits::onRoadYards.
+        bool const plainClimb =
+            nearestDistance <= limits.onRoadYards &&
+            (along <= limits.levelFreeYards || along <= limits.foldRatio * d);
+        if (i == nearest + 1 || plainClimb || level(route[i]))
+            ahead = i;
     }
 
+    cursor.aimed = ahead;
+    // The point before may be at the walker's height and this one not, though
+    // the walker stands on it: the end of a road the survey has wrong. It is
+    // not held there, see RouteLegLimits::offLevelPolls. Only an aim at its
+    // height ends the count, or two wrong points would send it to and fro.
+    if (level(route[ahead]))
+        cursor.onAimPolls = 0;
+    else if (PlaneDistance(route[ahead].x, route[ahead].y, x, y) <= limits.arrivedYards)
+    {
+        if (++cursor.onAimPolls >= limits.offLevelPolls)
+        {
+            cursor.onAimPolls = 0;
+            cursor.at = ahead;
+            if (ahead + 1 == route.size())
+            {
+                aim.arrived = true;
+                return aim;
+            }
+        }
+    }
     aim.hasAim = true;
     aim.index = ahead;
     aim.x = route[ahead].x;
