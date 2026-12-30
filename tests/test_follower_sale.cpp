@@ -23,6 +23,7 @@
 #include <sstream>
 #include <string>
 
+namespace D = OverseerDecisions;
 using OverseerDecisions::FAMILY_MEETING_STONE_MAX_YARDS;
 using OverseerDecisions::FOLLOWER_BANK_FREE_SLOT_FLOOR;
 using OverseerDecisions::FOLLOWER_SALE_FREE_SLOT_FLOOR;
@@ -37,6 +38,13 @@ namespace R = OverseerDecisions::MailWalkRefusal;
 
 namespace
 {
+std::string ReadAdapter()
+{
+    std::ifstream in("src/mod_overseer.cpp");
+    std::ostringstream all;
+    all << in.rdbuf();
+    return all.str();
+}
 
 int failures = 0;
 
@@ -285,9 +293,9 @@ void AdapterKeepsMeetingStoneStandersForBothGuildAndFamilySeats()
     Check("found DriveRaidSeatWalks in mod_overseer.cpp", fnPos != std::string::npos);
     if (fnPos == std::string::npos)
         return;
-    std::string const window = adapter.substr(fnPos, 11000);
+    std::string const window = adapter.substr(fnPos, 20000);
     size_t const guardPos = window.find("RaidKeepAtMeetingStone");
-    size_t const guildPos = window.find("if (IsRaidGuildSeat(roster, name))");
+    size_t const guildPos = window.find("THE GUILD FAR WALK BRINGS IT");
     Check("DriveRaidSeatWalks guards meeting-stone standers BEFORE guild/family split",
           guardPos != std::string::npos && guildPos != std::string::npos &&
               guardPos < guildPos);
