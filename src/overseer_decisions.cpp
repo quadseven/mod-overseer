@@ -2116,6 +2116,9 @@ std::vector<BuildFact> BuildReport(std::string const& coreVersion,
     // bridge writes `allow:starter` only while this fact reads "starter", so a
     // world without it is never sent a row it would refuse as malformed.
     facts.push_back(BuildFact{"destroy_starter", DESTROY_STARTER_CAPABILITY, SOURCE_COMPILED});
+    // THE EYE OF ACHERUS (`fly-eye quest:`): the bridge writes the row only while
+    // this fact reads "quest".
+    facts.push_back(BuildFact{"fly_eye", FLY_EYE_CAPABILITY, SOURCE_COMPILED});
     return facts;
 }
 
@@ -30769,6 +30772,15 @@ bool SettlesOnTheDeck(DeckSettleFacts const& facts)
     return facts.mapId == DEATH_KNIGHT_START_MAP_ID && facts.deathKnight &&
            facts.onAPaddedLevel && facts.alive && !facts.inCombat && !facts.inFlight &&
            !facts.heldByAnother;
+}
+
+GryphonRider GryphonRiderNow(DeckSettleFacts const& facts, uint32_t waitedMs)
+{
+    if (!facts.alive || facts.mapId != DEATH_KNIGHT_START_MAP_ID)
+        return GryphonRider::Lost;
+    if (!facts.inFlight && facts.onAPaddedLevel)
+        return GryphonRider::Landed;
+    return waitedMs >= GRYPHON_RIDE_CEILING_MS ? GryphonRider::Lost : GryphonRider::Riding;
 }
 
 bool RowLiftsDeckSettle(std::string const& kind)

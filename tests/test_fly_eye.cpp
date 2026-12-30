@@ -193,6 +193,15 @@ void TheRetries()
 
 }  // namespace
 
+void TheBuildSaysSo()
+{
+    bool said = false;
+    for (BuildFact const& fact : BuildReport("core", {}))
+        said = said || (fact.name == "fly_eye" && fact.value == "quest" &&
+                        fact.source == SOURCE_COMPILED);
+    Expect(said, "the build report carries the order's own fact");
+}
+
 int main()
 {
     TheRowParses();
@@ -201,6 +210,7 @@ int main()
     TheReachHolds();
     EveryBadEndTakesTheEyeBack();
     TheRetries();
+    TheBuildSaysSo();
     if (failures)
         return 1;
     std::puts("fly-eye: ok");

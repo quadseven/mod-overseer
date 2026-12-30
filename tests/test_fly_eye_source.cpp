@@ -64,6 +64,16 @@ int main()
     Expect(Has(Body(text, "bool ARowStillOwnsTheHold("), "flight : _eyeFlights"),
            "the hold sweep leaves a flying character held");
 
+    // The way to the mechanism is the gryphon: its rider is held where it lands.
+    std::size_t const click = text.find("status = ClickGryphonAtArrival(bot, ev, check.id, reason);");
+    Expect(click != std::string::npos &&
+               text.substr(click, 500).find("_gryphonRiders[check.targetName] = 0;") !=
+                   std::string::npos,
+           "a gryphon click that lifted the knight is remembered");
+    Expect(Has(Body(text, "void DeliverPendingCommands("), "SettleGryphonRiders(sincePollMs);") &&
+               Has(Body(text, "void SettleGryphonRiders("), "SettleOnTheDeck(who, "),
+           "every poll settles the riders that landed");
+
     std::string const start = Body(text, "char const* DoFlyEye(");
     for (char const* needed : {"QuestUserFacts(who, FLY_EYE_HOLD_VERB)", "D::QuestUseGate(gate)",
                                "HoldStillAndReport(", "DriveGameObjectUse(",

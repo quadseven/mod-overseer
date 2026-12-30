@@ -73730,6 +73730,9 @@ private:
         // Eye is and gives it its next step.
         ResolveEyeFlights(sincePollMs);
 
+        // ...and the knights a gryphon carries up to Acherus, held where they land.
+        SettleGryphonRiders(sincePollMs);
+
         // ...and the naturalize rows, which wait for a clean logout and a
         // fresh login before they act, and for a reset's walk home after.
         ResolveNaturalizeChecks(sincePollMs);
@@ -93267,12 +93270,8 @@ private:
     // not stood up or taken off a mount, since nothing is cast. It ends at the
     // character's next row (LiftDeckSettleForRow), at a walk that takes it over
     // (LetAWalkTakeOverASettle), or at its ceiling (ReleaseExpiredHolds).
-    static void SettleOnTheDeck(Player* who, char const* after)
+    static OverseerDecisions::DeckSettleFacts DeckFactsOf(Player* who)
     {
-        PlayerbotAI* botAI = who ? GET_PLAYERBOT_AI(who) : nullptr;
-        if (!botAI)
-            return;
-        std::string const name = who->GetName();
         OverseerDecisions::DeckSettleFacts facts;
         facts.mapId = who->GetMapId();
         facts.deathKnight = who->getClass() == CLASS_DEATH_KNIGHT;
@@ -93280,8 +93279,48 @@ private:
             OverseerDecisions::OnAPaddedLevel(TeleportPadsFor(who), StandingPoint(who));
         facts.alive = who->IsAlive();
         facts.inCombat = who->IsInCombat();
-        facts.inFlight = who->IsInFlight();
-        facts.heldByAnother = HeldStill(name);
+        facts.inFlight = who->IsInFlight() || who->GetVehicle();
+        facts.heldByAnother = HeldStill(who->GetName());
+        return facts;
+    }
+
+    // The knights a gryphon click lifted off, and how long ago (GryphonRiderNow):
+    // each is settled where it lands.
+    std::map<std::string, uint32> _gryphonRiders;
+
+    void SettleGryphonRiders(uint32 elapsedMs)
+    {
+        using OverseerDecisions::GryphonRider;
+        for (auto rider = _gryphonRiders.begin(); rider != _gryphonRiders.end();)
+        {
+            rider->second += elapsedMs;
+            Player* who = ObjectAccessor::FindPlayerByName(rider->first, false);
+            GryphonRider const now =
+                who && who->IsInWorld()
+                    ? OverseerDecisions::GryphonRiderNow(DeckFactsOf(who), rider->second)
+                    : GryphonRider::Lost;
+            if (now == GryphonRider::Riding)
+            {
+                ++rider;
+                continue;
+            }
+            if (now == GryphonRider::Landed)
+                SettleOnTheDeck(who, "gryphon ride");
+            else
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' did not come to a deck of Acherus within {}ms of its "
+                         "gryphon click", rider->first, rider->second);
+            rider = _gryphonRiders.erase(rider);
+        }
+    }
+
+    static void SettleOnTheDeck(Player* who, char const* after)
+    {
+        PlayerbotAI* botAI = who ? GET_PLAYERBOT_AI(who) : nullptr;
+        if (!botAI)
+            return;
+        std::string const name = who->GetName();
+        OverseerDecisions::DeckSettleFacts const facts = DeckFactsOf(who);
         if (!OverseerDecisions::SettlesOnTheDeck(facts))
             return;
         if (!HoldCharacterStill(who, botAI, name, OverseerDecisions::DECK_SETTLE_HOLD_VERB,
@@ -95383,6 +95422,8 @@ private:
                 word = ev.visit;
                 ReleaseHold(check.targetName, bot, "the gryphon click is over",
                             MAIL_WALK_HOLD_VERB);
+                if (!*reason)
+                    _gryphonRiders[check.targetName] = 0;
             }
             else if (state == D::MailWalkState::Arrived && ev.goal == D::WalkGoal::Trainer)
             {
@@ -97084,6 +97125,11 @@ private:
                              flight.targetName, next->entry, next->siphons);
                     break;
                 case D::EyeStep::Recall:
+                    LOG_INFO("module.overseer",
+                             "overseer: the eye of '{}' is called back at marker {}, {:.1f} yards "
+                             "from its place, after {} siphon(s) there: {}",
+                             flight.targetName, next ? next->entry : 0, facts.yardsToHover,
+                             facts.siphonsHere, *verdict.ending ? verdict.ending : "all seen");
                     flight.ending = verdict.ending;
                     ++flight.recalls;
                     DriveEyeCast(who, eye, flight.errand->recallSpell);
@@ -97107,8 +97153,9 @@ private:
             ReleaseHold(flight.targetName, who, "the eye's flight ended", FLY_EYE_HOLD_VERB);
             bool const seenAll = *flight.ending == '\0';
             LOG_INFO("module.overseer",
-                     "overseer: the eye of '{}' is back after {}ms, {} building(s) left: {}",
-                     flight.targetName, flight.waitedMs, flight.leftAfter,
+                     "overseer: the eye of '{}' is back after {}ms, {} building(s) left, the next "
+                     "at marker {}: {}",
+                     flight.targetName, flight.waitedMs, flight.leftAfter, next ? next->entry : 0,
                      seenAll ? "all seen" : flight.ending);
             if (seenAll)
                 SettleOnTheDeck(who, "eye flight");

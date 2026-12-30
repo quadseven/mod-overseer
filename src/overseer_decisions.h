@@ -9330,6 +9330,10 @@ struct DestroySpec
 // `allow:starter` on `destroy` rows (#2034).
 constexpr char DESTROY_STARTER_CAPABILITY[] = "starter";
 
+// The value of the `fly_eye` build fact when this binary carries `fly-eye
+// quest:<id>` (wow-overseer#3666).
+constexpr char FLY_EYE_CAPABILITY[] = "quest";
+
 DestroySpec ParseDestroySpec(std::string const& command);
 
 // The world's facts about the named item, as the executor read them.
@@ -9836,8 +9840,7 @@ char const* QuestUseOutcomeWord(QuestUseOutcome outcome);
 // Acherus. A player clicks the control mechanism, which starts a channel (51852)
 // that summons the Eye and hands it over; flies the Eye to each building; and
 // casts Siphon of Acherus (51859) there. No other order steers a creature the
-// character possesses, so no death knight of the roster ever passed the quest:
-// on 2026-12-30 three stood at it and none had finished it.
+// character possesses, so no death knight of the roster ever passed the quest.
 //
 // WHAT IS THE CORE'S. The mechanism's own click, the summon, the Eye's flight
 // down to New Avalon (its SmartAI path), and the credit: 51859 channels for six
@@ -33953,6 +33956,21 @@ struct DeckSettleFacts
 
 // Is the character held to settle where its row left it?
 bool SettlesOnTheDeck(DeckSettleFacts const& facts);
+
+// A KNIGHT THE GRYPHON BROUGHT UP SETTLES TOO (wow-overseer#3666). The class walk
+// ends at the click, before the flight, so nothing held the rider where it landed
+// and it wandered off the deck before its next order. So the click is remembered,
+// and each poll asks this until the rider stands on a deck or the wait is over.
+constexpr uint32_t GRYPHON_RIDE_CEILING_MS = 180000;
+
+enum class GryphonRider
+{
+    Riding,  // still in the air, or not yet on a deck: ask again
+    Landed,  // settle it
+    Lost,    // it never came to a deck, died, or left the map
+};
+
+GryphonRider GryphonRiderNow(DeckSettleFacts const& facts, uint32_t waitedMs);
 
 // Does the next row of this kind for the character lift its settle? Every kind
 // that acts does. A `probe` reads and a `chat` line speaks; neither moves it.
