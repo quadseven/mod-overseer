@@ -19420,6 +19420,15 @@ RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts)
     return RaidDoorHold::Hold;
 }
 
+RaidDoorGiveBack RaidDoorGiveBackFor(bool held, bool loggedIn, bool inWorld)
+{
+    if (held)
+        return RaidDoorGiveBack::Keep;
+    if (!loggedIn)
+        return RaidDoorGiveBack::Forget;
+    return inWorld ? RaidDoorGiveBack::Give : RaidDoorGiveBack::Keep;
+}
+
 bool RaidQuorumMet(RaidRunFacts const& facts)
 {
     return facts.assembled >= facts.quorumSeats && facts.assembledTanks >= facts.quorumTanks &&

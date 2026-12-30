@@ -179,6 +179,19 @@ void AnAssemblyNobodyStepsEnds()
         Check("no other phase is touched", !RaidAssemblyIsAbandoned(phase, 9000));
 }
 
+void WhatWasTakenIsGivenBack()
+{
+    Check("a raider still held keeps waiting for it",
+          RaidDoorGiveBackFor(true, true, true) == RaidDoorGiveBack::Keep);
+    Check("a raider let go in the world gets it back",
+          RaidDoorGiveBackFor(false, true, true) == RaidDoorGiveBack::Give);
+    // The task's case: the raid goes in, and the door's own teleport has the raider.
+    Check("one between two maps is asked again, not forgotten",
+          RaidDoorGiveBackFor(false, true, false) == RaidDoorGiveBack::Keep);
+    Check("one that logged out is forgotten",
+          RaidDoorGiveBackFor(false, false, false) == RaidDoorGiveBack::Forget);
+}
+
 void AStrategyChangeIsNotSavedUnderTheHold()
 {
     Check("`nc` waits", !RaidDoorCommandRefusal(true, "bridge", "nc +gather").empty());
@@ -251,6 +264,11 @@ void TheAdapterCarriesItOut()
     Check("and what it took is given back after that",
           given != std::string::npos && released < given);
 
+    std::size_t const looks = drive.find("FindPlayerByName(it->first, false)");
+    std::size_t const decides = drive.find("D::RaidDoorGiveBackFor(");
+    Check("the give-back sees a raider between two maps, and asks the rule first",
+          looks != std::string::npos && looks < decides && decides < given);
+
     std::string const hold = Body(text, "    void HoldAtRaidDoor(");
     Check("the module's own register holds", Has(hold, "HoldCharacterStill("));
     Check("a sitting raider stays seated",
@@ -273,6 +291,7 @@ int main()
     WhoIsAPerson();
     ItFightsAndIsRevived();
     ItEndsWithAssemble();
+    WhatWasTakenIsGivenBack();
     AnAssemblyWithoutItsHeadEnds();
     AnAssemblyNobodyStepsEnds();
     AStrategyChangeIsNotSavedUnderTheHold();
