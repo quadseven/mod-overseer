@@ -2197,6 +2197,10 @@ std::vector<BuildFact> BuildReport(std::string const& coreVersion,
     // THE EYE OF ACHERUS (`fly-eye quest:`): the bridge writes the row only while
     // this fact reads "quest".
     facts.push_back(BuildFact{"fly_eye", FLY_EYE_CAPABILITY, SOURCE_COMPILED});
+    // A CROSSING WITH A LEAVE (`cross-to-map ... leave:<minutes>`): the bridge
+    // writes the word only while this fact reads "leave", so an older world is
+    // never sent a row it would refuse as malformed.
+    facts.push_back(BuildFact{"crossing_leave", CROSSING_LEAVE_CAPABILITY, SOURCE_COMPILED});
     return facts;
 }
 

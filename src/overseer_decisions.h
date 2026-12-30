@@ -9448,6 +9448,10 @@ constexpr char DESTROY_STARTER_CAPABILITY[] = "starter";
 // (#2032 / #2039).
 constexpr char STONE_STANDER_CAPABILITY[] = "stone";
 
+// The value of the `crossing_leave` build fact when this binary takes
+// `leave:<minutes>` on a `cross-to-map` row (wow-overseer#4431).
+constexpr char CROSSING_LEAVE_CAPABILITY[] = "leave";
+
 // The value of the `fly_eye` build fact when this binary carries `fly-eye
 // quest:<id>` (wow-overseer#3666).
 constexpr char FLY_EYE_CAPABILITY[] = "quest";
