@@ -40,6 +40,14 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
+// The heads core carries SpellHistory.h (src/server/game/Spells); the pinned
+// core predates it, so the include is probed rather than spelled. The Spells
+// directory is on the adapter's include path in both cores (the adapter
+// includes Spell.h by bare name already).
+#if __has_include("SpellHistory.h")
+#include "SpellHistory.h"
+#endif
+
 #include <mutex>
 #include <set>
 
@@ -68,6 +76,23 @@ bool SessionIsHeadless(Session const& session)
         return session.IsBot();
     else
         return session.IsHeadless();
+}
+
+// --- Unit: HasSpellCooldown(id) (old) / GetSpellHistory()->HasCooldown(id) (new)
+// The heads core moved spell cooldowns off Unit into SpellHistory and removed
+// Unit::HasSpellCooldown with it; the trial of the heads core turned every
+// cooldown ask in the adapter into `no member named 'HasSpellCooldown' in
+// 'Player'` (infra#6512). SpellHistory::HasCooldown(id) with the default item
+// and category arguments is the successor ask on that core. The old branch
+// keeps the pinned core's call exactly as every call site made it before this
+// shim existed.
+template <typename UnitT>
+bool SpellOnCooldown(UnitT const& unit, uint32 spellId)
+{
+    if constexpr (requires { unit.HasSpellCooldown(spellId); })
+        return unit.HasSpellCooldown(spellId);
+    else
+        return unit.GetSpellHistory()->HasCooldown(spellId);
 }
 
 // --- Player::IsInChannel (old) / Channel::IsOn (new) ------------------------

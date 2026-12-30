@@ -15,11 +15,13 @@ int main()
         }
     };
 
-    check("large level gap and no progress", QuestIsStale(20, 7, false, false, 10), true);
-    check("exact level gap", QuestIsStale(20, 10, false, false, 10), true);
-    check("small level gap", QuestIsStale(20, 11, false, false, 10), false);
-    check("objective progress preserves quest", QuestIsStale(20, 7, true, false, 10), false);
-    check("active aim preserves quest", QuestIsStale(20, 7, false, true, 10), false);
-    check("invalid threshold is safe", QuestIsStale(20, 7, false, false, 0), false);
+    check("large level gap and no progress", QuestIsStale(20, 7, false, false, false, 10), true);
+    check("exact level gap", QuestIsStale(20, 10, false, false, false, 10), true);
+    check("small level gap", QuestIsStale(20, 11, false, false, false, 10), false);
+    check("objective progress preserves quest", QuestIsStale(20, 7, true, false, false, 10), false);
+    check("active aim preserves quest", QuestIsStale(20, 7, false, true, false, 10), false);
+    check("a class quest is never stale", QuestIsStale(60, 30, false, false, true, 10), false);
+    check("the same quest for every class is", QuestIsStale(60, 30, false, false, false, 10), true);
+    check("invalid threshold is safe", QuestIsStale(20, 7, false, false, false, 0), false);
     return failures;
 }

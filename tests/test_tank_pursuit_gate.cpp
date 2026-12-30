@@ -23,6 +23,7 @@ using OverseerDecisions::TankMayPursue;
 using OverseerDecisions::TankPursuitFacts;
 using OverseerDecisions::TankPursuitWithheld;
 using OverseerDecisions::TankStrategyListedName;
+using OverseerDecisions::WarriorTankDropsMeleeSpells;
 
 namespace
 {
@@ -137,6 +138,59 @@ void TheTankIsFoundByTheNameItIsListedUnder()
     Check("and nothing is said about withholding it", TankPursuitWithheld(facts).empty());
 }
 
+// #967. The open-world hour bucket counts SPELL_FAILED_OUT_OF_RANGE on Rend,
+// Disarm, Taunt and Shield Bash. Those come from the tank strategy. The chase
+// is withheld when there is no victim the gate will attack, when a hold has
+// the tank standing still, or when it is mounted, and the strategy used to
+// stay on through all three. Drop the spells then. Keep them in melee, on an
+// instance map, and when the warrior is not a tank or not in combat.
+void MeleeSpellsDropWhenTheChaseIsWithheld()
+{
+    TankPursuitFacts facts = TankOutOfReachInTheOpen();
+    Check("a warrior tank out of melee in the open world drops its melee spells",
+          WarriorTankDropsMeleeSpells(facts));
+    Check("and still chases while it is free to", TankMayPursue(facts));
+
+    facts = TankOutOfReachInTheOpen();
+    facts.inMeleeRange = true;
+    Check("a tank in melee reach keeps its melee spells", !WarriorTankDropsMeleeSpells(facts));
+
+    facts = TankOutOfReachInTheOpen();
+    facts.onInstanceMap = true;
+    Check("an instance map keeps the tank strategy (the dungeon owns the reach)",
+          !WarriorTankDropsMeleeSpells(facts));
+
+    facts = TankOutOfReachInTheOpen();
+    facts.hasVictim = false;
+    Check("no victim it may attack still drops the melee spells",
+          WarriorTankDropsMeleeSpells(facts));
+    Check("and does not chase without a victim", !TankMayPursue(facts));
+
+    facts = TankOutOfReachInTheOpen();
+    facts.heldStill = true;
+    Check("a hold drops the melee spells", WarriorTankDropsMeleeSpells(facts));
+    Check("and still does not chase under a hold", !TankMayPursue(facts));
+
+    facts = TankOutOfReachInTheOpen();
+    facts.mounted = true;
+    Check("a mounted tank drops the melee spells", WarriorTankDropsMeleeSpells(facts));
+    Check("and still does not chase while mounted", !TankMayPursue(facts));
+
+    facts = TankOutOfReachInTheOpen();
+    facts.inCombat = false;
+    Check("an idle tank keeps its strategy", !WarriorTankDropsMeleeSpells(facts));
+
+    facts = TankOutOfReachInTheOpen();
+    facts.tanks = false;
+    Check("a warrior that is not a tank keeps its combat engine",
+          !WarriorTankDropsMeleeSpells(facts));
+
+    facts = TankOutOfReachInTheOpen();
+    facts.classId = 2;
+    Check("another class is not the warrior melee-spell rule",
+          !WarriorTankDropsMeleeSpells(facts));
+}
+
 void ARefusalIsSaid()
 {
     TankPursuitFacts facts = TankOutOfReachInTheOpen();
@@ -186,6 +240,7 @@ int main()
     AHoldKeepsTheTankStill();
     MountedOrDeadDoesNotChase();
     TheTankIsFoundByTheNameItIsListedUnder();
+    MeleeSpellsDropWhenTheChaseIsWithheld();
     ARefusalIsSaid();
 
     if (failures)
