@@ -9261,6 +9261,18 @@ UnissuedFlightStep TownLeaderUnissuedFlight(bool mayCarryNewRpg, bool statusIsTr
     return statusIsTravelFlight ? UnissuedFlightStep::Cancel : UnissuedFlightStep::Leave;
 }
 
+StandingFlightStep StandingFlight(StandingFlightFacts const& facts, std::int64_t seconds,
+                                  unsigned tries)
+{
+    if (!facts.inFlight || facts.teleporting || !facts.splineEnded)
+        return StandingFlightStep::Leave;
+    if (seconds < STANDING_FLIGHT_SECONDS)
+        return StandingFlightStep::Wait;
+    if (tries >= STANDING_FLIGHT_TRIES || !facts.flightDrives || facts.node + 1 >= facts.nodes)
+        return StandingFlightStep::GiveUp;
+    return facts.lastNodeOnThisMap ? StandingFlightStep::Cross : StandingFlightStep::FlyOn;
+}
+
 UnissuedFlightStep ErrandLeaderUnissuedFlight(bool statusIsTravelFlight, bool moduleIssuedFlight,
                                               bool inFlight, std::optional<float> goalYards,
                                               std::optional<float> landingYards)

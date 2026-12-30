@@ -254,6 +254,7 @@
 #include "MapMgr.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "WaypointMovementGenerator.h"
 #include "PathGenerator.h"
 #include "ObjectMgr.h"
 #include "QuestDef.h"
@@ -9864,6 +9865,7 @@ public:
             KeepTownLeadersGrounded();
             // And a member roaming alone, for the same reason (#1518).
             KeepRoamersGrounded();
+            CarryStandingFlights();
         }
         if (_partyTimer >= PARTY_POLL_MS)
         {
@@ -28791,6 +28793,107 @@ private:
                  inFlight ? "already airborne, leaving the taxi alone" :
                             "landing is farther away, cancelled on the ground");
     }
+
+    // A FLIGHT THAT STANDS STILL IN THE AIR IS CARRIED ON (#2021), along its own
+    // taxi path: see OverseerDecisions::StandingFlight. Every bot, because a
+    // seat outside the roster hangs the same way.
+    void CarryStandingFlights()
+    {
+        std::int64_t const now = std::time(nullptr);
+        std::map<std::string, StandingFlightClock> standing;
+        // Copied first: a crossing takes the character off its map.
+        std::vector<Player*> flying;
+        for (auto const& entry : ObjectAccessor::GetPlayers())
+            if (entry.second && entry.second->IsInWorld() && entry.second->IsInFlight() &&
+                SteerableAI(entry.second))
+                flying.push_back(entry.second);
+        for (Player* const bot : flying)
+        {
+            MotionMaster* const motion = bot->GetMotionMaster();
+            auto* const flight =
+                motion->GetCurrentMovementGeneratorType() == FLIGHT_MOTION_TYPE
+                    ? dynamic_cast<FlightPathMovementGenerator*>(motion->top())
+                    : nullptr;
+            OverseerDecisions::StandingFlightFacts facts;
+            facts.inFlight = true;
+            facts.teleporting = bot->IsBeingTeleported();
+            facts.splineEnded = bot->movespline->Finalized();
+            if (flight)
+            {
+                auto const& path = flight->GetPath();
+                facts.node = flight->GetCurrentNode();
+                facts.nodes = path.size();
+                // A node of another map is no place to fly on to from here.
+                facts.flightDrives =
+                    facts.node < facts.nodes && path[facts.node]->mapid == bot->GetMapId();
+                facts.lastNodeOnThisMap =
+                    facts.node + 1 < facts.nodes &&
+                    path[facts.node + 1]->mapid != path[facts.node]->mapid;
+            }
+
+            std::string const& name = bot->GetName();
+            auto const seen = _standingFlights.find(name);
+            StandingFlightClock clock =
+                seen == _standingFlights.end() ? StandingFlightClock{now} : seen->second;
+            auto const step =
+                OverseerDecisions::StandingFlight(facts, now - clock.since, clock.tries);
+            if (step == OverseerDecisions::StandingFlightStep::Leave)
+            {
+                // It flies again after a try: the tries stay with this flight, so
+                // one that stops at every poll is not carried on for ever.
+                if (clock.tries)
+                {
+                    clock.since = now;
+                    standing[name] = clock;
+                }
+                continue;
+            }
+            if (step == OverseerDecisions::StandingFlightStep::GiveUp && !clock.said)
+            {
+                clock.said = true;
+                LOG_WARN("module.overseer",
+                         "overseer: '{}' stands still in flight on map {} at ({:.0f}, {:.0f}) and "
+                         "cannot be carried on (node {} of {}, {} tries); its next login ends the "
+                         "flight (#2021)",
+                         name, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                         facts.node, facts.nodes, clock.tries);
+            }
+            bool const cross = step == OverseerDecisions::StandingFlightStep::Cross;
+            if (cross || step == OverseerDecisions::StandingFlightStep::FlyOn)
+            {
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' stood still in flight on map {} for {} seconds at node {} "
+                         "of {}; it goes on along its own path{} (#2021)",
+                         name, bot->GetMapId(), now - clock.since, facts.node, facts.nodes,
+                         cross ? " over the map border" : "");
+                clock.since = now;
+                ++clock.tries;
+                if (cross)
+                {
+                    // WorldSession::HandleMoveSplineDoneOpcode, far teleport case.
+                    flight->SetCurrentNodeAfterTeleport();
+                    TaxiPathNodeEntry const* const node =
+                        flight->GetPath()[flight->GetCurrentNode()];
+                    flight->SkipCurrentNode();
+                    bot->TeleportTo(node->mapid, node->x, node->y, node->z,
+                                    bot->GetOrientation(), TELE_TO_NOT_LEAVE_TAXI);
+                }
+                else
+                    flight->DoReset(bot);
+            }
+            standing[name] = clock;
+        }
+        _standingFlights.swap(standing);
+    }
+
+    struct StandingFlightClock
+    {
+        std::int64_t since = 0;
+        unsigned tries = 0;
+        bool said = false;
+    };
+    // Only names still in the air: a landing or a logout ends the clock.
+    std::map<std::string, StandingFlightClock> _standingFlights;
 
     // A FAMILY WAITING IN TOWN IS NOT FLOWN AWAY BY ITS LEADER (#697).
     //

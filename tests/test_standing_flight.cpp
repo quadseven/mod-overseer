@@ -1,0 +1,109 @@
+// A flight that stands still in the air is carried on along its own taxi path
+// (#2021): over a map border, where only a client's answer moves it, and after a
+// stop inside one map.
+
+#include "overseer_decisions.h"
+
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+
+using namespace OverseerDecisions;
+
+namespace
+{
+
+int failures = 0;
+
+void Check(char const* what, bool ok)
+{
+    if (ok)
+        return;
+    std::cerr << "FAIL " << what << "\n";
+    ++failures;
+}
+
+StandingFlightFacts AtTheBorder()
+{
+    StandingFlightFacts facts;
+    facts.inFlight = true;
+    facts.splineEnded = true;
+    facts.flightDrives = true;
+    facts.node = 41;
+    facts.nodes = 80;
+    facts.lastNodeOnThisMap = true;
+    return facts;
+}
+
+StandingFlightStep Step(StandingFlightFacts const& facts,
+                        std::int64_t seconds = STANDING_FLIGHT_SECONDS, unsigned tries = 0)
+{
+    return StandingFlight(facts, seconds, tries);
+}
+
+}  // namespace
+
+int main()
+{
+    auto const border = AtTheBorder();
+    Check("at the border it goes over to the other map", Step(border) == StandingFlightStep::Cross);
+
+    auto inside = border;
+    inside.lastNodeOnThisMap = false;
+    Check("inside a map it flies on from where it stands",
+          Step(inside) == StandingFlightStep::FlyOn);
+
+    Check("the bot module answers first, for as long as the wait lasts",
+          Step(border, STANDING_FLIGHT_SECONDS - 1) == StandingFlightStep::Wait);
+
+    auto moving = border;
+    moving.splineEnded = false;
+    Check("a flight that moves is left alone", Step(moving) == StandingFlightStep::Leave);
+    auto ported = border;
+    ported.teleporting = true;
+    Check("one that is being teleported is left alone",
+          Step(ported) == StandingFlightStep::Leave);
+    auto walking = border;
+    walking.inFlight = false;
+    Check("one that is not in flight is left alone", Step(walking) == StandingFlightStep::Leave);
+
+    auto noDriver = border;
+    noDriver.flightDrives = false;
+    Check("without the flight's own movement nothing is made up",
+          Step(noDriver) == StandingFlightStep::GiveUp);
+    auto last = border;
+    last.node = last.nodes - 1;
+    Check("at the last node there is nowhere to go on to",
+          Step(last) == StandingFlightStep::GiveUp);
+    Check("after its tries it is given up",
+          Step(border, STANDING_FLIGHT_SECONDS, STANDING_FLIGHT_TRIES) ==
+              StandingFlightStep::GiveUp);
+    Check("the last try is still made",
+          Step(border, STANDING_FLIGHT_SECONDS, STANDING_FLIGHT_TRIES - 1) ==
+              StandingFlightStep::Cross);
+
+    std::ifstream input("src/mod_overseer.cpp");
+    std::string const source((std::istreambuf_iterator<char>(input)), {});
+    auto const from = source.find("    void CarryStandingFlights()");
+    Check("the adapter is there", from != std::string::npos);
+    if (from != std::string::npos)
+    {
+        std::string const drive = source.substr(from, source.find("\n    }\n", from) - from);
+        auto const after = drive.find("flight->SetCurrentNodeAfterTeleport();");
+        auto const skip = drive.find("flight->SkipCurrentNode();");
+        auto const port = drive.find("TELE_TO_NOT_LEAVE_TAXI");
+        Check("it crosses in the core's own order",
+              after != std::string::npos && after < skip && skip < port &&
+                  port != std::string::npos);
+        Check("a character with a client is not touched",
+              drive.find("SteerableAI(entry.second)") != std::string::npos);
+        Check("the roster poll calls it",
+              source.find("            CarryStandingFlights();") != std::string::npos);
+    }
+
+    if (failures)
+        return 1;
+    std::cout << "standing flight: all checks passed\n";
+    return 0;
+}
