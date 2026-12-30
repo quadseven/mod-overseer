@@ -41187,6 +41187,7 @@ private:
         facts.holdSeconds = GHOST_REFUSED_HOLD_SECONDS;
         GraveyardStruct const* const nearest = sGraveyard->GetClosestGraveyard(bot, bot->GetTeamId());
         facts.healerKnown = nearest && nearest->Map == bot->GetMapId();
+        facts.healerWalkUnderWay = st.refusedHealerTaken && !st.healerWalkSpent;
         facts.healerWalkFailed = st.refusedHealerTaken && st.healerWalkSpent;
         facts.corpseInLava = ghost.corpseInLava;
         OverseerDecisions::GhostRecovery const step =
@@ -41245,7 +41246,8 @@ private:
                          nearest ? nearest->name : "unknown");
             // Start or retry a natural walk to the nearest healer.
             st.refusedHealerTaken = true;
-            st.refusedHoldSince = 0;
+            if (ghost.corpseInLava)
+                st.refusedHoldSince = 0;
             st.healerGrave = nearest;
             st.healerRerouted = false;
             st.healerWalkSpent = false;

@@ -28021,6 +28021,7 @@ struct RefusedHealerFacts
     int64_t heldSeconds{0};
     int64_t holdSeconds{0};
     bool healerKnown{false};
+    bool healerWalkUnderWay{false};
     bool healerWalkFailed{false};
     bool corpseInLava{false};
 };

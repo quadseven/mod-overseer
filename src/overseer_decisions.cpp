@@ -22723,7 +22723,7 @@ GhostRecovery RefusedHealerFallback(RefusedHealerFacts const& facts,
                              facts.strongestNearCorpse >= facts.level + limits.levelGap;
     if ((!repeat && !outlevelled) || facts.liveThreatsNearCorpse == 0)
         return GhostRecovery::CorpseRun;
-    if (facts.healerWalkFailed && facts.healerKnown)
+    if ((facts.healerWalkUnderWay || facts.healerWalkFailed) && facts.healerKnown)
         return GhostRecovery::SpiritHealer;
     if (facts.heldSeconds < facts.holdSeconds || !facts.healerKnown)
         return GhostRecovery::Wait;

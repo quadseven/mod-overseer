@@ -86,6 +86,12 @@ void AHoldEndsAtAHealerNeverTheCorpse()
     f.heldSeconds = 1200;
     Check("a killer that never moves ends at the nearest healer",
           RefusedHealerFallback(f) == GhostRecovery::SpiritHealer);
+    f.healerWalkUnderWay = true;
+    f.heldSeconds = 0;
+    Check("once the healer walk is under way, the next pass keeps walking even if the clock resets",
+          RefusedHealerFallback(f) == GhostRecovery::SpiritHealer);
+    f.healerWalkUnderWay = false;
+    f.heldSeconds = 1200;
     f.healerWalkFailed = true;
     Check("a failed walk with a live threat retries the natural healer walk",
           RefusedHealerFallback(f) == GhostRecovery::SpiritHealer);
@@ -166,8 +172,11 @@ void TheAdapterIsWired()
               std::string::npos);
     Check("the fallback receives corpseInLava (#1573)",
           source.find("facts.corpseInLava = ghost.corpseInLava;") != std::string::npos);
-    Check("retrying the healer walk resets the refused-hold clock (#1573)",
-          source.find("st.refusedHealerTaken = true;\n            st.refusedHoldSince = 0;") !=
+    Check("the fallback receives healerWalkUnderWay (#1573)",
+          source.find("facts.healerWalkUnderWay = st.refusedHealerTaken && !st.healerWalkSpent;") !=
+              std::string::npos);
+    Check("retrying a lava healer walk resets the refused-hold clock for lava only (#1573)",
+          source.find("if (ghost.corpseInLava)\n                st.refusedHoldSince = 0;") !=
               std::string::npos);
     Check("the choice goes through it only where the ladder is absent",
           source.find("if (choice == OverseerDecisions::GhostRecovery::Ladder && !ladder)\n"
