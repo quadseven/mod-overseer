@@ -2165,6 +2165,10 @@ struct WadeMoverFacts
     float aimZ{0.f};
     // NameTheController's words for who holds it when nothing above does.
     std::string controller;
+    // Last overseer_command delivered to this character in memory (#1573),
+    // empty when none was seen since restart, with age in seconds (-1 if none).
+    std::string lastOrder;
+    long long lastOrderAgeSeconds{-1};
 };
 std::string WadeMoverName(WadeMoverFacts const& facts);
 std::string WadeMoverLine(std::string const& name, unsigned repeats, WadeMoverFacts const& facts);
@@ -2173,6 +2177,33 @@ std::string WadeMoverLine(std::string const& name, unsigned repeats, WadeMoverFa
 // repeats, empty for none.
 bool SayWadeMover(unsigned repeats, unsigned cap, std::string const& said,
                   std::string const& mover);
+
+// PER-CHARACTER LAVA WADE-OUT CAP FOR NATURAL GUILD MEMBERS (#1573).
+// After three wade-outs within five minutes, try the character's hearthstone
+// once if ready; otherwise let it be until the window clears so 150 raiders
+// cannot flood the log or loop indefinitely.
+inline constexpr unsigned GUILD_WADE_CAP = 3;
+inline constexpr int64_t GUILD_WADE_WINDOW_SECONDS = 300;
+
+enum class GuildLavaCapStep : uint8_t
+{
+    None,
+    Wade,
+    WadeQuietly,
+    Hearth,
+};
+
+struct GuildLavaCapFacts
+{
+    unsigned wadesInWindow{0};
+    unsigned cap{GUILD_WADE_CAP};
+    bool hearthTriedInWindow{false};
+    bool hearthReady{false};
+    bool inLava{true};
+};
+
+GuildLavaCapStep GuildLavaCapNext(GuildLavaCapFacts const& facts);
+void PruneGuildWadeWindow(std::vector<int64_t>& stamps, int64_t now, int64_t windowSeconds);
 
 // DOES ANY SAMPLE ALONG A LEG HIT LETHAL LIQUID (#1834)?
 bool LegCrossesLethalLiquid(std::vector<bool> const& lethalSamples);
@@ -27952,6 +27983,7 @@ struct RefusedHealerFacts
     int64_t holdSeconds{0};
     bool healerKnown{false};
     bool healerWalkFailed{false};
+    bool corpseInLava{false};
 };
 GhostRecovery RefusedHealerFallback(RefusedHealerFacts const& facts,
                                     GhostRecoveryLimits const& limits = GhostRecoveryLimits{});

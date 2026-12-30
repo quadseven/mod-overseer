@@ -46,7 +46,13 @@ using OverseerDecisions::LegCrossesLethalLiquid;
 using OverseerDecisions::LegLineCrossesLethalLiquid;
 using OverseerDecisions::MayResumeAfterWade;
 using OverseerDecisions::PickWadeOut;
+using OverseerDecisions::GUILD_WADE_CAP;
+using OverseerDecisions::GUILD_WADE_WINDOW_SECONDS;
+using OverseerDecisions::GuildLavaCapFacts;
+using OverseerDecisions::GuildLavaCapNext;
+using OverseerDecisions::GuildLavaCapStep;
 using OverseerDecisions::PickWadeOutRepeat;
+using OverseerDecisions::PruneGuildWadeWindow;
 using OverseerDecisions::MoveGenerator;
 using OverseerDecisions::RetakeTheHold;
 using OverseerDecisions::SayWadeMover;
@@ -415,14 +421,62 @@ int main()
         facts.aimX = -7504.1f;
         facts.aimY = -2190.8f;
         facts.aimZ = 165.3f;
+        facts.lastOrder = "sell:walk-to-vendor any max:20000";
+        facts.lastOrderAgeSeconds = 660;
         std::string const line = WadeMoverLine("Tester", 3, facts);
         Check("the line names the character", Has(line, "'Tester'"), true);
         Check("the line names the mover", Has(line, "the walk to a flight master"), true);
         Check("the line names the aim", Has(line, "(-7504.1, -2190.8, 165.3)"), true);
         Check("the line names the generator", Has(line, "point generator"), true);
+        Check("the line names the last order and age",
+              Has(line, "last order 'sell:walk-to-vendor any max:20000' (660s ago)"), true);
         facts.hasAim = false;
+        facts.lastOrder.clear();
+        facts.lastOrderAgeSeconds = -1;
         Check("no aim is said, not printed as the origin",
               Has(WadeMoverLine("Tester", 3, facts), "no aim it can name"), true);
+        Check("no last order is said explicitly",
+              Has(WadeMoverLine("Tester", 3, facts), "last order none"), true);
+
+        // Guild per-character lava wade-out cap: 3 in 5 minutes -> over the cap
+        // in lava wades out quietly (never casts hearthstone while burning in
+        // lava), and once on dry ground with a ready hearthstone tries DoHearth
+        // once per 5m window (#1573).
+        {
+            GuildLavaCapFacts gf;
+            gf.wadesInWindow = 0;
+            gf.hearthReady = true;
+            gf.inLava = true;
+            Check("first guild lava wade-out walks out with logging",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::Wade, true);
+            gf.wadesInWindow = GUILD_WADE_CAP - 1;
+            Check("third guild lava wade-out still walks out with logging",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::Wade, true);
+            gf.wadesInWindow = GUILD_WADE_CAP;
+            Check("over the cap in lava wades out quietly first, never hearths in lava",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::WadeQuietly, true);
+            Check("second pass in lava over the cap still wades quietly",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::WadeQuietly, true);
+            gf.inLava = false;
+            Check("dry ground over the cap with ready hearthstone casts hearthstone",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::Hearth, true);
+            gf.hearthTriedInWindow = true;
+            Check("hearthstone is tried once per 5m window on dry ground, then none",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::None, true);
+            gf.hearthTriedInWindow = false;
+            gf.hearthReady = false;
+            Check("dry ground over the cap without ready hearthstone does nothing",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::None, true);
+            gf.wadesInWindow = GUILD_WADE_CAP - 1;
+            gf.hearthReady = true;
+            Check("dry ground below the cap does not hearth",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::None, true);
+
+            std::vector<int64_t> stamps{1000, 1200, 1290, 1450};
+            PruneGuildWadeWindow(stamps, 1400, GUILD_WADE_WINDOW_SECONDS);
+            Check("prune drops stamps older than 5m and future stamps",
+                  stamps.size() == 2 && stamps[0] == 1200 && stamps[1] == 1290, true);
+        }
 
         Check("below the cap nothing is said", SayWadeMover(2, 3, "", "follow"), false);
         Check("at the cap the mover is said", SayWadeMover(3, 3, "", "follow"), true);
@@ -527,6 +581,17 @@ int main()
           mover < driveBody.find("->MovePoint(WADE_POINT_ID"), true);
     Check("the drive says it through the shared decision",
           Has(driveBody, "OverseerDecisions::SayWadeMover("), true);
+    Check("the drive covers open-world natural guild members from memory (#1573)",
+          Has(driveBody, "NaturalGuilds()") && Has(driveBody, "ObjectAccessor::GetPlayers()") &&
+              Has(driveBody, "bot->GetMap()->Instanceable()"),
+          true);
+    Check("the drive applies the guild 3-in-5m cap through the shared decision (#1573)",
+          Has(driveBody, "OverseerDecisions::GuildLavaCapNext(") &&
+              Has(driveBody, "OverseerDecisions::PruneGuildWadeWindow(") &&
+              Has(driveBody, "OverseerDecisions::GuildLavaCapStep::WadeQuietly"),
+          true);
+    Check("the drive hearths a capped guild member through DoHearth (#1573)",
+          Has(driveBody, "DoHearth(bot, \"use\", status, evidence, _pendingHearths, 0)"), true);
 
     // THE TRAVEL DRIVE GATES RESUMPTION AT THE WADE REPEAT CAP (#1834).
     std::size_t const travel = text.find("void DriveTravel()");

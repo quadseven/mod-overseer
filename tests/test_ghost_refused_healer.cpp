@@ -99,6 +99,33 @@ void AHoldEndsAtAHealerNeverTheCorpse()
           RefusedHealerFallback(f) == GhostRecovery::Wait);
 }
 
+void ACorpseInLavaNeverReclaims()
+{
+    RefusedHealerFacts f;
+    f.deathsHere = 1;
+    f.level = 60;
+    f.liveThreatsNearCorpse = 0;
+    f.corpseInLava = true;
+    f.holdSeconds = 1200;
+    f.healerKnown = true;
+    Check("a corpse in lava takes the spirit healer on first death with zero hostiles",
+          RefusedHealerFallback(f) == GhostRecovery::SpiritHealer);
+    f.healerWalkFailed = true;
+    f.heldSeconds = 1199;
+    Check("a failed healer walk with a corpse in lava waits during the hold",
+          RefusedHealerFallback(f) == GhostRecovery::Wait);
+    f.heldSeconds = 1200;
+    Check("once the hold is over, a failed lava healer walk tries the spirit healer again",
+          RefusedHealerFallback(f) == GhostRecovery::SpiritHealer);
+    f.healerKnown = false;
+    Check("a corpse in lava without a known healer waits rather than reclaim in lava",
+          RefusedHealerFallback(f) == GhostRecovery::Wait);
+    f.healerWalkFailed = false;
+    f.heldSeconds = 0;
+    Check("first death in lava without a known healer still waits, never CorpseRun",
+          RefusedHealerFallback(f) == GhostRecovery::Wait);
+}
+
 void TheSafestGraveyardIsPicked()
 {
     Check("danger outranks high ground",
@@ -137,6 +164,11 @@ void TheAdapterIsWired()
     Check("a caller without the ladder asks the fallback",
           source.find("OverseerDecisions::RefusedHealerFallback(facts, GHOST_RECOVERY_LIMITS)") !=
               std::string::npos);
+    Check("the fallback receives corpseInLava (#1573)",
+          source.find("facts.corpseInLava = ghost.corpseInLava;") != std::string::npos);
+    Check("retrying the healer walk resets the refused-hold clock (#1573)",
+          source.find("st.refusedHealerTaken = true;\n            st.refusedHoldSince = 0;") !=
+              std::string::npos);
     Check("the choice goes through it only where the ladder is absent",
           source.find("if (choice == OverseerDecisions::GhostRecovery::Ladder && !ladder)\n"
                       "            choice = RefusedHealerStep(") != std::string::npos);
@@ -168,6 +200,7 @@ int main()
     TheGhostIsKeptOffTheCorpse();
     AnEmptyCorpseIsReclaimed();
     AHoldEndsAtAHealerNeverTheCorpse();
+    ACorpseInLavaNeverReclaims();
     TheSafestGraveyardIsPicked();
     TheAdapterIsWired();
     if (failures)
