@@ -36610,14 +36610,36 @@ private:
                         botAI->PetFollow();
                 }
                 bot->CombatStop(true);
+                // THE BOT LETS GO TOO (#1944): the stop leaves its AI the enemy
+                // it had chosen and its fighting state, and it can mark or shoot
+                // that enemy again from where it stands. Its own action clears
+                // the choice and puts it back among its errands.
+                std::string letGo = "none out of reach";
+                if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+                {
+                    AiObjectContext* const context = botAI->GetAiObjectContext();
+                    auto* const chosen =
+                        context ? context->GetValue<Unit*>("current target") : nullptr;
+                    Unit* const target = chosen ? chosen->Get() : nullptr;
+                    if (OverseerDecisions::ReleaseLetsGoOfTarget(
+                            target != nullptr,
+                            target && (target->IsPlayer() || target->IsControlledByPlayer()),
+                            target ? bot->GetDistance(target) : 0.f))
+                    {
+                        std::string const named = "'" + target->GetName() + "'";
+                        letGo = botAI->DoSpecificAction("drop target", Event(), true)
+                                    ? named + " let go"
+                                    : named + " kept, the bot refused";
+                    }
+                }
                 LOG_INFO("module.overseer",
                          "overseer: '{}' was in combat with no hostile within {:.0f} yards for "
                          "{} seconds ({} combat reference(s), {} attacker(s) out of reach) - "
                          "combat stopped so its errands can run; sent home: {}; pet: {}, {} "
-                         "foe(s); in combat after the stop: {} (#1390, #1944)",
+                         "foe(s); target: {}; in combat after the stop: {} (#1390, #1944)",
                          bot->GetName(), OverseerDecisions::STALE_COMBAT_REACH_YARDS,
                          uint64(step.heldSeconds), refs, attackers, sentHome,
-                         endPetFight ? "fight ended" : "left alone", petFight.foes,
+                         endPetFight ? "fight ended" : "left alone", petFight.foes, letGo,
                          bot->IsInCombat() ? "yes" : "no");
                 _combatSeenSince.erase(key);
                 _staleCombatSaid.erase(key);

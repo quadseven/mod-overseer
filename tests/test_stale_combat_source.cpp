@@ -189,6 +189,18 @@ int main()
     Check("the release line says what became of the pet's fight",
           Has(releaseBranch, "pet: {}"));
 
+    // #1944: the member's stop leaves the bot AI's own target, and a bot that
+    // keeps one can mark or shoot it again. The release asks the rule and has
+    // the bot let go by its own action, after the stop.
+    std::size_t const letGo = releaseBranch.find("DoSpecificAction(\"drop target\", Event(), true)");
+    Check("the release asks the rule about the bot's own target",
+          Has(releaseBranch, "GetValue<Unit*>(\"current target\")") &&
+              Has(releaseBranch, "ReleaseLetsGoOfTarget("));
+    Check("the bot lets go of it after the member's stop",
+          letGo != std::string::npos && ownStop != std::string::npos && ownStop < letGo);
+    Check("the release line says whether a target was let go",
+          Has(releaseBranch, "target: {}"));
+
     // #1944: a member read out of combat for less than the blink grace keeps
     // its books, so a five second blink does not restart the stretch.
     Check("a member out of combat is kept through the blink grace",

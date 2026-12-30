@@ -246,6 +246,16 @@ inline bool ReleaseSendsHome(bool aimedAtMember, bool aimedAtPet, bool endsPetFi
     return aimedAtMember || (aimedAtPet && endsPetFight);
 }
 
+// Whether a release has the bot let go of the enemy it had chosen (#1944). The
+// core's combat stop clears the client's selection, not the bot AI's own
+// target, and a bot that keeps one can take the fight up again from where it
+// stands: a hunter's mark reaches 100 yards. One in reach may still be fought,
+// and a player's is left alone, as in the pet's fight.
+inline bool ReleaseLetsGoOfTarget(bool hasTarget, bool targetIsPlayers, float yards)
+{
+    return hasTarget && !targetIsPlayers && yards > STALE_COMBAT_REACH_YARDS;
+}
+
 // Whether a character held in combat by a hostile in reach is said this poll:
 // in combat (for any reason) since `combatSince`, last said at `lastSaid`
 // (0 = never). Once the hold reaches STALE_COMBAT_SAY_HELD_SECONDS, and then at
