@@ -9330,6 +9330,11 @@ struct DestroySpec
 // `allow:starter` on `destroy` rows (#2034).
 constexpr char DESTROY_STARTER_CAPABILITY[] = "starter";
 
+// The value of the `stone_stander` build fact when this binary keeps
+// meeting-stone standers (guild and family) on their stand during ASSEMBLE
+// (#2032 / #2039).
+constexpr char STONE_STANDER_CAPABILITY[] = "stone";
+
 DestroySpec ParseDestroySpec(std::string const& command);
 
 // The world's facts about the named item, as the executor read them.
