@@ -24714,6 +24714,12 @@ bool TrainingStopWants(TrainingStopMember const& member)
     return member.learnSkill != 0 || member.classSpells != 0;
 }
 
+bool TrainingStopMemberIsThere(TrainingStopMember const& member)
+{
+    return member.onHeadMap && member.headYards >= 0.f &&
+           member.headYards <= TRAINING_STOP_TOGETHER_YARDS;
+}
+
 float TrainingStopReach(TrainingStopFacts const& facts)
 {
     return facts.campaignArmed ? TRAINING_STOP_YARDS : TRAINING_TRIP_YARDS;
@@ -24756,6 +24762,7 @@ TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
         return leg;
     }
     bool anyOnHeadMap = false;
+    bool anyThere = false;
     bool found = false;
     for (std::size_t i = 0; i < members.size(); ++i)
     {
@@ -24763,6 +24770,9 @@ TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
         if (!TrainingStopWants(member) || member.walkedThisStop || !member.onHeadMap)
             continue;
         anyOnHeadMap = true;
+        if (!TrainingStopMemberIsThere(member))
+            continue;
+        anyThere = true;
         if (member.trainerYards < 0.f || member.trainerYards > TrainingStopReach(facts))
             continue;
         leg.member = i;
@@ -24772,6 +24782,11 @@ TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
     if (!anyOnHeadMap)
     {
         leg.step = TrainingStopStep::NobodyOnHeadMap;
+        return leg;
+    }
+    if (!anyThere)
+    {
+        leg.step = TrainingStopStep::NobodyWithHead;
         return leg;
     }
     if (!found)
@@ -24793,6 +24808,7 @@ char const* TrainingStopStepWord(TrainingStopStep step)
 {
     static_assert(TRAINING_STOP_YARDS == 1500.f, "the NoTrainerInTown sentence below says 1500 yards");
     static_assert(TRAINING_TRIP_YARDS == 3000.f, "the NoTrainerInTown sentence below says 3000 yards");
+    static_assert(TRAINING_STOP_TOGETHER_YARDS == 500.f, "the NobodyWithHead sentence below says 500 yards");
     static_assert(TRAINING_TRIP_QUEST_HOLD_SECONDS == 15 * 60,
                   "the QuestObjectiveOpen sentence below says 15 minutes");
     switch (step)
@@ -24809,6 +24825,9 @@ char const* TrainingStopStepWord(TrainingStopStep step)
             return "this training stop has had its 15 minutes";
         case TrainingStopStep::NobodyOnHeadMap:
             return "every member with a learn is on another map or unavailable";
+        case TrainingStopStep::NobodyWithHead:
+            return "every member with a learn on the head's map is more than 500 yards from "
+                   "the head, and its turn comes when it is back with the family";
         case TrainingStopStep::NoTrainerInTown:
             return "no trainer for the learns left is within 1500 yards of the head in a "
                    "campaign's town, or 3000 on a questing family's trip";
@@ -24832,6 +24851,7 @@ uint32_t TrainingStopRestSeconds(TrainingStopStep step)
         case TrainingStopStep::SpentItsTime:
             return TRAINING_STOP_SPENT_REST_SECONDS;
         case TrainingStopStep::NobodyOnHeadMap:
+        case TrainingStopStep::NobodyWithHead:
         case TrainingStopStep::NoTrainerInTown:
         case TrainingStopStep::RunOwnsTravel:
         case TrainingStopStep::LearnsOwed:

@@ -28589,8 +28589,8 @@ bool SpawnStandsNow(int32_t gameEvent, bool eventActive);
 //
 // A GROUP OF PLAYERS WAITING IN A CITY WALKS TO THE TRAINERS TOGETHER. The
 // head keeps the lead and walks the family to one member's trainer at a time;
-// living roster members on the same map are included even when they are still
-// catching up, and whoever stands there with a learn that trainer teaches buys
+// living roster members on the same map are included while they are still
+// catching up, up to TRAINING_STOP_TOGETHER_YARDS, and whoever stands there with a learn that trainer teaches buys
 // it (TrainOnArrival, the same purchase a learn trip ends in).
 //
 // BOUNDED, NEVER A CANCELLATION. A stop runs only while the campaign is
@@ -28634,6 +28634,14 @@ constexpr uint32_t CLASS_LEARN_MAX_PASSES = 12;
 // A NEWLY STARTED CAMPAIGN RUN WAITS THIS LONG FOR THE TRAINING STOP.
 constexpr uint32_t TRAINING_STOP_RUN_HOLD_SECONDS = 20 * 60;
 
+// HOW FAR FROM THE HEAD A MEMBER MAY STAND AND STILL BE WALKED FOR. On the
+// head's map was the whole question, and a map is a continent: a questing head
+// was walked 2,329 yards off its bank trip to the class trainer of a member
+// 14,093 yards away, waited there for it, and was aimed there three more times.
+// The follow drive's own line for a follower that is stranded and no longer
+// following (FOLLOW_CATCH_UP_YARDS in mod_overseer.cpp, held equal there).
+constexpr float TRAINING_STOP_TOGETHER_YARDS = 500.f;
+
 struct TrainingStopMember
 {
     std::string name;
@@ -28642,7 +28650,10 @@ struct TrainingStopMember
     // that it has the gold for (2026-09-29). A class spell is a learn too: with
     // Overseer.Train.Factory off nothing else buys one for the family.
     uint32_t classSpells{0};
-    bool onHeadMap{false};     // alive and on the head's map; followers may still be catching up
+    bool onHeadMap{false};     // alive and on the head's map
+    // How far the member stands from the head, or below zero when that was not
+    // measured (it is on another map).
+    float headYards{-1.f};
     // How far the head stands from the nearest trainer that teaches this
     // member its learn, or below zero when no trainer on the map does.
     float trainerYards{-1.f};
@@ -28652,6 +28663,10 @@ struct TrainingStopMember
 // Does the member have anything a trainer could sell it: a profession or a
 // class spell it can pay for?
 bool TrainingStopWants(TrainingStopMember const& member);
+
+// Is the member with the head, so that a walk of the head's brings it along: on
+// its map and within TRAINING_STOP_TOGETHER_YARDS. Unmeasured is not.
+bool TrainingStopMemberIsThere(TrainingStopMember const& member);
 
 struct TrainingStopFacts
 {
@@ -28696,6 +28711,7 @@ enum class TrainingStopStep : uint8_t
     Resting,          // the last stop ended less than TRAINING_STOP_REST_SECONDS ago
     SpentItsTime,     // this stop has run TRAINING_STOP_MAX_SECONDS
     NobodyOnHeadMap,    // every member with a learn is on another map or unavailable
+    NobodyWithHead,     // those on the head's map are past TRAINING_STOP_TOGETHER_YARDS
     NoTrainerInTown,  // every learn's trainer is past TrainingStopReach, or on no spawn
     QuestObjectiveOpen,  // a questing head finishes the objective it is partway through first
     ColumnTaken,      // an errand the stop may not take holds the head's travel column

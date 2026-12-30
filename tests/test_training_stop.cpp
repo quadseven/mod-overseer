@@ -71,6 +71,7 @@ TrainingStopMember Member(char const* name, uint32_t skill, float trainerYards,
     member.learnSkill = skill;
     member.trainerYards = trainerYards;
     member.onHeadMap = onHeadMap;
+    member.headYards = 0.f;
     return member;
 }
 
@@ -273,6 +274,44 @@ void AClassSpellIsALearnToo()
           !OverseerDecisions::TrainingStopWants(Member("Og", 0, 100.f)));
     Check("a skill is wanted", OverseerDecisions::TrainingStopWants(Member("Og", 186, 100.f)));
     Check("a class spell is wanted", OverseerDecisions::TrainingStopWants(ClassMember("Og", 1, 100.f)));
+}
+
+// A LEG IS FOR A MEMBER WHO IS THERE. The head of a questing family stood by a
+// banker with one bag slot free, and the stop walked it 2,329 yards to another
+// class's trainer for a member 14,093 yards away on the same map. Nobody
+// learned anything, and the stop aimed it there three more times.
+void ALegIsForAMemberWhoIsThere()
+{
+    TrainingStopFacts questing;
+    questing.questing = true;
+    questing.columnPreemptible = true;
+    std::vector<TrainingStopMember> family = {ClassMember("Zork", 21, 2329.f)};
+    family[0].headYards = 14093.f;
+    TrainingStopLeg leg = PickTrainingStopLeg(questing, family);
+    Check("no leg for a member far from the head on the same map",
+          leg.step == TrainingStopStep::NobodyWithHead);
+    Check("and an open stop ends on it", TrainingStopEnds(leg.step, true));
+    Check("the next try is minutes away, not half an hour",
+          OverseerDecisions::TrainingStopRestSeconds(leg.step) ==
+              OverseerDecisions::TRAINING_STOP_RETRY_SECONDS);
+    Check("the log names the distance",
+          std::string(OverseerDecisions::TrainingStopStepWord(leg.step)).find("500 yards") !=
+              std::string::npos);
+
+    family.push_back(ClassMember("Uzza", 3, 700.f));
+    leg = PickTrainingStopLeg(questing, family);
+    Check("one who is there gets the leg past one who is not",
+          leg.step == TrainingStopStep::Walk && leg.member == 1);
+
+    family.pop_back();
+    family[0].headYards = OverseerDecisions::TRAINING_STOP_TOGETHER_YARDS;
+    Check("a follower still catching up counts as there",
+          PickTrainingStopLeg(questing, family).step == TrainingStopStep::Walk);
+    family[0].headYards = OverseerDecisions::TRAINING_STOP_TOGETHER_YARDS + 1.f;
+    Check("one past the catch-up's line does not",
+          PickTrainingStopLeg(questing, family).step == TrainingStopStep::NobodyWithHead);
+    Check("a distance nobody measured is not there",
+          !OverseerDecisions::TrainingStopMemberIsThere(TrainingStopMember{}));
 }
 
 void ATrainingArrivalWaitKeepsLateMembersOwed()
@@ -491,6 +530,9 @@ void TheAdapterIsWired()
           source.find("(!TrainerSpellForSkill(trainer, bot, plan->second.learnSkill) &&\n"
                       "                     RecipesToBuy(trainer, nullptr, bot, "
                       "plan->second.learnSkill).empty()))") != std::string::npos);
+    Check("a leg says how far its member is from the head",
+          source.find("\"'{}' keeps the lead, and '{}' is {:.0f} yards from the head\"") != std::string::npos &&
+              source.find("headName, member.name, member.headYards);") != std::string::npos);
     Check("the stop is said", source.find("overseer: TRAINING STOP for {} {}") != std::string::npos);
     Check("a leg cut short gives its member one more leg in the stop",
           source.find("if (stop.retried.insert(walking->second.forMember).second)\n"
@@ -644,9 +686,18 @@ void TheStockadesCampaignLivesInStormwind()
           source.find("OverseerDecisions::TrainingStopRestStillApplies(") != std::string::npos);
     Check("a class with no trainer in reach is said once and skipped",
           source.find("training stop skips '{}' (class {})") != std::string::npos);
-    Check("same-map family members are included even when the party has spread out",
+    Check("a member's distance from the head is read on the head's map only",
           source.find("member.onHeadMap = SteerableAI(bot) && bot->IsAlive() &&\n"
-                      "                                   bot->GetMapId() == head->GetMapId();") !=
+                      "                                   bot->GetMapId() == head->GetMapId();\n"
+                      "                if (member.onHeadMap)\n"
+                      "                    member.headYards = head->GetExactDist2d(bot);") !=
+              std::string::npos);
+    Check("the stop's line for being there is the catch-up's own",
+          source.find("static_assert(OverseerDecisions::TRAINING_STOP_TOGETHER_YARDS == "
+                      "FOLLOW_CATCH_UP_YARDS") != std::string::npos);
+    Check("only members who are there are waited for at the trainer",
+          source.find("if (OverseerDecisions::TrainingStopMemberIsThere(other))\n"
+                      "                        leg.members.push_back(other.name);") !=
               std::string::npos);
 }
 
@@ -672,6 +723,7 @@ int main()
     TheStopClaimsLikeTheReset();
     TheHeadWalksTheFamilyTrainerByTrainer();
     AClassSpellIsALearnToo();
+    ALegIsForAMemberWhoIsThere();
     ATrainingArrivalWaitKeepsLateMembersOwed();
     ItNeverTakesTheRunsTurn();
     ItIsBounded();

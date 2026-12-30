@@ -2568,6 +2568,8 @@ constexpr OverseerDecisions::RatchetLimits FOLLOW_STALL_RATCHET{
 // step at a time and usually closes, one five hundred yards back is past
 // anything upstream will do for it.
 constexpr float FOLLOW_CATCH_UP_YARDS = 500.0f;
+static_assert(OverseerDecisions::TRAINING_STOP_TOGETHER_YARDS == FOLLOW_CATCH_UP_YARDS,
+              "a training stop walks for a member the follow drive still calls following");
 
 // ...AND HOW CLOSE IT HAS TO GET BACK before it is handed back to `follow`.
 // FOLLOW_STALL_GAP_YARDS on purpose - SightDistance is the exact line inside
@@ -71278,6 +71280,8 @@ private:
                 Player* bot = row.name == headName ? head : ObjectAccessor::FindPlayerByName(row.name);
                 member.onHeadMap = SteerableAI(bot) && bot->IsAlive() &&
                                    bot->GetMapId() == head->GetMapId();
+                if (member.onHeadMap)
+                    member.headYards = head->GetExactDist2d(bot);
                 uint32 trainer = 0;
                 // The spawn search only for a member the pick could walk for.
                 if ((facts.campaignArmed || facts.questing) && stopMayOpen && member.onHeadMap &&
@@ -71377,14 +71381,14 @@ private:
                 leg.entry = entry;
                 leg.forMember = member.name;
                 for (OverseerDecisions::TrainingStopMember const& other : members)
-                    if (other.onHeadMap)
+                    if (OverseerDecisions::TrainingStopMemberIsThere(other))
                         leg.members.push_back(other.name);
                 _trainingStopLegs[headName] = leg;
                 CreatureTemplate const* trainerTemplate = sObjectMgr->GetCreatureTemplate(entry);
                 LOG_INFO("module.overseer",
                          "overseer: TRAINING STOP for {} {} - '{}' walks the family {:.0f} "
                          "yards to '{}' (creature {}) so '{}' can learn {}. {}, and "
-                         "'{}' keeps the lead",
+                         "'{}' keeps the lead, and '{}' is {:.0f} yards from the head",
                          family, opening ? "opens" : "goes on", headName, member.trainerYards,
                          trainerTemplate ? trainerTemplate->Name : std::string("a trainer"),
                          entry, member.name,
@@ -71399,7 +71403,7 @@ private:
                                    : facts.head.campaignBetweenAttempts
                                          ? "The campaign is between attempts"
                                          : "The campaign is armed and not staging",
-                         headName);
+                         headName, member.name, member.headYards);
                 continue;
             }
 
