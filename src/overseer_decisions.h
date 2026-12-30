@@ -7405,6 +7405,8 @@ bool IsEnchantForRow(std::string const& command);
 // First word is `use-portal`. A malformed row still reaches the parser.
 bool IsPortalUseRow(std::string const& command);
 bool IsQuestTalkRow(std::string const& command);
+// First word is `fly-eye`. A malformed row still reaches the parser.
+bool IsFlyEyeRow(std::string const& command);
 // First word is one of the two verbs. A malformed row still reaches the
 // parser and is refused in its words.
 bool IsQuestUseRow(std::string const& command);
@@ -9872,8 +9874,6 @@ struct EyeErrand
 // The errand of a quest, or null when no eye serves that quest.
 EyeErrand const* EyeErrandFor(std::uint32_t quest);
 
-// First word is `fly-eye`. A malformed row still reaches the parser.
-bool IsFlyEyeRow(std::string const& command);
 // The quest of `fly-eye quest:<id>`; 0 when it does not parse.
 std::uint32_t ParseFlyEye(std::string const& command);
 
