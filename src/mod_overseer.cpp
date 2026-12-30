@@ -21321,6 +21321,34 @@ private:
             "UPDATE overseer_roster SET learn_fishing = 0 WHERE name = '{}'", Esc(name));
     }
 
+    // A FAMILY MEMBER'S OWN VISIT TO ITS CLASS TRAINER. The purchase is the one
+    // the training stop and a guild member's visit make: the member's own gold,
+    // through the core's own trainer.
+    void BuyClassSpellsOnArrival(std::string const& name, Player* bot, uint32 entry)
+    {
+        Trainer::Trainer* trainer = entry ? sObjectMgr->GetTrainer(entry) : nullptr;
+        if (!trainer || trainer->GetTrainerType() != Trainer::Type::Class ||
+            !trainer->IsTrainerValidForPlayer(bot))
+            return;
+        Creature* npc = bot->FindNearestCreature(entry, TRAVEL_ARRIVED_YARDS);
+        if (!npc || !npc->IsAlive() || npc->IsHostileTo(bot))
+        {
+            LOG_INFO("module.overseer",
+                     "overseer: '{}' came to its class trainer {} and cannot use it - {}",
+                     name, entry,
+                     !npc ? "it is not within the arrival radius"
+                          : !npc->IsAlive() ? "it is dead" : "it is hostile");
+            return;
+        }
+        uint64 const before = bot->GetMoney();
+        std::size_t offered = 0;
+        unsigned const learned = BuyAffordableClassSpells(trainer, npc, bot, &offered);
+        LOG_INFO("module.overseer",
+                 "overseer: '{}' (level {}) learned {} of {} class spell(s) on its own visit "
+                 "to trainer {} for {} copper of its own",
+                 name, bot->GetLevel(), learned, offered, entry, before - bot->GetMoney());
+    }
+
     // Teach Fishing to `bot` if it is standing at a trainer (creature `entry`)
     // that offers it and `learn_fishing` asked for it. OPPORTUNISTIC, THE
     // SAME SHAPE AS DiscoverFlightPointOnArrival, AND FOR THE SAME REASON:
@@ -34611,6 +34639,12 @@ private:
                         // trainer that teaches it and `learn_fishing` asked
                         // for it. See TrainFishingOnArrival.
                         TrainFishingOnArrival(name, bot, entry);
+
+                        // A member sent to its class trainer buys there what it
+                        // can pay for (wow-overseer#4483).
+                        if (OverseerDecisions::ArrivalBuysClassSpells(
+                                target, _respecErrands.count(name) != 0))
+                            BuyClassSpellsOnArrival(name, bot, entry);
 
                         // AND AN ARRIVAL IN TOWN IS NOT HANDED A RANDOM STATUS
                         // (wow-overseer#378): see TakesNewRpgOffOnArrival. Before

@@ -4824,6 +4824,11 @@ bool ArrivalAnswersLearnAim(bool aimNamesTrainerRole, bool creatureTrains)
     return aimNamesTrainerRole || creatureTrains;
 }
 
+bool ArrivalBuysClassSpells(std::string const& aim, bool respecPending)
+{
+    return aim == RESPEC_AIM && !respecPending;
+}
+
 bool IsMaintenanceErrand(std::string const& aim)
 {
     // ASKED OF THE ONE VOCABULARY (#378). This used to carry its own copy of
