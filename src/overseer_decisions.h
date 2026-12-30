@@ -11091,10 +11091,21 @@ struct IndividualErrandFacts
     // member would keep `new rpg`, never be caught up or waited for, and walk
     // the same aim again when the landing ceiling lapses. It follows again.
     bool landedOnIt{false};
+    // A LEAVE WITH A NAMED END (wow-overseer#4431): the seconds left of the
+    // minutes a `cross-to-map ... leave:<minutes>` row asked for, 0 for none. A
+    // member on leave is on another map than its leader and walks by rows, so it
+    // needs neither his map nor an aim of its own. A link takes it back at once.
+    uint32_t leaveSecondsLeft{0};
 };
 
 // May this follower steer itself to its own errand this poll?
 bool IndividualErrandSteers(IndividualErrandFacts const& facts);
+
+// THE SECONDS LEFT OF A LEAVE, or 0 when it is over: its time is up, its family
+// was linked again, or the member stands on its leader's map with no crossing
+// under way: it has come home, or its crossing failed before it sailed.
+uint32_t LeaveSecondsLeft(std::int64_t until, std::int64_t now, bool familyLinked,
+                          bool sameMapAsLeader, bool crossing);
 
 // The whole set for one travel poll: empty while the switch is off,
 // whatever the facts say.
@@ -33509,7 +33520,12 @@ char const* PartyEndsWord(PartyEnds ends);
 // serves a family member sailing to its leader; this row asks the same crossing
 // of one bot with a map for a destination.
 //
-//   kind='job'  cross-to-map map:<map id>
+//   kind='job'  cross-to-map map:<map id> [leave:<minutes>]
+//
+// `leave` is for a follower of a family in individual mode (wow-overseer#4431):
+// until its minutes are over the member is on an errand of its own
+// (IndividualErrandSteers) on whatever map it lands, and its family's town hold
+// does not refuse the crossing. Without the word nothing changes.
 //
 // THE ROUTE TABLE IS THE MODULE'S OWN CROSSING CATALOGUE, not a second list
 // here: every row of the world `transports` table whose path names two maps,
@@ -33548,24 +33564,32 @@ constexpr unsigned CROSS_BERTH_WALK_TRIES = 3;
 // Polls of the last few yards to the berth a crossing may spend.
 constexpr unsigned CROSS_FINE_STEP_TRIES = 60;
 
+// The longest leave a crossing may ask for (wow-overseer#4431): the 90 minutes
+// between a raid order without a quorum and the next one.
+constexpr unsigned CROSS_LEAVE_MAX_MINUTES = 90;
+
 struct CrossRequest
 {
     char const* error{""};
     std::uint32_t map{0};
+    // `leave:<minutes>`: a family follower may stay away from its leader's map
+    // this long, counted from the start of the crossing. 0 for no such word.
+    unsigned leaveMinutes{0};
     // `ride-to-stop`: the stop to reach, as a point of it, on `map` itself.
     bool ride{false};
     float x{0.f};
     float y{0.f};
 };
 
-// Exactly `cross-to-map map:<digits>`, at most five digits (map 0 is a map), or
+// Exactly `cross-to-map map:<digits>`, at most five digits (map 0 is a map), with
+// `leave:<minutes>` after it or not (1 to CROSS_LEAVE_MAX_MINUTES), or
 // exactly `ride-to-stop map:<digits> x:<number> y:<number>`.
 CrossRequest ParseCrossRequest(std::string const& command);
 
 namespace CrossRefusal
 {
 constexpr char const* Malformed =
-    "a cross-to-map row is: cross-to-map map:<map id>, or ride-to-stop map:<map id> x:<x> y:<y>";
+    "a cross-to-map row is: cross-to-map map:<map id> [leave:<minutes, 1 to 90>], or ride-to-stop map:<map id> x:<x> y:<y>";
 constexpr char const* Disabled        = "crossing is off (Overseer.Cross.Enable)";
 constexpr char const* NotABot         = "the character is not a bot";
 constexpr char const* NotInWorld      = "the character is not in the world";
@@ -33582,6 +33606,8 @@ constexpr char const* NoRoute =
     "no transport the module knows sails from this map to that map for this faction";
 constexpr char const* Campaign =
     "the character belongs to a family whose campaign is armed or running";
+constexpr char const* NoLeave =
+    "a leave is for a follower of a family in individual mode";
 constexpr char const* AtCap =
     "the realm already has as many crossings as it allows (Overseer.Cross.AtOnce)";
 constexpr char const* GroundGaveUp =
@@ -33614,6 +33640,8 @@ struct CrossFacts
     // A roster member whose family has a campaign armed or running, or a
     // stand-in guest working for one.
     bool campaignArmed{false};
+    // The row asks for a leave and the member is not one who can have it.
+    bool leaveRefused{false};
     unsigned crossingsUnderWay{0};
     unsigned atOnce{CROSS_AT_ONCE};
 };

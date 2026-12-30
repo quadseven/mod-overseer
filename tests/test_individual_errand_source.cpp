@@ -159,6 +159,16 @@ int main()
     std::string const walks = Body(text, "    bool WalksItsOwnErrand(std::string const& name) const");
     Check(walks.find("!_travelAims.TargetFor(name).empty()") != std::string::npos,
           "a released column ends the errand at once");
+    Check(walks.find("_errandLeaves.count(name) != 0 ||") != std::string::npos,
+          "a member on leave needs no aim (#4431)");
+    Check(refresh.find("asked.emplace(leave.first, std::string());") != std::string::npos &&
+              Before(refresh, "facts.leaveSecondsLeft = OverseerDecisions::LeaveSecondsLeft(",
+                     "OverseerDecisions::IndividualErrandSet(enabled, rows)"),
+          "a member on leave is asked for each poll, also with an empty column (#4431)");
+    std::string const cross = Body(text, "    char const* DoCrossToMap(");
+    Check(Before(cross, "InAFamilyCampaign(name, !leave)", "D::CrossGate(facts)") &&
+              Before(cross, "D::CrossGate(facts)", "_errandLeaves[name] = "),
+          "a leave starts only with a crossing the gate let through (#4431)");
     std::string const flight = Body(text, "    bool ConsiderFlight(");
     Check(flight.find("if (WalksItsOwnErrand(name))") != std::string::npos,
           "no flight is taken on an errand of its own");

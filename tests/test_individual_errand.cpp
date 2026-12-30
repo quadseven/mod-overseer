@@ -201,6 +201,36 @@ int main()
               "a member that landed on its aim follows again, whoever wrote the aim");
     }
 
+    // --- a leave with a named end (wow-overseer#4431) --------------------------
+    {
+        auto away = Walking();
+        away.sameMapAsLeader = false;
+        away.ownAim.clear();
+        Check(!IndividualErrandSteers(away), "off the map with no leave: it is brought back");
+        away.leaveSecondsLeft = 1;
+        Check(IndividualErrandSteers(away), "on leave it needs neither the map nor an aim");
+        away.claimedByAnotherOwner = true;
+        Check(IndividualErrandSteers(away), "its own crossing's walk does not end the leave");
+        auto f = away;
+        f.familyLinked = true;
+        Check(!IndividualErrandSteers(f), "a dungeon or a raid ends the leave");
+        f = away;
+        f.leadsItsParty = true;
+        Check(!IndividualErrandSteers(f), "a leader has no leave");
+        f = away;
+        f.enabled = false;
+        Check(!IndividualErrandSteers(f), "the switch off gives no leave");
+
+        Check(LeaveSecondsLeft(1600, 1000, false, false, false) == 600, "ten minutes left");
+        Check(LeaveSecondsLeft(1600, 1599, false, false, false) == 1, "one second left");
+        Check(LeaveSecondsLeft(1600, 1600, false, false, false) == 0, "its time is up");
+        Check(LeaveSecondsLeft(1600, 1000, true, false, false) == 0, "a link ends it at once");
+        Check(LeaveSecondsLeft(1600, 1000, false, true, true) == 600,
+              "on the way to the boat it is still on its leader's map");
+        Check(LeaveSecondsLeft(1600, 1000, false, true, false) == 0,
+              "back on its leader's map, or never sailed: it follows again");
+    }
+
     // --- the switch gates the whole set ----------------------------------------
     std::vector<std::pair<std::string, IndividualErrandFacts>> rows{{"Og", Walking()},
                                                                     {"Bork", Walking()}};

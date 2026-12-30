@@ -9466,6 +9466,9 @@ bool IndividualErrandSteers(IndividualErrandFacts const& facts)
 {
     if (!facts.enabled || facts.leadsItsParty || facts.familyLinked || facts.inARun)
         return false;
+    // On leave it walks by rows, on another map than its leader (#4431).
+    if (facts.leaveSecondsLeft > 0)
+        return true;
     if (!facts.sameMapAsLeader || facts.claimedByAnotherOwner || facts.landedOnIt)
         return false;
     std::string const& aim = facts.ownAim;
@@ -9484,6 +9487,14 @@ bool IndividualErrandSteers(IndividualErrandFacts const& facts)
         return map == facts.leaderMapId;
     }
     return true;
+}
+
+uint32_t LeaveSecondsLeft(std::int64_t until, std::int64_t now, bool familyLinked,
+                          bool sameMapAsLeader, bool crossing)
+{
+    if (familyLinked || now >= until || (sameMapAsLeader && !crossing))
+        return 0;
+    return static_cast<uint32_t>(until - now);
 }
 
 std::set<std::string> IndividualErrandSet(
@@ -29993,6 +30004,21 @@ bool CrossMapWord(std::string const& word, std::uint32_t& map)
     return true;
 }
 
+// "leave:" then 1 to CROSS_LEAVE_MAX_MINUTES.
+bool CrossLeaveWord(std::string const& word, unsigned& minutes)
+{
+    if (word.compare(0, 6, "leave:") != 0)
+        return false;
+    std::string const digits = word.substr(6);
+    if (digits.empty() || digits.size() > 2 ||
+        digits.find_first_not_of("0123456789") != std::string::npos)
+        return false;
+    minutes = 0;
+    for (char c : digits)
+        minutes = minutes * 10 + static_cast<unsigned>(c - '0');
+    return minutes >= 1 && minutes <= CROSS_LEAVE_MAX_MINUTES;
+}
+
 // "x:" or "y:" then an optionally negative decimal of at most nine characters.
 bool CrossCoordWord(std::string const& word, char key, float& value)
 {
@@ -30026,6 +30052,9 @@ CrossRequest ParseCrossRequest(std::string const& command)
     CrossRequest out;
     std::vector<std::string> const words = GuildFinderWords(command);
     if (words.size() == 2 && words[0] == CROSS_VERB && CrossMapWord(words[1], out.map))
+        return out;
+    if (words.size() == 3 && words[0] == CROSS_VERB && CrossMapWord(words[1], out.map) &&
+        CrossLeaveWord(words[2], out.leaveMinutes))
         return out;
     if (words.size() == 4 && words[0] == RIDE_VERB && CrossMapWord(words[1], out.map) &&
         CrossCoordWord(words[2], 'x', out.x) && CrossCoordWord(words[3], 'y', out.y))
@@ -30103,6 +30132,8 @@ char const* CrossGate(CrossFacts const& f)
     }
     if (f.campaignArmed)
         return R::Campaign;
+    if (f.leaveRefused)
+        return R::NoLeave;
     if (f.crossingsUnderWay >= f.atOnce)
         return R::AtCap;
     return "";
