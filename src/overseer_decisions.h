@@ -17120,6 +17120,59 @@ bool SurveyedRouteStillLeads(float fromAimYards, float routeEndFromAimYards,
 // on the first ask, and a retreat must not move it again.
 std::vector<RouteLegLimits> RouteLegRetreats(RouteLegLimits const& first);
 
+// THE FURTHEST POINT OF THE ROAD THE WALKER HAS A WHOLE PATH TO.
+//
+// The core's path search has a pool of nodes. Asked for a point behind a ridge
+// it can run out of them, and it then answers with the nearest ground it
+// reached: a ledge over the pass, from where the next answer is the same ledge.
+// The retreats above were asked only when every other step was refused, and a
+// path to that ledge is not refused.
+//
+// So on a surveyed road the points are asked first for a WHOLE path: the
+// lookahead's, then the nearer ones of RouteLegRetreats, and the first that has
+// one is walked to. When none has, the caller goes on as it did before.
+//
+// AN ANSWER IS KEPT, because each question is a path search. A point is kept
+// while the walker comes nearer to it and is not yet close, and "none" is kept
+// while the walker stands where it was asked.
+struct WholeRoadMemory
+{
+    std::uint64_t serial{0};   // the plan the answer belongs to, zero for no answer
+    bool found{false};
+    std::uint32_t index{0};
+    float distance{0.f};       // to that point, when it was last asked
+    float x{0.f};              // where the walker stood when none was found
+    float y{0.f};
+    // Where it was last said that no path is whole, and on which plan.
+    std::uint64_t saidSerial{0};
+    float saidX{0.f};
+    float saidY{0.f};
+};
+
+struct WholeRoadAim
+{
+    bool found{false};
+    std::uint32_t index{0};
+    unsigned searches{0};
+};
+
+// A new point is asked for this near to the kept one, so that a walker does not
+// stop at each.
+constexpr float WHOLE_ROAD_RENEW_YARDS = 30.f;
+// "None" holds this far from where it was asked, and is said again this far on.
+constexpr float WHOLE_ROAD_NONE_YARDS = 5.f;
+constexpr float WHOLE_ROAD_SAY_YARDS = 60.f;
+
+// `wholePathTo` is asked at most once for each point. The cursor is not moved.
+WholeRoadAim FurthestWholeRoadAim(WholeRoadMemory& memory, std::uint64_t serial,
+                                  RouteCursor const& cursor,
+                                  std::vector<RoutePoint> const& route, float x, float y, float z,
+                                  RouteLegLimits const& limits,
+                                  std::function<bool(RoutePoint const&)> const& wholePathTo);
+
+// Is "no path along this road is whole" worth a line here? Once for a place.
+bool SayNoWholeRoadPath(WholeRoadMemory& memory, std::uint64_t serial, float x, float y);
+
 // WHERE AN ORDINARY LIFT LANDS: THE NEAREST SURFACE OVER THE FEET, NOT THE
 // HIGHEST ONE IN REACH (#592).
 //

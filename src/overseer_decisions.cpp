@@ -15456,6 +15456,72 @@ std::vector<RouteLegLimits> RouteLegRetreats(RouteLegLimits const& first)
     return retreats;
 }
 
+WholeRoadAim FurthestWholeRoadAim(WholeRoadMemory& memory, std::uint64_t serial,
+                                  RouteCursor const& cursor,
+                                  std::vector<RoutePoint> const& route, float x, float y, float z,
+                                  RouteLegLimits const& limits,
+                                  std::function<bool(RoutePoint const&)> const& wholePathTo)
+{
+    WholeRoadAim answer;
+    // A road walked one point at a time has no nearer point to offer.
+    std::vector<RouteLegLimits> const retreats = RouteLegRetreats(limits);
+    if (route.empty() || !serial || retreats.empty())
+        return answer;
+
+    if (memory.serial == serial && memory.found && memory.index < route.size() &&
+        memory.index > cursor.at)
+    {
+        float const d = PlaneDistance(route[memory.index].x, route[memory.index].y, x, y);
+        if (d > WHOLE_ROAD_RENEW_YARDS && d < memory.distance)
+        {
+            memory.distance = d;
+            answer.found = true;
+            answer.index = memory.index;
+            return answer;
+        }
+    }
+    if (memory.serial == serial && !memory.found &&
+        PlaneDistance(memory.x, memory.y, x, y) <= WHOLE_ROAD_NONE_YARDS)
+        return answer;
+
+    memory.serial = serial;
+    memory.found = false;
+    memory.x = x;
+    memory.y = y;
+    std::vector<std::uint32_t> asked;
+    auto const ask = [&](RouteLegLimits const& reach) {
+        RouteCursor copy = cursor;
+        RouteAim const aim = RouteLegStep(copy, route, x, y, reach, z);
+        if (!aim.hasAim || std::find(asked.begin(), asked.end(), aim.index) != asked.end())
+            return false;
+        asked.push_back(aim.index);
+        ++answer.searches;
+        if (!wholePathTo(route[aim.index]))
+            return false;
+        memory.found = true;
+        memory.index = aim.index;
+        memory.distance = PlaneDistance(aim.x, aim.y, x, y);
+        return true;
+    };
+    bool found = ask(limits);
+    for (std::size_t i = 0; i < retreats.size() && !found; ++i)
+        found = ask(retreats[i]);
+    answer.found = found;
+    answer.index = memory.index;
+    return answer;
+}
+
+bool SayNoWholeRoadPath(WholeRoadMemory& memory, std::uint64_t serial, float x, float y)
+{
+    if (memory.saidSerial == serial &&
+        PlaneDistance(memory.saidX, memory.saidY, x, y) < WHOLE_ROAD_SAY_YARDS)
+        return false;
+    memory.saidSerial = serial;
+    memory.saidX = x;
+    memory.saidY = y;
+    return true;
+}
+
 float LiftLandingSurface(float currentZ, std::vector<LayerProbe> const& rising,
                          float highestSurfaceZ, float minRise)
 {
