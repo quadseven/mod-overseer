@@ -30658,7 +30658,10 @@ unsigned GuildRunCeilingSeconds(bool finderEndsDungeon, unsigned bossesExpected)
 // (wow-overseer#835): the last at 7230 s with four of seven down. A map in
 // GuildRunSecondsPerBoss gets that many seconds a boss for the bosses it
 // expects, plus GUILD_RUN_CEILING_MARGIN_SECONDS, never less than the base
-// ceiling. A seven-boss Blackfathom gets 7 * 1800 + 1800 = 14400 s. Every map not in
+// ceiling. A seven-boss Blackfathom gets 7 * 1800 + 1800 = 14400 s. Scholomance,
+// thirteen bosses, clears in 151 minutes on average, and the students' chamber
+// after its second boss outlasts the progress window; it gets
+// 13 * 720 + 1800 = 11160 s (wow-overseer#3972). Every map not in
 // the table, every run with no bosses read yet, and every map whose boss count
 // gives less, keeps GuildRunCeilingSeconds.
 constexpr unsigned GUILD_RUN_CEILING_MARGIN_SECONDS = 30 * 60;
