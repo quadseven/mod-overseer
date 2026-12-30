@@ -10725,6 +10725,38 @@ UnissuedFlightStep ErrandLeaderUnissuedFlight(bool statusIsTravelFlight, bool mo
                                               bool inFlight, std::optional<float> goalYards,
                                               std::optional<float> landingYards);
 
+// A FLIGHT THAT STANDS STILL IN THE AIR (#2021). The core flies a taxi path up to
+// the last node before a map border and goes on only when the client says that
+// the path is done (HandleMoveSplineDoneOpcode). A bot has no client. The bot
+// module answers for it in NewRpgTravelFlightAction, which runs only while the
+// roaming state is still that flight, so a state replaced in the air left the
+// character there, refused every order, until its next login.
+struct StandingFlightFacts
+{
+    bool inFlight = false;
+    bool teleporting = false;
+    bool splineEnded = false;       // its movement is over and it still flies
+    bool flightDrives = false;      // on top, at a node of this map, and the core agrees
+    std::uint32_t node = 0;         // of its taxi path, and how many there are
+    std::uint32_t nodes = 0;
+    bool lastNodeOnThisMap = false; // the next node lies on another map
+};
+
+enum class StandingFlightStep : std::uint8_t
+{
+    Leave,  // it moves, it is no flight, or its next node is on this map
+    Wait,   // it stands, not yet for long enough
+    Cross,  // tell the core that the path is done, as a client does
+    GiveUp, // nothing of its own to go on with: said once
+};
+
+// Longer than the bot module takes to answer, and the wait between two tries.
+constexpr std::int64_t STANDING_FLIGHT_SECONDS = 60;
+constexpr unsigned STANDING_FLIGHT_TRIES = 3;
+
+StandingFlightStep StandingFlight(StandingFlightFacts const& facts, std::int64_t seconds,
+                                  unsigned tries);
+
 // SplitFollowerDrivesItself for a family in town. A cut-off follower on an
 // errand of its own still runs it; one with an empty column stands where it is
 // instead of levelling there, because the family is waiting for it and a town
