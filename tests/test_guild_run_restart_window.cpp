@@ -63,6 +63,8 @@ void EveryLegalRunIsRead()
               blackfathomWing <= GUILD_RUN_LONGEST_CEILING_SECONDS);
     Check("the Blackrock Depths wing is no longer than the longest ceiling",
           depthsWing <= GUILD_RUN_LONGEST_CEILING_SECONDS);
+    Check("Scholomance is no longer than the longest ceiling",
+          GuildRunCeilingForMap(289, true, 13) <= GUILD_RUN_LONGEST_CEILING_SECONDS);
     Check("the base ceiling is no longer than the longest ceiling",
           GUILD_RUN_CEILING_SECONDS <= GUILD_RUN_LONGEST_CEILING_SECONDS);
     Check("a Blackfathom run at the end of its progress extension is read",

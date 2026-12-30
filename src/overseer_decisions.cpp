@@ -27342,8 +27342,15 @@ unsigned GuildRunCeilingSeconds(bool finderEndsDungeon, unsigned bossesExpected)
 
 unsigned GuildRunSecondsPerBoss(std::uint32_t mapId)
 {
-    // Blackfathom Deeps: about 30 minutes a boss (wow-overseer#835).
-    return mapId == 48 ? 30 * 60 : 0;
+    switch (mapId)
+    {
+        case 48:  // Blackfathom Deeps: about 30 minutes a boss (wow-overseer#835).
+            return 30 * 60;
+        case 289:  // Scholomance: about 12 minutes a boss (wow-overseer#3972).
+            return 12 * 60;
+        default:
+            return 0;
+    }
 }
 
 unsigned GuildRunCeilingForMap(std::uint32_t mapId, bool finderEndsDungeon,
