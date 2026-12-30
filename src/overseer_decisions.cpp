@@ -15522,6 +15522,121 @@ bool SayNoWholeRoadPath(WholeRoadMemory& memory, std::uint64_t serial, float x, 
     return true;
 }
 
+namespace
+{
+float SpaceDistance(RoutePoint const& point, float x, float y, float z)
+{
+    return std::hypot(point.x - x, point.y - y, point.z - z);
+}
+
+float YardsOffPiece(RoutePoint const& from, RoutePoint const& to, float x, float y, float z)
+{
+    float const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+    float const length = dx * dx + dy * dy + dz * dz;
+    float along = 0.f;
+    if (length > 0.f)
+        along = std::clamp(((x - from.x) * dx + (y - from.y) * dy + (z - from.z) * dz) / length,
+                           0.f, 1.f);
+    return std::hypot(from.x + along * dx - x, from.y + along * dy - y, from.z + along * dz - z);
+}
+
+// The first point of the road that is at most `yards` of road behind `at`.
+std::uint32_t RoadBehind(std::vector<RoutePoint> const& route, std::uint32_t at, float yards)
+{
+    float walked = 0.f;
+    while (at > 0)
+    {
+        walked += SpaceDistance(route[at - 1], route[at].x, route[at].y, route[at].z);
+        if (walked > yards)
+            break;
+        --at;
+    }
+    return at;
+}
+}  // namespace
+
+float YardsOffRoad(RouteCursor const& cursor, std::vector<RoutePoint> const& route, float x,
+                   float y, float z, float lookaheadYards)
+{
+    if (route.empty())
+        return 0.f;
+    std::uint32_t const last = static_cast<std::uint32_t>(route.size()) - 1;
+    std::uint32_t const at = std::min(cursor.at, last);
+    std::uint32_t const until = std::min(at + 1, last);
+    std::uint32_t i = RoadBehind(route, at, lookaheadYards);
+    float best = SpaceDistance(route[i], x, y, z);
+    for (; i < until; ++i)
+        best = std::min(best, YardsOffPiece(route[i], route[i + 1], x, y, z));
+    return best;
+}
+
+WholeRoadAim NearestWholeRoadBehind(RoadReturnMemory& memory, std::uint64_t serial,
+                                    RouteCursor const& cursor,
+                                    std::vector<RoutePoint> const& route, float x, float y,
+                                    float z, RouteLegLimits const& limits,
+                                    std::function<bool(RoutePoint const&)> const& wholePathTo)
+{
+    WholeRoadAim answer;
+    if (route.empty() || !serial || limits.advanceOnArrival || limits.maxPointsAhead == 1)
+        return answer;
+    if (memory.serial != serial)
+    {
+        memory = RoadReturnMemory{};
+        memory.serial = serial;
+    }
+
+    if (memory.going && memory.index < route.size())
+    {
+        RoutePoint const& to = route[memory.index];
+        if (SpaceDistance(to, x, y, z) > limits.arrivedYards)
+        {
+            ++answer.searches;
+            if (wholePathTo(to))
+            {
+                answer.found = true;
+                answer.index = memory.index;
+                return answer;
+            }
+        }
+    }
+    memory.going = false;
+
+    if (memory.returns >= ROAD_RETURN_TIMES ||
+        (memory.none && PlaneDistance(memory.x, memory.y, x, y) <= WHOLE_ROAD_NONE_YARDS) ||
+        YardsOffRoad(cursor, route, x, y, z, limits.lookaheadYards) <= ROAD_RETURN_OFF_YARDS)
+        return answer;
+
+    std::uint32_t const at =
+        std::min(cursor.at, static_cast<std::uint32_t>(route.size()) - 1);
+    std::vector<std::uint32_t> behind;
+    for (std::uint32_t i = RoadBehind(route, at, limits.lookaheadYards); i <= at; ++i)
+        behind.push_back(i);
+    std::sort(behind.begin(), behind.end(), [&](std::uint32_t a, std::uint32_t b) {
+        float const da = SpaceDistance(route[a], x, y, z);
+        float const db = SpaceDistance(route[b], x, y, z);
+        return da != db ? da < db : a > b;
+    });
+    for (std::uint32_t const index : behind)
+    {
+        if (answer.searches >= ROAD_RETURN_SEARCHES)
+            break;
+        ++answer.searches;
+        if (!wholePathTo(route[index]))
+            continue;
+        memory.going = true;
+        memory.index = index;
+        memory.none = false;
+        ++memory.returns;
+        answer.found = true;
+        answer.index = index;
+        return answer;
+    }
+    memory.none = true;
+    memory.x = x;
+    memory.y = y;
+    return answer;
+}
+
 float LiftLandingSurface(float currentZ, std::vector<LayerProbe> const& rising,
                          float highestSurfaceZ, float minRise)
 {

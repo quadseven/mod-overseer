@@ -17173,6 +17173,45 @@ WholeRoadAim FurthestWholeRoadAim(WholeRoadMemory& memory, std::uint64_t serial,
 // Is "no path along this road is whole" worth a line here? Once for a place.
 bool SayNoWholeRoadPath(WholeRoadMemory& memory, std::uint64_t serial, float x, float y);
 
+// BACK ALONG ITS OWN ROAD.
+//
+// A walker that already left its road, onto a ledge over the pass, has no whole
+// path to any point ahead. The older rules keep it there. So it goes back on
+// foot to the nearest point behind it that it has a whole path to, and walks on
+// from there.
+//
+// Only a walker that stands off its road goes back: one on the road has nothing
+// to go back to. And only a few times for one plan, so that a road broken for
+// good ends the walk by its own clock and does not send the walker to and fro.
+struct RoadReturnMemory
+{
+    std::uint64_t serial{0};   // the plan the count belongs to
+    unsigned returns{0};
+    bool going{false};
+    std::uint32_t index{0};    // the point it goes back to
+    float x{0.f};              // where the walker stood when none was found
+    float y{0.f};
+    bool none{false};
+};
+
+// Further from the road than this, height counted, is off it.
+constexpr float ROAD_RETURN_OFF_YARDS = 20.f;
+constexpr unsigned ROAD_RETURN_TIMES = 2;
+// The nearest points behind that are asked for a path in one poll.
+constexpr unsigned ROAD_RETURN_SEARCHES = 4;
+
+// The yards between the walker and the nearest piece of the road from
+// `lookaheadYards` behind the cursor to the point after it.
+float YardsOffRoad(RouteCursor const& cursor, std::vector<RoutePoint> const& route, float x,
+                   float y, float z, float lookaheadYards);
+
+// To be asked when FurthestWholeRoadAim found none. The cursor is not moved.
+WholeRoadAim NearestWholeRoadBehind(RoadReturnMemory& memory, std::uint64_t serial,
+                                    RouteCursor const& cursor,
+                                    std::vector<RoutePoint> const& route, float x, float y,
+                                    float z, RouteLegLimits const& limits,
+                                    std::function<bool(RoutePoint const&)> const& wholePathTo);
+
 // WHERE AN ORDINARY LIFT LANDS: THE NEAREST SURFACE OVER THE FEET, NOT THE
 // HIGHEST ONE IN REACH (#592).
 //

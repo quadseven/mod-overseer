@@ -51,6 +51,10 @@ int main()
           "whole means the mover's own path is finished and ends where asked");
     Check(Has(road, "!state.routeIsMeasured") && Has(road, "!bot->GetMap()->Instanceable()"),
           "a measured corridor and an instance keep their own rules");
+    std::size_t const back = road.find("NearestWholeRoadBehind(");
+    Check(back != std::string::npos && whole < back && back < older,
+          "the way back to the road is asked after the way ahead and before the older rules");
+    Check(!Has(road, "Teleport"), "and it is walked");
     Check(Has(road, "SayNoWholeRoadPath("), "a walk without a whole path names the rule it goes by");
 
     Check(Has(source, "moverEntry || RoadStep(bot, pos, leg, state, name, aimAt);"),
