@@ -12134,7 +12134,7 @@ bool MaintenanceBudgetApplies(std::string const& job)
     // default ('quest', which never reaches here because LoadJobs only
     // returns non-quest rows - see the loader's own comment) and every mode
     // that has not yet been given a reason of its own to stand outside it.
-    return job != "craft";
+    return job != "craft" && job != "town run";
 }
 
 // ----------------------------------------------------------------- auction --

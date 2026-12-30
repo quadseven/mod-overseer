@@ -14438,6 +14438,12 @@ int64_t ErrandPollSeconds(uint32_t sinceLastPollMs, uint32_t slowestPollMs);
 // LearnSkillPending fence: a standing errand this rule did not reason about
 // gets carved out of it by name, rather than the rule being loosened for
 // everybody.
+//
+// AND FOR JOB 'town run', by the same argument: the character was sent to the
+// counters, and the quest drive stands down for it. Such a walk keeps its other
+// limits here (the death breaker, and three minutes in which it gets no nearer),
+// and the pass that ordered the town run ends it: the walk after 20 minutes, the
+// whole errand after an hour, a wait for bag room after 45 minutes.
 bool MaintenanceBudgetApplies(std::string const& job);
 
 // ----------------------------------------------------------------- auction --
