@@ -277,6 +277,7 @@
 #include "Creature.h"
 #include "GossipDef.h"
 #include "Spell.h"
+#include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
