@@ -25655,6 +25655,27 @@ private:
             actualEnd.z, z, TRAVEL_ROUTE_ENDPOINT_YARDS);
     }
 
+    // THE LENGTH OF THE CORE'S OWN PATH THERE, in yards, or -1 when it has no
+    // whole one. A path that is cut short is no measure of the way.
+    static float NavmeshWayYards(Player* bot, float x, float y, float z)
+    {
+        PathGenerator path(bot);
+        if (!path.CalculatePath(x, y, z))
+            return -1.f;
+        PathType const type = path.GetPathType();
+        G3D::Vector3 const& end = path.GetActualEndPosition();
+        if ((type & (PATHFIND_INCOMPLETE | PATHFIND_SHORT)) != 0 ||
+            !OverseerDecisions::RoutedPathGoesWhereAsked(
+                (type & PATHFIND_NOPATH) != 0, (type & PATHFIND_FARFROMPOLY_END) != 0,
+                path.GetPath().size() <= 2, end.z, z, TRAVEL_ROUTE_ENDPOINT_YARDS))
+            return -1.f;
+        float yards = 0.f;
+        Movement::PointsArray const& points = path.GetPath();
+        for (std::size_t i = 1; i < points.size(); ++i)
+            yards += (points[i] - points[i - 1]).length();
+        return yards;
+    }
+
     // THE NEAREST NAVMESH POLYGON TO A LEADER'S FEET WITHIN A FEW YARDS, when
     // the exact-feet probe finds nothing (#3581). The same Detour
     // nearest-polygon query ReadStalledFooting uses: findNearestPoly over a
@@ -63804,6 +63825,42 @@ private:
             TRAVEL_FLIGHT_SAVING_YARDS);
     }
 
+    // The way a raid seat still has to its door, in yards: along the surveyed
+    // road it is on and from that road's end, or the core's own path. -1 when
+    // neither is known.
+    static float RaidWalkWayLeft(Player* member, MailWalkEvidence const& ev)
+    {
+        std::vector<OverseerDecisions::RoutePoint> const& road = ev.travel.route;
+        if (road.empty())
+            return NavmeshWayYards(member, ev.boxX, ev.boxY, ev.boxZ);
+        std::size_t const at = std::min<std::size_t>(ev.travel.routeCursor.at, road.size() - 1);
+        std::vector<OverseerDecisions::RoutePoint> const left(road.begin() + at, road.end());
+        return member->GetExactDist2d(road[at].x, road[at].y) +
+               OverseerDecisions::RouteLengthYards(left) +
+               std::hypot(road.back().x - ev.boxX, road.back().y - ev.boxY);
+    }
+
+    // A raid seat's walk whose clock ran out goes on while it still gets along
+    // its way (OverseerDecisions::RaidWalkMoreSeconds).
+    static void GiveRaidWalkMoreTime(Player* member, MailWalkCheck& check)
+    {
+        namespace D = OverseerDecisions;
+        MailWalkEvidence& ev = check.ev;
+        float const way = RaidWalkWayLeft(member, ev);
+        uint32 const seconds = D::RaidWalkMoreSeconds(ev.wayAtClock, way, ev.moreTimes);
+        if (!seconds)
+            return;
+        ++ev.moreTimes;
+        LOG_INFO("module.overseer",
+                 "overseer: raid walk - '{}' still gets along its way to '{}', {:.0f} yards of it "
+                 "left of {:.0f}, so it goes on for {}s more ({} of {})",
+                 check.targetName, ev.mailboxName, way, ev.wayAtClock, seconds, ev.moreTimes,
+                 D::RAID_WALK_MORE_TIMES);
+        ev.wayAtClock = way;
+        ev.timeoutMs = ev.waitedMs + seconds * 1000u;
+        ev.sinceProgressMs = 0;
+    }
+
     // The far walk of a guild seat to the raid's staging point: the walk
     // DriveCrossJobWalk starts for a berth, under the raid's own row id. "" when
     // it set off.
@@ -63835,7 +63892,8 @@ private:
         ev.travel.errandSince = std::time(nullptr);
         ev.travel.progress.since = std::time(nullptr);
         ev.travel.raidDoor = door;
-        ev.timeoutMs = D::FarWalkTimeoutSeconds(ev.startYards) * 1000u;
+        ev.wayAtClock = RaidWalkWayLeft(member, ev);
+        ev.timeoutMs = D::RaidWalkClockSeconds(ev.startYards, ev.wayAtClock) * 1000u;
 
         LetAWalkTakeOverASettle(name, member);
         ReleaseHold(name, member, "the walk to the raid's door replaces it", MAIL_WALK_HOLD_VERB);
@@ -93252,6 +93310,11 @@ private:
         // progress whatever the straight line says; its length sizes the clock.
         OverseerDecisions::RouteMark routeMark{};
         bool routeClockSet{false};
+        // A raid seat's walk (wow-overseer ticket 2571): the way that was left
+        // when its clock was last set, -1 when not known, and how often it was
+        // given more time.
+        float wayAtClock{-1.f};
+        unsigned moreTimes{0};
         // THE ROAD THAT ROUTE TAKES, read once per route (2026-10-10): the
         // serial of the route last read, and whether it crosses ground far
         // above the walker. See FarWalkRoadLethal.
@@ -95841,6 +95904,8 @@ private:
                     if (!ev.routeClockSet && mark.route != 0)
                     {
                         ev.routeClockSet = true;
+                        if (check.id == D::RAID_SEAT_WALK_ROW)
+                            ev.wayAtClock = RaidWalkWayLeft(bot, ev);
                         uint32 const routeMs =
                             D::FarWalkRouteTimeoutSeconds(D::RouteLengthYards(ev.travel.route)) *
                             1000u;
@@ -95894,6 +95959,10 @@ private:
                     (facts.mailboxInReach || ev.followsGiver))
                     facts.mailboxInReach = SpawnWalkAtTheGiver(bot, check, elapsedMs);
             }
+            if (check.id == D::RAID_SEAT_WALK_ROW && ev.waitedMs >= ev.timeoutMs &&
+                facts.present && facts.alive && facts.sameMap && !fighting &&
+                !facts.onFlightLeg && !facts.mailboxInReach)
+                GiveRaidWalkMoreTime(bot, check);
             facts.waitedMs = ev.waitedMs;
             facts.timeoutMs = ev.timeoutMs;
             facts.sinceProgressMs = ev.sinceProgressMs;
