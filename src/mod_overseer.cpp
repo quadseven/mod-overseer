@@ -22633,7 +22633,8 @@ private:
     // TrainRoster spends talent points from). Two facts and no guessing: a
     // class that has only one answer - a rogue is melee whatever it specs - is
     // answered from the class alone, and a class whose trees really do want
-    // different gear is answered only when the roster has said which tree.
+    // different gear is answered only when a tree is named: the roster's, or
+    // for a member's gear the one its points stand in (GearWearerFor).
     // Everything else is GearRole::Unknown, which the scorer treats as "no
     // opinion" and refuses to act on rather than averaging into a guess.
     //
@@ -22701,7 +22702,13 @@ private:
         OverseerDecisions::GearWearer who;
         who.name = bot->GetName();
         who.level = static_cast<int>(bot->GetLevel());
-        who.role = GearRoleFor(bot->getClass(), specTab);
+        // NO TREE IN THE ROSTER IS NOT NO ROLE. A family
+        // enrolled without a tree carries 255, and its warrior, paladin,
+        // priest, shaman and druid were never dressed: every comparison was
+        // "no role, so not judged". Their own points say what they wear for.
+        uint32 points[3] = {0, 0, 0};
+        TalentPointsByTree(bot, points);
+        who.role = GearRoleFor(bot->getClass(), OverseerDecisions::GearTreeFor(specTab, points));
         who.cloth = bot->HasSkill(SKILL_CLOTH);
         who.leather = bot->HasSkill(SKILL_LEATHER);
         who.mail = bot->HasSkill(SKILL_MAIL);

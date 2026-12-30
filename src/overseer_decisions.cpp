@@ -23466,6 +23466,11 @@ uint8_t DominantTree(uint32_t const (&pointsByTree)[3])
     return best;
 }
 
+uint8_t GearTreeFor(uint8_t specTab, uint32_t const (&pointsByTree)[3])
+{
+    return specTab <= 2 ? specTab : DominantTree(pointsByTree);
+}
+
 RespecStep JudgeRespec(RespecFacts const& facts)
 {
     if (facts.specTab > 2)
