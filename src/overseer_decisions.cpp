@@ -19648,6 +19648,21 @@ GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
     return byRoster;
 }
 
+RaidAtDoorCount CountRaidMemberAtDoor(bool alive, bool ghostGoingIn, bool atStaging,
+                                      GearRole duty, bool isHead)
+{
+    RaidAtDoorCount count;
+    if ((!alive && !ghostGoingIn) || !atStaging)
+        return count;
+    count.seats = 1;
+    count.head = isHead;
+    if (duty == GearRole::Tank)
+        count.tanks = 1;
+    else if (duty == GearRole::Healer)
+        count.healers = 1;
+    return count;
+}
+
 bool RaidReadsCrossing(RaidCrossingFacts const& facts)
 {
     if (facts.dungeonOwns || !facts.headReady ||
