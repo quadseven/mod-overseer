@@ -61,13 +61,14 @@ RaidSeatWayFacts Clear()
 
 void TheFollowerWallOpensForOneCaseOnly()
 {
-    Check("a seat of the assembling raid passes",
-          !FollowerWallStands(true, true, RaidRunPhase::Assemble));
+    for (RaidRunPhase const phase :
+         {RaidRunPhase::Assemble, RaidRunPhase::Hold, RaidRunPhase::Clear, RaidRunPhase::Recover})
+        Check("a seat of the assembling or returning raid passes",
+              !FollowerWallStands(true, true, phase));
     Check("any other follower does not", FollowerWallStands(true, false, RaidRunPhase::Assemble));
     for (RaidRunPhase const phase :
-         {RaidRunPhase::Idle, RaidRunPhase::Form, RaidRunPhase::Restage, RaidRunPhase::Enter,
-          RaidRunPhase::Hold, RaidRunPhase::Clear, RaidRunPhase::Recover})
-        Check("a seat outside ASSEMBLE does not", FollowerWallStands(true, true, phase));
+         {RaidRunPhase::Idle, RaidRunPhase::Form, RaidRunPhase::Restage, RaidRunPhase::Enter})
+        Check("a seat outside walking phases does not", FollowerWallStands(true, true, phase));
     Check("a character that follows nobody meets no wall",
           !FollowerWallStands(false, false, RaidRunPhase::Idle));
 }

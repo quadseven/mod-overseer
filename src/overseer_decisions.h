@@ -9249,6 +9249,15 @@ struct QuestItemHolderFacts
     bool startQuestExists{false};    // the core has a template for it
     bool startQuestRewarded{false};  // Player::GetQuestRewardStatus
     bool startQuestTakeable{false};  // Player::CanTakeQuest(quest, false)
+    // Pure holder/starter facts read alongside startQuest so DestroyRefusal
+    // can judge `allow:starter` without a world (#2034). Zero defaults fail
+    // closed.
+    uint32_t holderLevel{0};                // Player::GetLevel
+    uint32_t holderRaceMask{0};             // Player::getRaceMask
+    uint32_t holderClassMask{0};            // Player::getClassMask
+    int32_t startQuestLevel{0};             // Quest::GetQuestLevel (<= 0 scales; never grey)
+    uint32_t startQuestAllowableRaces{0};   // Quest::GetAllowableRaces (0 = all)
+    uint32_t startQuestRequiredClasses{0};  // Quest::GetRequiredClasses (0 = all)
 };
 
 enum class QuestItemHold
@@ -9259,6 +9268,13 @@ enum class QuestItemHold
 };
 
 QuestItemHold QuestItemStillNeeded(uint32_t entry, QuestItemHolderFacts const& facts);
+
+// Whether an AvailableStarter stack may be released under an explicit
+// `allow:starter` destroy row (#2034): true only when the starter quest exists
+// and either the holder's race or class can never take it, or the quest is
+// non-class, has QuestLevel > 0, and is grey for the holder
+// (<= GreyLevel(holderLevel)). Zero/unread holder facts fail closed.
+bool StarterReleasableForDestroy(QuestItemHolderFacts const& facts);
 
 // The word the result JSON carries: "released", "active quest",
 // "available starter".
@@ -9328,7 +9344,21 @@ struct DestroySpec
     // `allow:grey`: a Poor (grey) item destroyed to make bag room inside a
     // run. It lifts the sell-price and quest walls for a grey only.
     bool allowGrey{false};
+    // `allow:starter`: releases QuestItemHold::AvailableStarter only when
+    // StarterReleasableForDestroy says the starter quest is grey for the
+    // holder or unusable by their race or class (#2034). ActiveQuest stays a
+    // wall always, as do price, quality, bound-gear and stack walls.
+    bool allowStarter{false};
 };
+
+// The value of the `destroy_starter` build fact when this binary supports
+// `allow:starter` on `destroy` rows (#2034).
+constexpr char DESTROY_STARTER_CAPABILITY[] = "starter";
+
+// The value of the `stone_stander` build fact when this binary keeps
+// meeting-stone standers (guild and family) on their stand during ASSEMBLE
+// (#2032 / #2039).
+constexpr char STONE_STANDER_CAPABILITY[] = "stone";
 
 DestroySpec ParseDestroySpec(std::string const& command);
 
@@ -9345,6 +9375,7 @@ struct DestroyFacts
     bool noUserDestroy{false};
     bool beingLooted{false};
     QuestItemHold questHold{QuestItemHold::Released};
+    bool starterReleasable{false};
 };
 
 // The refusal literal, or "" when the destroy may go ahead.
@@ -12874,6 +12905,17 @@ bool SameMapTriggerLanded(float nowX, float nowY, float targetX, float targetY);
 // sea-level stop: Darnassus (zone 1657) is all canopy, and Teldrassil (zone
 // 141) counts when the member stands well above the stop's own level.
 bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ);
+
+// How a job's walk covers the ground to that trigger. StepTowardBerth is one
+// short proved step, so a member far out takes the far walk the berth gets
+// (mod-overseer#1787).
+enum class CanopyTriggerLeg
+{
+    Knock,  // within knockYards: step through it
+    Step,   // within the far walk's arrival: the short proved step
+    Walk    // further out: the far walk
+};
+CanopyTriggerLeg CanopyTriggerLegFor(float yardsToTrigger, float knockYards);
 
 // ------------------------ a member stranded on another continent (#274) --
 //
@@ -16562,6 +16604,13 @@ std::size_t ChooseRoadJoin(std::vector<RoadJoinOption> const& options,
 struct RouteCursor
 {
     std::uint32_t at{0};
+    // The point aimed at last, and for how many polls no point of the route has
+    // been at the walker's height. See RouteLegLimits::levelYards.
+    std::uint32_t aimed{0};
+    unsigned offLevelPolls{0};
+    // For how many polls the walker has stood on an aim of another height, since
+    // it last had one at its own.
+    unsigned onAimPolls{0};
 };
 
 // HAS A CHARACTER GOT FURTHER ALONG ITS SURVEYED ROUTE SINCE IT WAS LAST READ?
@@ -16729,6 +16778,30 @@ struct RouteLegLimits
     // not reached rather than forward to whichever point it happens to be
     // nearest, which on a route that doubles back is a point it never walked to.
     bool advanceOnArrival{false};
+    // HOW FAR ABOVE OR BELOW THE WALKER A POINT OF A SURVEYED ROUTE MAY LIE to
+    // count as near it or to be aimed at. A mountain road turns back above
+    // itself: measured on the map alone, a walker at the foot was nearest to
+    // the road over its head, and walked along the bottom under it. Asked only
+    // when the caller names the walker's height, and never of a measured
+    // corridor, which moves on arrival.
+    float levelYards{25.f};
+    // A HEIGHT CAN BE WRONG FOR A MOMENT: on a bridge, in water, in a fall, on a
+    // mount in the air. Then no point is at the walker's height, and it neither
+    // turns back nor stands: it keeps the aim it had. After this many polls of
+    // that the height is taken to be the survey's mistake, and the route is
+    // read on the map alone until a point is at the walker's height again. A
+    // walker that has stood as long on an aim of another height has reached it.
+    unsigned offLevelPolls{30};
+    // A PLAIN CLIMB IS NOT A FOLD. The next point of the road is always a good
+    // aim, or a steep piece would aim a walker at its own feet. A walker within
+    // `onRoadYards` of the road may also aim up it for the next
+    // `levelFreeYards` along it, and further, as far as before, while the way
+    // along the road is not longer than `foldRatio` times the straight line. The
+    // road out of the gorge is 1.6 times as long where it first rises over the
+    // walker, and twice at the end.
+    float onRoadYards{20.f};
+    float levelFreeYards{60.f};
+    float foldRatio{1.5f};
 };
 
 // WHICH POINT TO AIM AT THIS POLL, AND THE TWO RULES THAT ARE THE WHOLE OF IT.
@@ -16754,8 +16827,11 @@ struct RouteLegLimits
 //
 // NONSENSE LIMITS REFUSE rather than clamp, and a refusal here is `hasAim`
 // false, which every caller already handles as "aim at the errand".
+// `z` is the walker's own height, see RouteLegLimits::levelYards. Without it the
+// route is read on the map alone.
 RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
-                      float x, float y, RouteLegLimits const& limits);
+                      float x, float y, RouteLegLimits const& limits,
+                      std::optional<float> z = std::nullopt);
 
 // DOES THE PATH A MEASURED CORRIDOR LEG WAS GIVEN STAY ON THAT LEG? (#759)
 //
@@ -22733,7 +22809,8 @@ struct RaidRunFacts
     // Raid members in the world, the head included.
     unsigned inWorld{0};
     // Raid members on the outside map within RAID_ASSEMBLE_YARDS of the staging
-    // point, the head included.
+    // point, the head included, who are alive or whose corpse is inside. Any
+    // other dead member there is not one (CountRaidMemberAtDoor, #1950).
     unsigned assembled{0};
     // The same count without the head, taken in the same pass, so ENTER's
     // "everyone else has crossed" never subtracts a head that was not counted.
@@ -22944,6 +23021,27 @@ RaidQuorum RaidQuorumForOrder(RaidQuorum configured, RaidDoor const* door,
 // order gave the seat decides, and the roster's reading stands for a seat that
 // is neither tank nor healer, or a member with no seat.
 GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster);
+
+// A DEAD MEMBER AT THE DOOR IS NOT A SEAT THE RAID CAN ENTER WITH (#1950).
+// The census used to add whoever stood within RAID_ASSEMBLE_YARDS, and a dead
+// tank or healer filled that duty, so the quorum could be met by corpses.
+// `alive` is the member's own IsAlive (a ghost is not alive). `ghostGoingIn` is
+// a ghost whose corpse lies inside: the core lets it through and raises it on
+// arrival, and the run-back after a wipe waits for it at the door, so it counts
+// like the living. `atStaging` is
+// the distance test the census already made. A member that counts adds one
+// seat, and one tank or one healer when that is its duty. The head is named
+// only when it counts.
+struct RaidAtDoorCount
+{
+    unsigned seats{0};
+    unsigned tanks{0};
+    unsigned healers{0};
+    bool head{false};
+};
+
+RaidAtDoorCount CountRaidMemberAtDoor(bool alive, bool ghostGoingIn, bool atStaging,
+                                      GearRole duty, bool isHead);
 
 // Is the raid wiped, by RAID_WIPE_PCT? See that constant.
 bool RaidWiped(RaidRunFacts const& facts);
@@ -26119,8 +26217,14 @@ constexpr unsigned RAID_SEAT_WALK_DEATHS = 2;
 constexpr int64_t RAID_SEAT_ASK_AGAIN_SECONDS = 5 * 60;
 
 // Does the follower wall stand for this character? It opens for a seat of the
-// raid that is assembling, and for nobody else.
+// raid that is assembling or walking back while the raid is inside (HOLD,
+// CLEAR, RECOVER), and for nobody else.
 bool FollowerWallStands(bool groupedFollower, bool seatOfThisRaid, RaidRunPhase phase);
+
+// Whether a living guild seat outside while the raid is inside (HOLD, CLEAR or
+// RECOVER) is still inside its per-seat return window, bounded identically to
+// a ghost's run-back (RAID_RUNBACK_WAIT_SECONDS).
+bool RaidLivingSeatMayBeWalked(long outsideSeconds);
 
 // What the run remembers of one guild seat.
 struct RaidSeatWalkMemo
@@ -26570,6 +26674,14 @@ std::vector<RunTimelineEvent> RaidTimelineEvents(RaidTimelineSnapshot const& bef
 // only such a trainer offers the reset: Creature::CanResetTalents asks
 // Trainer::IsTrainerValidForPlayer, which for a class trainer is a class match.
 constexpr char const* RESPEC_AIM = "class trainer";
+
+// Does an arrival under `aim` buy the member its class spells? A family member
+// sent to its class trainer on an errand of its own used to stand there and
+// leave: only the family's training stop bought anything, and that stop walks
+// the leader, so a member far from him never came to a trainer. A talent reset
+// walks under the same words and needs the purse for itself, so while one is
+// pending nothing else is bought.
+bool ArrivalBuysClassSpells(std::string const& aim, bool respecPending);
 
 // Creature::CanResetTalents refuses anybody below level 10.
 constexpr uint32_t RESPEC_MIN_LEVEL = 10;
@@ -27320,6 +27432,10 @@ struct ExitReading
     // unknown for a leader who is not in the world.
     ExitHearthLanding leaderBind;
     ExitHearthLanding leaderStanding;
+    // The members stand OUTSIDE and go on to the door once the stone has landed
+    // them (#1472), so the landing is not measured to the leader: he is inside,
+    // on another map, and no inn is within a walk of him.
+    bool membersGoOnToDoor{false};
     bool doorMapKnown{false};
     uint32_t doorMapId{0};
     bool familyHearthedOut{false};

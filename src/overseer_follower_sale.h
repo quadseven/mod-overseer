@@ -91,6 +91,22 @@ inline bool FollowerMeetingStoneWalkPasses(bool isMeetingStone, bool isRaidLeade
     return true;
 }
 
+// A SEAT THAT STANDS AT A MEETING STONE FOR THE OTHERS STAYS THERE DURING
+// ASSEMBLE (mod-overseer#2032 / wow-overseer#2571) until its stand ends, the
+// raid goes in, or it is told to let go -- unless the door is short of its
+// quorum by no more than the seats standing at the stone, in which case those
+// last seats walk to the door so the raid reaches its quorum.
+inline bool RaidKeepAtMeetingStone(bool standingAtStone, unsigned seatsAtDoor,
+                                   unsigned quorumSeats, unsigned standingCount)
+{
+    if (!standingAtStone)
+        return false;
+    if (quorumSeats > 0 && seatsAtDoor < quorumSeats &&
+        (quorumSeats - seatsAtDoor) <= standingCount)
+        return false;
+    return true;
+}
+
 }  // namespace OverseerDecisions
 
 #endif  // OVERSEER_FOLLOWER_SALE_H

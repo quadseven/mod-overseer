@@ -24,8 +24,13 @@
 #include "overseer_decisions.h"
 
 #include <cstdio>
+#include <fstream>
+#include <sstream>
 #include <string>
 
+using OverseerDecisions::BuildFact;
+using OverseerDecisions::BuildReport;
+using OverseerDecisions::DESTROY_STARTER_CAPABILITY;
 using OverseerDecisions::DestroyFacts;
 using OverseerDecisions::DestroyRefusal;
 using OverseerDecisions::DestroySpec;
@@ -38,6 +43,8 @@ using OverseerDecisions::QuestItemStillNeeded;
 using OverseerDecisions::SellQuestRefusal;
 using OverseerDecisions::SellRefusalRetry;
 using OverseerDecisions::SellRetry;
+using OverseerDecisions::SOURCE_COMPILED;
+using OverseerDecisions::StarterReleasableForDestroy;
 namespace R = OverseerDecisions::DestroyRefusalText;
 
 namespace
@@ -179,7 +186,29 @@ void TheDestroyGrammar()
     Check("nothing allowed by default", spec.allowBound || spec.allowQuality, false);
 
     spec = ParseDestroySpec("destroy guid:7 count:1 allow:bound allow:quality");
-    Check("both allowances", spec.valid && spec.allowBound && spec.allowQuality, true);
+    Check("both allowances", spec.valid && spec.allowBound && spec.allowQuality && !spec.allowStarter,
+          true);
+
+    spec = ParseDestroySpec("destroy guid:7 count:1 allow:starter");
+    Check("starter allowance alone",
+          spec.valid && spec.allowStarter && !spec.allowBound && !spec.allowQuality && !spec.allowGrey,
+          true);
+
+    spec = ParseDestroySpec("destroy guid:7 count:1 allow:bound allow:starter");
+    Check("bound plus starter", spec.valid && spec.allowBound && spec.allowStarter, true);
+
+    spec = ParseDestroySpec("destroy guid:7 count:1 allow:bound allow:quality allow:grey allow:starter");
+    Check("all four allowances",
+          spec.valid && spec.allowBound && spec.allowQuality && spec.allowGrey && spec.allowStarter,
+          true);
+
+    Check("repeated starter refused",
+          ParseDestroySpec("destroy guid:7 count:1 allow:starter allow:starter").valid, false);
+    Check("extra word beyond all four refused",
+          ParseDestroySpec(
+              "destroy guid:7 count:1 allow:bound allow:quality allow:grey allow:starter extra")
+              .valid,
+          false);
 
     Check("count is required", ParseDestroySpec("destroy guid:7").valid, false);
     Check("count 0 refused", ParseDestroySpec("destroy guid:7 count:0").valid, false);
@@ -194,7 +223,7 @@ void TheDestroyGrammar()
 
 // ---- the destroy walls -----------------------------------------------------
 
-DestroySpec Spec(uint32_t count, bool bound = false, bool quality = false)
+DestroySpec Spec(uint32_t count, bool bound = false, bool quality = false, bool starter = false)
 {
     DestroySpec spec;
     spec.valid = true;
@@ -202,6 +231,7 @@ DestroySpec Spec(uint32_t count, bool bound = false, bool quality = false)
     spec.count = count;
     spec.allowBound = bound;
     spec.allowQuality = quality;
+    spec.allowStarter = starter;
     return spec;
 }
 
@@ -300,6 +330,198 @@ void TheNewLiteralsAreNeverRetried()
           SellRefusalRetry("the core refused the destroy") == SellRetry::Later, true);
 }
 
+// ---- allow:starter (#2034) -------------------------------------------------
+
+void StarterReleasableRules()
+{
+    // Unread / empty facts fail closed.
+    QuestItemHolderFacts empty;
+    Check("empty facts fail closed", StarterReleasableForDestroy(empty), false);
+
+    // Unknown starter quest is not releasable here (already Released by QuestItemStillNeeded).
+    QuestItemHolderFacts unknown;
+    unknown.startQuest = 999999;
+    unknown.startQuestExists = false;
+    unknown.holderLevel = 60;
+    unknown.startQuestLevel = 20;
+    Check("unknown quest fails closed", StarterReleasableForDestroy(unknown), false);
+
+    // Level-60 holder, general starter quest: grey up to GreyLevel(60) = 51.
+    QuestItemHolderFacts grey;
+    grey.startQuest = 14079;
+    grey.startQuestExists = true;
+    grey.holderLevel = 60;
+    grey.holderRaceMask = 2;   // Orc
+    grey.holderClassMask = 1;  // Warrior
+    grey.startQuestLevel = 20;
+    Check("lvl 60 general ql 20 is grey", StarterReleasableForDestroy(grey), true);
+    grey.startQuestLevel = 47;
+    Check("lvl 60 general ql 47 is grey", StarterReleasableForDestroy(grey), true);
+    grey.startQuestLevel = 51;
+    Check("lvl 60 general ql 51 (edge) is grey", StarterReleasableForDestroy(grey), true);
+    grey.startQuestLevel = 52;
+    Check("lvl 60 general ql 52 is not grey", StarterReleasableForDestroy(grey), false);
+    grey.startQuestLevel = 60;
+    Check("lvl 60 general ql 60 is not grey", StarterReleasableForDestroy(grey), false);
+
+    // Scaling quests (<= 0) are never grey.
+    grey.startQuestLevel = -1;
+    Check("scaling ql -1 is never grey", StarterReleasableForDestroy(grey), false);
+    grey.startQuestLevel = 0;
+    Check("ql 0 is never grey", StarterReleasableForDestroy(grey), false);
+
+    // Low-level holder and unread holder level fail closed.
+    grey.startQuestLevel = 20;
+    grey.holderLevel = 0;
+    Check("unread holder level fails closed", StarterReleasableForDestroy(grey), false);
+    grey.holderLevel = 25;  // GreyLevel(25) == 18
+    Check("lvl 25 ql 20 is not grey", StarterReleasableForDestroy(grey), false);
+    grey.startQuestLevel = 18;
+    Check("lvl 25 ql 18 is grey", StarterReleasableForDestroy(grey), true);
+    grey.holderLevel = 5;   // GreyLevel(5) == 0
+    grey.startQuestLevel = 1;
+    Check("lvl 5 ql 1 is not grey", StarterReleasableForDestroy(grey), false);
+
+    // Matching-class starter is protected even when low level (#1996).
+    QuestItemHolderFacts classQuest;
+    classQuest.startQuest = 1649;
+    classQuest.startQuestExists = true;
+    classQuest.holderLevel = 60;
+    classQuest.holderRaceMask = 1;   // Human
+    classQuest.holderClassMask = 2;  // Paladin
+    classQuest.startQuestLevel = 20;
+    classQuest.startQuestRequiredClasses = 2;
+    Check("matching-class starter is never grey-released",
+          StarterReleasableForDestroy(classQuest), false);
+
+    // Wrong class releases even at level 60; unread class mask fails closed.
+    classQuest.startQuestLevel = 60;
+    classQuest.holderClassMask = 1;  // Warrior holding Paladin starter
+    Check("wrong-class starter is releasable", StarterReleasableForDestroy(classQuest), true);
+    classQuest.holderClassMask = 0;
+    Check("unread holder class mask fails closed", StarterReleasableForDestroy(classQuest), false);
+
+    // Wrong race releases even at level 60; matching race and unread mask stay held.
+    QuestItemHolderFacts raceQuest;
+    raceQuest.startQuest = 5089;
+    raceQuest.startQuestExists = true;
+    raceQuest.holderLevel = 60;
+    raceQuest.holderRaceMask = 2;   // Orc
+    raceQuest.holderClassMask = 1;
+    raceQuest.startQuestLevel = 60;
+    raceQuest.startQuestAllowableRaces = 1101;  // Alliance
+    Check("wrong-race starter is releasable", StarterReleasableForDestroy(raceQuest), true);
+    raceQuest.holderRaceMask = 1;   // Human (in 1101)
+    Check("matching-race lvl 60 starter stays held", StarterReleasableForDestroy(raceQuest), false);
+    raceQuest.holderRaceMask = 0;
+    Check("unread holder race mask fails closed", StarterReleasableForDestroy(raceQuest), false);
+}
+
+void AllowStarterDestroyWalls()
+{
+    DestroyFacts facts = Leftover(1);
+    facts.questHold = QuestItemHold::AvailableStarter;
+    facts.starterReleasable = true;
+
+    // Without allow:starter, nothing changes for any existing caller.
+    CheckWord("without allow:starter still refused", DestroyRefusal(Spec(1), facts), R::Quest);
+    CheckWord("allow:bound+quality without allow:starter still refused",
+              DestroyRefusal(Spec(1, true, true, false), facts), R::Quest);
+
+    // With allow:starter, a releasable AvailableStarter destroys.
+    CheckWord("with allow:starter releasable starter destroys",
+              DestroyRefusal(Spec(1, false, false, true), facts), "");
+
+    // Non-releasable AvailableStarter stays refused even with allow:starter.
+    facts.starterReleasable = false;
+    CheckWord("non-releasable starter refused even with allow:starter",
+              DestroyRefusal(Spec(1, false, false, true), facts), R::Quest);
+
+    // ActiveQuest stays a wall ALWAYS, even with allow:starter and starterReleasable.
+    facts.questHold = QuestItemHold::ActiveQuest;
+    facts.starterReleasable = true;
+    CheckWord("active quest stays refused even with allow:starter",
+              DestroyRefusal(Spec(1, true, true, true), facts), R::Quest);
+
+    // Every other wall stays intact alongside allow:starter.
+    facts = Leftover(1);
+    facts.questHold = QuestItemHold::AvailableStarter;
+    facts.starterReleasable = true;
+    facts.sellPrice = 25;
+    CheckWord("priced starter still refused",
+              DestroyRefusal(Spec(1, false, false, true), facts), R::HasPrice);
+
+    facts = Leftover(1);
+    facts.questHold = QuestItemHold::AvailableStarter;
+    facts.starterReleasable = true;
+    facts.itemClass = 4;  // bound armour starter (e.g. Pendant of Myzrael)
+    CheckWord("bound armour starter needs allow:bound too",
+              DestroyRefusal(Spec(1, false, false, true), facts), R::BoundGear);
+    CheckWord("bound armour starter with allow:bound allow:starter destroys",
+              DestroyRefusal(Spec(1, true, false, true), facts), "");
+
+    facts = Leftover(1);
+    facts.questHold = QuestItemHold::AvailableStarter;
+    facts.starterReleasable = true;
+    facts.quality = 3;
+    CheckWord("rare starter needs allow:quality too",
+              DestroyRefusal(Spec(1, false, false, true), facts), R::AboveUncommon);
+    CheckWord("rare starter with allow:quality allow:starter destroys",
+              DestroyRefusal(Spec(1, false, true, true), facts), "");
+
+    facts = Leftover(1);
+    facts.questHold = QuestItemHold::AvailableStarter;
+    facts.starterReleasable = true;
+    facts.equipped = true;
+    CheckWord("equipped starter still refused",
+              DestroyRefusal(Spec(1, true, true, true), facts), R::Equipped);
+
+    facts = Leftover(1);
+    facts.questHold = QuestItemHold::AvailableStarter;
+    facts.starterReleasable = true;
+    facts.noUserDestroy = true;
+    CheckWord("noUserDestroy starter still refused",
+              DestroyRefusal(Spec(1, true, true, true), facts), R::NoDestroy);
+
+    facts = Leftover(3);
+    facts.questHold = QuestItemHold::AvailableStarter;
+    facts.starterReleasable = true;
+    CheckWord("stack grew still refused",
+              DestroyRefusal(Spec(2, false, false, true), facts), R::StackLarger);
+    CheckWord("stack shrank still refused",
+              DestroyRefusal(Spec(4, false, false, true), facts), R::CountExceeds);
+}
+
+void DestroyStarterBuildCapabilityAndWiring()
+{
+    bool found = false;
+    for (BuildFact const& fact : BuildReport("", {}))
+    {
+        if (fact.name == "destroy_starter")
+        {
+            found = true;
+            Check("destroy_starter source is compiled", fact.source == SOURCE_COMPILED, true);
+            CheckWord("destroy_starter value", fact.value, DESTROY_STARTER_CAPABILITY);
+            CheckWord("destroy_starter literal", fact.value, "starter");
+        }
+    }
+    Check("build report carries destroy_starter", found, true);
+
+    std::ifstream in("src/mod_overseer.cpp");
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    std::string const src = buf.str();
+    Check("mod_overseer.cpp readable", !src.empty(), true);
+    Check("adapter reads GetQuestLevel", src.find("starts->GetQuestLevel()") != std::string::npos,
+          true);
+    Check("adapter reads GetAllowableRaces",
+          src.find("starts->GetAllowableRaces()") != std::string::npos, true);
+    Check("adapter reads GetRequiredClasses",
+          src.find("starts->GetRequiredClasses()") != std::string::npos, true);
+    Check("adapter wires StarterReleasableForDestroy",
+          src.find("StarterReleasableForDestroy(") != std::string::npos, true);
+}
+
 }  // namespace
 
 int main()
@@ -325,6 +547,9 @@ int main()
     TheCountMustBeTheWholeStack();
     TheCoresOwnWallsAreNamed();
     TheNewLiteralsAreNeverRetried();
+    StarterReleasableRules();
+    AllowStarterDestroyWalls();
+    DestroyStarterBuildCapabilityAndWiring();
 
     if (failures)
     {

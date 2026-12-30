@@ -2120,6 +2120,14 @@ std::vector<BuildFact> BuildReport(std::string const& coreVersion,
     // those rows only while this fact reads "trade", so a world without the
     // verb is never sent a row it would answer as a malformed trade.
     facts.push_back(BuildFact{"enchant_for", ENCHANT_FOR_CAPABILITY, SOURCE_COMPILED});
+    // EXPLICIT QUEST-STARTER DESTROY (`destroy ... allow:starter`, #2034): the
+    // bridge writes `allow:starter` only while this fact reads "starter", so a
+    // world without it is never sent a row it would refuse as malformed.
+    facts.push_back(BuildFact{"destroy_starter", DESTROY_STARTER_CAPABILITY, SOURCE_COMPILED});
+    // MEETING-STONE STANDERS (#2032 / #2039): the bridge lets non-head family
+    // seats walk to the stone and click only while this fact reads "stone", so
+    // an older world never pulls them off the stone on the next ASSEMBLE poll.
+    facts.push_back(BuildFact{"stone_stander", STONE_STANDER_CAPABILITY, SOURCE_COMPILED});
     return facts;
 }
 
@@ -4822,6 +4830,11 @@ bool SpawnFillsTravelRole(std::uint32_t npcFlags, std::uint32_t roleFlags)
 bool ArrivalAnswersLearnAim(bool aimNamesTrainerRole, bool creatureTrains)
 {
     return aimNamesTrainerRole || creatureTrains;
+}
+
+bool ArrivalBuysClassSpells(std::string const& aim, bool respecPending)
+{
+    return aim == RESPEC_AIM && !respecPending;
 }
 
 bool IsMaintenanceErrand(std::string const& aim)
@@ -8188,6 +8201,30 @@ QuestItemHold QuestItemStillNeeded(uint32_t entry, QuestItemHolderFacts const& f
     return QuestItemHold::Released;
 }
 
+bool StarterReleasableForDestroy(QuestItemHolderFacts const& facts)
+{
+    if (facts.startQuest == 0 || !facts.startQuestExists)
+        return false;
+
+    // Wrong race or wrong class: this holder can never take the quest.
+    // Fail closed when the holder's mask was not read (0).
+    if (facts.startQuestAllowableRaces != 0 && facts.holderRaceMask != 0 &&
+        (facts.startQuestAllowableRaces & facts.holderRaceMask) == 0)
+        return true;
+    if (facts.startQuestRequiredClasses != 0 && facts.holderClassMask != 0 &&
+        (facts.startQuestRequiredClasses & facts.holderClassMask) == 0)
+        return true;
+
+    // Grey for the holder: quest level > 0 (scaling quests carry -1 or 0 and
+    // are never grey), holder level read (> 0), not a class quest for a holder
+    // whose class can take it (#1996), and at or below the core's gray level.
+    if (facts.holderLevel == 0 || facts.startQuestLevel <= 0)
+        return false;
+    if (facts.startQuestRequiredClasses != 0)
+        return false;
+    return static_cast<uint32_t>(facts.startQuestLevel) <= GreyLevel(facts.holderLevel);
+}
+
 char const* QuestItemHoldWord(QuestItemHold hold)
 {
     switch (hold)
@@ -8292,7 +8329,7 @@ DestroySpec ParseDestroySpec(std::string const& command)
 {
     DestroySpec spec;
     std::vector<std::string> const words = DestroyWords(command);
-    if (words.size() < 3 || words.size() > 5 || words[0] != "destroy")
+    if (words.size() < 3 || words.size() > 7 || words[0] != "destroy")
         return spec;
 
     uint32_t guid = 0;
@@ -8305,6 +8342,7 @@ DestroySpec ParseDestroySpec(std::string const& command)
     bool allowBound = false;
     bool allowQuality = false;
     bool allowGrey = false;
+    bool allowStarter = false;
     for (size_t i = 3; i < words.size(); ++i)
     {
         if (words[i] == "allow:bound" && !allowBound)
@@ -8313,6 +8351,8 @@ DestroySpec ParseDestroySpec(std::string const& command)
             allowQuality = true;
         else if (words[i] == "allow:grey" && !allowGrey)
             allowGrey = true;
+        else if (words[i] == "allow:starter" && !allowStarter)
+            allowStarter = true;
         else
             return spec;
     }
@@ -8323,6 +8363,7 @@ DestroySpec ParseDestroySpec(std::string const& command)
     spec.allowBound = allowBound;
     spec.allowQuality = allowQuality;
     spec.allowGrey = allowGrey;
+    spec.allowStarter = allowStarter;
     return spec;
 }
 
@@ -8342,7 +8383,14 @@ char const* DestroyRefusal(DestroySpec const& spec, DestroyFacts const& facts)
     // walks out for bag room loses the run. The quest check does not block it
     // either: a Poor item is never a quest objective. Every other wall stands.
     bool const greyRoom = spec.allowGrey && facts.quality == 0;
-    if (!greyRoom && facts.questHold != QuestItemHold::Released)
+    // AN EXPLICIT STARTER RELEASE (`allow:starter`, #2034): lifts the quest
+    // wall for AvailableStarter only when the core says the starter quest is
+    // grey for the holder or unusable by their race or class. ActiveQuest
+    // stays a wall always, and price, quality, bound-gear and stack walls stay.
+    bool const starterRelease =
+        spec.allowStarter && facts.questHold == QuestItemHold::AvailableStarter &&
+        facts.starterReleasable;
+    if (!greyRoom && !starterRelease && facts.questHold != QuestItemHold::Released)
         return R::Quest;
     if (!greyRoom && facts.sellPrice > 0)
         return R::HasPrice;
@@ -10985,6 +11033,15 @@ bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ)
     if (zoneId == 141 && z > berthZ + 200.0f)
         return true;  // Teldrassil above the Rut'theran (sea) level.
     return false;
+}
+
+CanopyTriggerLeg CanopyTriggerLegFor(float yardsToTrigger, float knockYards)
+{
+    if (yardsToTrigger <= knockYards)
+        return CanopyTriggerLeg::Knock;
+    if (yardsToTrigger <= SPAWN_WALK_ARRIVE_YARDS + 5.f)
+        return CanopyTriggerLeg::Step;
+    return CanopyTriggerLeg::Walk;
 }
 
 char const* StrandedWayName(StrandedWay way)
@@ -15049,7 +15106,8 @@ RoutePlan PlanFootRoute(std::vector<RouteNode> const& nodes,
 }
 
 RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
-                      float x, float y, RouteLegLimits const& limits)
+                      float x, float y, RouteLegLimits const& limits,
+                      std::optional<float> z)
 {
     RouteAim aim;
     if (route.empty())
@@ -15059,12 +15117,32 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
     if (cursor.at >= route.size())
         cursor.at = static_cast<std::uint32_t>(route.size()) - 1;
 
+    // A surveyed road may pass over the walker, see RouteLegLimits::levelYards.
+    bool heights = z && !limits.advanceOnArrival && limits.levelYards > 0.f;
+    auto const level = [&](RoutePoint const& point) {
+        return !heights || std::fabs(point.z - *z) <= limits.levelYards;
+    };
+    // ...and for a while the height itself may be what is wrong.
+    if (heights && cursor.offLevelPolls >= limits.offLevelPolls)
+    {
+        bool anyLevel = level(route[cursor.at]);
+        for (std::uint32_t i = cursor.at + 1; i < route.size() && !anyLevel; ++i)
+        {
+            float const d = PlaneDistance(route[i].x, route[i].y, x, y);
+            anyLevel = d <= limits.arrivedYards && level(route[i]);
+        }
+        if (anyLevel)
+            cursor.offLevelPolls = 0;
+        else
+            heights = false;
+    }
+
     // THE ROUTE IS SPENT WHEN ITS LAST POINT IS REACHED, and that is asked
     // FIRST. A character standing on the end of the route has a nearest point
     // and a lookahead like any other, and answering those before this one would
     // hand it its own feet every poll for the rest of the errand.
     RoutePoint const& last = route[route.size() - 1];
-    if (PlaneDistance(last.x, last.y, x, y) <= limits.arrivedYards)
+    if (PlaneDistance(last.x, last.y, x, y) <= limits.arrivedYards && level(last))
     {
         cursor.at = static_cast<std::uint32_t>(route.size()) - 1;
         aim.arrived = true;
@@ -15095,14 +15173,19 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
     // behind it, so a route cannot be walked backwards however the stepper
     // wanders.
     std::uint32_t nearest = cursor.at;
+    bool atLevel = level(route[cursor.at]);
     float nearestDistance = PlaneDistance(route[cursor.at].x, route[cursor.at].y, x, y);
     for (std::uint32_t i = cursor.at + 1; i < route.size(); ++i)
     {
         float const d = PlaneDistance(route[i].x, route[i].y, x, y);
         if (d < nearestDistance)
         {
-            nearest = i;
-            nearestDistance = d;
+            if (level(route[i]))
+            {
+                nearest = i;
+                nearestDistance = d;
+                atLevel = true;
+            }
             continue;
         }
         // Running away by more than a lookahead means the rest of the route is
@@ -15112,6 +15195,30 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
             break;
     }
     cursor.at = nearest;
+    if (heights && !atLevel)
+    {
+        // The aim it had, or as much of the way there as this reach allows.
+        ++cursor.offLevelPolls;
+        // ...and one that has reached that aim is not left standing on it.
+        if (cursor.aimed < route.size() &&
+            PlaneDistance(route[cursor.aimed].x, route[cursor.aimed].y, x, y) <=
+                limits.arrivedYards)
+            cursor.offLevelPolls = std::max(cursor.offLevelPolls, limits.offLevelPolls);
+        std::uint32_t kept = nearest;
+        while (kept + 1 < route.size() && kept < cursor.aimed &&
+               PlaneDistance(route[kept + 1].x, route[kept + 1].y, x, y) <=
+                   limits.lookaheadYards &&
+               !(limits.maxPointsAhead && kept - nearest >= limits.maxPointsAhead))
+            ++kept;
+        aim.hasAim = true;
+        aim.index = kept;
+        aim.x = route[kept].x;
+        aim.y = route[kept].y;
+        aim.z = route[kept].z;
+        return aim;
+    }
+    if (heights)
+        cursor.offLevelPolls = 0;
 
     // ...and the aim is the furthest point still inside the lookahead, and no
     // further ahead than the caller allows. See RouteLegLimits::maxPointsAhead:
@@ -15119,19 +15226,49 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
     // them does not work, so its caller passes one and gets the next point
     // rather than the furthest one it could see.
     std::uint32_t ahead = nearest;
-    while (ahead + 1 < route.size() &&
-           PlaneDistance(route[ahead + 1].x, route[ahead + 1].y, x, y) <= limits.lookaheadYards)
+    float along = 0.f;
+    for (std::uint32_t i = nearest + 1; i < route.size(); ++i)
     {
-        // Counted from the cursor, and the test is on how far `ahead` has
+        float const d = PlaneDistance(route[i].x, route[i].y, x, y);
+        if (d > limits.lookaheadYards)
+            break;
+        // Counted from the cursor, and the test is on how far `i - 1` has
         // ALREADY come rather than on where it is about to go: a bound of one
         // has to permit the first step or it would aim at the point the
         // character is standing on, which is the deadlock this whole limit
         // exists to avoid.
-        if (limits.maxPointsAhead && ahead - nearest >= limits.maxPointsAhead)
+        if (limits.maxPointsAhead && i - 1 - nearest >= limits.maxPointsAhead)
             break;
-        ++ahead;
+        along += PlaneDistance(route[i - 1].x, route[i - 1].y, route[i].x, route[i].y);
+        // A road overhead is passed over and not aimed at. The next point is
+        // always good, and so is a plain climb, see RouteLegLimits::onRoadYards.
+        bool const plainClimb =
+            nearestDistance <= limits.onRoadYards &&
+            (along <= limits.levelFreeYards || along <= limits.foldRatio * d);
+        if (i == nearest + 1 || plainClimb || level(route[i]))
+            ahead = i;
     }
 
+    cursor.aimed = ahead;
+    // The point before may be at the walker's height and this one not, though
+    // the walker stands on it: the end of a road the survey has wrong. It is
+    // not held there, see RouteLegLimits::offLevelPolls. Only an aim at its
+    // height ends the count, or two wrong points would send it to and fro.
+    if (level(route[ahead]))
+        cursor.onAimPolls = 0;
+    else if (PlaneDistance(route[ahead].x, route[ahead].y, x, y) <= limits.arrivedYards)
+    {
+        if (++cursor.onAimPolls >= limits.offLevelPolls)
+        {
+            cursor.onAimPolls = 0;
+            cursor.at = ahead;
+            if (ahead + 1 == route.size())
+            {
+                aim.arrived = true;
+                return aim;
+            }
+        }
+    }
     aim.hasAim = true;
     aim.index = ahead;
     aim.x = route[ahead].x;
@@ -19533,6 +19670,21 @@ GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
     return byRoster;
 }
 
+RaidAtDoorCount CountRaidMemberAtDoor(bool alive, bool ghostGoingIn, bool atStaging,
+                                      GearRole duty, bool isHead)
+{
+    RaidAtDoorCount count;
+    if ((!alive && !ghostGoingIn) || !atStaging)
+        return count;
+    count.seats = 1;
+    count.head = isHead;
+    if (duty == GearRole::Tank)
+        count.tanks = 1;
+    else if (duty == GearRole::Healer)
+        count.healers = 1;
+    return count;
+}
+
 bool RaidReadsCrossing(RaidCrossingFacts const& facts)
 {
     if (facts.dungeonOwns || !facts.headReady ||
@@ -23045,7 +23197,14 @@ FarFlightLoanStep ReadFarFlightLoan(FarFlightLoanFacts const& facts)
 
 bool FollowerWallStands(bool groupedFollower, bool seatOfThisRaid, RaidRunPhase phase)
 {
-    return groupedFollower && !(seatOfThisRaid && phase == RaidRunPhase::Assemble);
+    bool const mayWalk = phase == RaidRunPhase::Assemble || phase == RaidRunPhase::Hold ||
+                         phase == RaidRunPhase::Clear || phase == RaidRunPhase::Recover;
+    return groupedFollower && !(seatOfThisRaid && mayWalk);
+}
+
+bool RaidLivingSeatMayBeWalked(long outsideSeconds)
+{
+    return outsideSeconds < RAID_RUNBACK_WAIT_SECONDS;
 }
 
 RaidSeatWayStep DecideRaidSeatWay(RaidSeatWayFacts const& facts, RaidSeatWalkMemo const& memo)
@@ -24079,7 +24238,7 @@ ExitEffects ExitStep(ExitReading const& reading)
     {
         ExitMemberReading const& member = reading.members[i];
         ExitMemberEffect& effect = effects.members[i];
-        if (effect.step == ExitHearthStep::Cast)
+        if (!reading.membersGoOnToDoor && effect.step == ExitHearthStep::Cast)
         {
             effect.facts.landingWithinLeaderWalkRange =
                 ExitHearthLandingWithinWalkRange(member.bind, leaderLanding, reading.maxWalkYards);
