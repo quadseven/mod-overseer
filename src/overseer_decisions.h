@@ -10907,6 +10907,10 @@ struct IndividualRoamFacts
     // FamilyReLinks (#1519): a dungeon or raid job, a run or a summon. An
     // unread job or an unknown family is read as linked.
     bool familyLinked{true};
+    // The member's or its leader's job is the town run (HoldsInTown). The family
+    // walks its counters together then, and a roamer is at none of them. An
+    // unread job is `familyLinked` above.
+    bool onTownRun{false};
     // The member's own `travel_npc`. Any aim is an errand, a catch-up, an
     // escort or a run's claim, and each of those has its own rule.
     std::string ownAim;
@@ -10947,6 +10951,7 @@ enum class RoamRefusal
     SwitchOff,
     Leader,
     FamilyLinked,
+    OnTownRun,
     HasErrand,
     OtherMap,
     FarFromLeader,

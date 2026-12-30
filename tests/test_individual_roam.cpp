@@ -118,6 +118,32 @@ int main()
         Check(IndividualRoamRefusal(f) == RoamRefusal::OutOfBand,
               "a zone the table has no band for is refused");
     }
+    // A TOWN RUN IS WALKED TOGETHER. Two members came home by their stone for the
+    // family's bag trip and were granted the roam seconds later. Neither was at the
+    // mailbox or the vendor: one stood 1,206 yards off, the other a zone away.
+    {
+        IndividualRoamFacts f = Roaming();
+        f.onTownRun = true;
+        Check(IndividualRoamRefusal(f) == RoamRefusal::OnTownRun, "a town run refuses the roam");
+        Check(IndividualRoamStep(false, IndividualRoams(f)) == RoamStep::Leave,
+              "so none is granted while it lasts");
+        Check(IndividualRoamStep(true, IndividualRoams(f)) == RoamStep::TakeBack,
+              "and one that stands is taken back when it begins");
+        f.leaderYards = 9000.f;
+        f.grantYards = 500.f;
+        f.keepYards = 1500.f;
+        Check(IndividualRoamRefusal(f) == RoamRefusal::OnTownRun, "it is asked before the distance");
+        f.ownAim = "vendor";
+        Check(IndividualRoamRefusal(f) == RoamRefusal::OnTownRun,
+              "and before the errand, so the reason does not change with every leg");
+        Check(std::string(RoamRefusalName(RoamRefusal::OnTownRun)) == "its family is on a town run",
+              "it has a name of its own");
+        Check(RoamRefusalIsSaid(RoamRefusal::OnTownRun), "and is said once when it changes");
+        IndividualRoamFacts const after = Roaming();
+        Check(IndividualRoamStep(false, IndividualRoams(after)) == RoamStep::Grant,
+              "when it ends the roam is granted again");
+    }
+
     {
         // mod-overseer#1143, measured on the dev realm 2026-11-26 to 27: a
         // level 60 member landed beside its leader on map 1, was granted the
