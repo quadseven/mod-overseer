@@ -96789,6 +96789,25 @@ private:
         return nullptr;
     }
 
+    // One short walk over proven ground (GroundedStep) to a creature that is near
+    // but out of a dialogue's reach. False when none is near or no step holds.
+    static bool WalkUpToTheQuestCreature(Player* player, uint32 entry)
+    {
+        namespace D = OverseerDecisions;
+        Creature* npc = player->FindNearestCreature(entry, D::QUEST_TALK_APPROACH_YARDS);
+        if (!npc)
+            return false;
+        WorldPosition const want(npc->GetMapId(), npc->GetPositionX(), npc->GetPositionY(),
+                                 npc->GetPositionZ());
+        WorldPosition step;
+        if (!GroundedStep(player, want, step))
+            return false;
+        player->GetMotionMaster()->MovePoint(0, step.GetPositionX(), step.GetPositionY(),
+                                             step.GetPositionZ());
+        LetHeldCharacterWalk(player->GetName(), D::QUEST_TALK_APPROACH_SECONDS);
+        return true;
+    }
+
     static char const* DoQuestTalk(Player* player, std::string const& command, char const*& status,
                                    std::string& out)
     {
@@ -96812,6 +96831,8 @@ private:
             return "bot unavailable for dialogue";
 
         Creature* npc = player->FindNearestCreature(request->creature, INTERACTION_DISTANCE);
+        if (!npc && WalkUpToTheQuestCreature(player, request->creature))
+            return D::QUEST_TALK_APPROACHES;
         if (!npc || !player->GetNPCIfCanInteractWith(npc->GetGUID(), UNIT_NPC_FLAG_GOSSIP))
             return "quest creature out of interaction range or unavailable";
         ObjectGuid const guid = npc->GetGUID();

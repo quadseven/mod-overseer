@@ -9728,6 +9728,11 @@ inline constexpr std::array<std::uint32_t, 4> BearTalkMenus{3882, 3881, 3883, 38
 inline constexpr std::array<std::uint32_t, 1> LunaclawTalkMenus{3862};
 // The menus a talk clicks through in order; empty for a talk that is not known.
 std::vector<std::uint32_t> QuestTalkMenus(QuestTalk const& request);
+// A summoned spirit stands where its body fell, which may be past the reach of a
+// dialogue: the talk walks up to one this near, and the row is asked again.
+constexpr float QUEST_TALK_APPROACH_YARDS = 40.0f;
+constexpr std::uint32_t QUEST_TALK_APPROACH_SECONDS = 10;
+inline constexpr char const* QUEST_TALK_APPROACHES = "walking up to the quest creature";
 char const* QuestTalkRefusal(QuestTalk const& request, bool incompleteInLog);
 char const* QuestMenuRefusal(std::uint32_t expected, std::uint32_t shown, bool sameSender,
                              bool offered, bool coded, std::uint32_t cost);
