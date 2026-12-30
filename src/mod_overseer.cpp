@@ -32596,6 +32596,14 @@ private:
         bool jobsRead{false};
         std::map<std::string, std::string> familyOf;
         std::set<std::string> reLinked;
+        std::set<std::string> onTownRun;  // the members whose own job it is
+
+        // The member's own job or its leader's: a family's trip is written on
+        // its leader's row too, and the members follow the leader through it.
+        bool TownRunFor(std::string const& name, std::string const& leader) const
+        {
+            return onTownRun.count(name) != 0 || onTownRun.count(leader) != 0;
+        }
 
         // FAILS CLOSED: a failed job read, a member the roster does not name
         // and a member with no family are all read as linked.
@@ -32636,7 +32644,11 @@ private:
             OverseerDecisions::FamilyReLinkFacts& relink = facts[family];
             auto const job = jobs.find(member);
             if (job != jobs.end())
+            {
                 relink.memberJobs.push_back(job->second);
+                if (OverseerDecisions::HoldsInTown(job->second))
+                    read.onTownRun.insert(member);
+            }
             if (Player* const m = ObjectAccessor::FindPlayerByName(member))
                 if (InAnyDungeonRun(m))
                     relink.anyMemberInRun = true;
@@ -32662,8 +32674,8 @@ private:
     // only while the zone it stands in tops out at most one level above it.
     // Leaving the zone or its leader's map (#1143), the family re-linking, the
     // switch going off, an aim in its column or more than three deaths in five
-    // minutes takes it back, and
-    // the follow drive walks it to its leader from the next party poll.
+    // minutes takes it back, as does a town run,
+    // and the follow drive walks it to its leader from the next party poll.
     //
     // WITH THE SWITCH OFF AND NO GRANT OUTSTANDING THIS RETURNS AT ONCE: no
     // read, no strategy touched, nothing said. The Grant step below is the
@@ -32729,6 +32741,7 @@ private:
                     group ? ObjectAccessor::FindPlayer(group->GetLeaderGUID()) : nullptr;
                 facts.apartFromLeader =
                     leader && leader != bot && leader->GetMapId() != bot->GetMapId();
+                facts.onTownRun = links.TownRunFor(name, leader ? leader->GetName() : std::string());
                 // AND WITHIN REACH OF IT (#1907). A member 2,000 yards from its
                 // leader, or at the bind its stone took it to, was granted the
                 // roam, and a roamer is neither waited for nor gone back for.

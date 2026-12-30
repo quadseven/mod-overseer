@@ -9416,6 +9416,8 @@ RoamRefusal IndividualRoamRefusal(IndividualRoamFacts const& facts)
         return RoamRefusal::Leader;
     if (facts.familyLinked)
         return RoamRefusal::FamilyLinked;
+    if (facts.onTownRun)
+        return RoamRefusal::OnTownRun;
     if (!facts.ownAim.empty())
         return RoamRefusal::HasErrand;
     if (facts.apartFromLeader)
@@ -9442,6 +9444,8 @@ char const* RoamRefusalName(RoamRefusal refusal)
             return "leads its party";
         case RoamRefusal::FamilyLinked:
             return "family linked";
+        case RoamRefusal::OnTownRun:
+            return "its family is on a town run";
         case RoamRefusal::HasErrand:
             return "has an errand";
         case RoamRefusal::OtherMap:
