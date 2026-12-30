@@ -7020,6 +7020,9 @@ public:
         // silent on purpose: a flight that never happens and never explains
         // itself is indistinguishable from the bug #68 is about.
         bool flightSaid{false};
+        // Flight masters this errand gave up because the way to them crosses
+        // lava (#1834). Asked before a flight is issued, cleared with the errand.
+        std::set<uint32> lavaMasters;
         // Why the last ConsiderFlight answered no; "" when it issued a flight.
         char const* noFlight{""};
         // The raid door this errand walks a guild seat to, whose dead landings
@@ -12623,28 +12626,120 @@ private:
     static constexpr time_t WADE_REPEAT_WINDOW_SECONDS = 60;
     static constexpr unsigned WADE_REPEAT_CAP = 3;
 
+    // WHO WALKED IT INTO THE LAVA (#1834, #1573), read before the wade-out
+    // replaces the mover. Memory only: no query, no write, no change to the
+    // character.
+    OverseerDecisions::WadeMoverFacts ReadWadeMover(std::string const& name, Player* bot) const
+    {
+        OverseerDecisions::WadeMoverFacts facts;
+        if (MotionMaster const* const motion = bot->GetMotionMaster())
+            facts.generator = FoldMovementGenerator(motion->GetCurrentMovementGeneratorType());
+        if (bot->movespline && !bot->movespline->Finalized())
+        {
+            G3D::Vector3 const end = bot->movespline->FinalDestination();
+            facts.hasAim = true;
+            facts.aimX = end.x;
+            facts.aimY = end.y;
+            facts.aimZ = end.z;
+        }
+        OverseerDecisions::ControllerFacts controller;
+        if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        {
+            controller.bot = true;
+            controller.stay = botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT);
+            controller.follow = botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT);
+            controller.newRpg = botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT);
+            controller.grind = botAI->HasStrategy("grind", BOT_STATE_NON_COMBAT);
+            // The master, not the end of the step in flight toward it.
+            if (auto const* const leg =
+                    std::get_if<NewRpgInfo::TravelFlight>(&botAI->rpgInfo.data))
+            {
+                facts.flightLeg = true;
+                facts.hasAim = true;
+                facts.aimX = leg->flightMasterPos.GetPositionX();
+                facts.aimY = leg->flightMasterPos.GetPositionY();
+                facts.aimZ = leg->flightMasterPos.GetPositionZ();
+            }
+        }
+        facts.controller = OverseerDecisions::NameTheController(controller);
+        std::string const lower = LowerName(name);
+        {
+            std::lock_guard<std::mutex> guard(g_aimMutex);
+            auto const it = g_aimSnapshot.find(lower);
+            if (it != g_aimSnapshot.end())
+                facts.errand = it->second.travelTarget;
+        }
+        auto const ord = _lastOrderByName.find(lower);
+        if (ord != _lastOrderByName.end())
+        {
+            facts.lastOrder = ord->second.first;
+            time_t const now = time(nullptr);
+            facts.lastOrderAgeSeconds =
+                now >= ord->second.second ? static_cast<long long>(now - ord->second.second) : 0;
+        }
+        return facts;
+    }
+
     // A LIVING CHARACTER IN LAVA WALKS TO THE NEAREST DRY GROUND (wow-overseer#2886).
-    // Once a second, on the terrain poll. The walk is straight, with no generated
-    // path: the stock filter may route back across the lava, and this is a short
-    // dash to a point already measured dry. Nothing is teleported.
+    // Once a second, on the terrain poll. Covers enabled roster members and
+    // online NaturalGuilds() members from memory (#1573, no per-second SQL for
+    // guild members). The walk is straight, with no generated path: the stock
+    // filter may route back across the lava, and this is a short dash to a
+    // point already measured dry. Nothing is teleported; natural guild members
+    // cap at three wade-outs in five minutes, then try their hearthstone once
+    // if ready, else are left alone until the window clears.
     void DriveWadeOutOfLava()
     {
         static constexpr float WADE_MAX_YARDS = 60.0f;
         static constexpr float WADE_STRIDE_YARDS = 4.0f;
         static constexpr unsigned WADE_BEARINGS = 16;
         static constexpr uint32 WADE_POINT_ID = 0;
-        std::vector<std::string> names;
+        std::vector<std::pair<std::string, std::pair<Player*, bool>>> targets;
+        std::set<std::string> seen;
         if (QueryResult result = CharacterDatabase.Query(
                 "SELECT name FROM overseer_roster WHERE enabled = 1"))
         {
             do
-                names.push_back(result->Fetch()[0].Get<std::string>());
-            while (result->NextRow());
+            {
+                std::string const name = result->Fetch()[0].Get<std::string>();
+                if (seen.insert(name).second)
+                    targets.push_back({name, {ObjectAccessor::FindPlayerByName(name), false}});
+            } while (result->NextRow());
+        }
+        // Natural guild members in the open world, read from memory (#1573) just
+        // like DriveGuildGhostRecovery, so off-roster Blackrock lava deaths are
+        // covered without any per-second SQL query for the guild. Instances
+        // (dungeons, raids, battlegrounds) are skipped so Molten Core raiders
+        // are never pulled off dungeon movement or hearthed out of a raid.
+        std::vector<uint32> guildIds;
+        for (std::string const& guildName : NaturalGuilds())
+            if (Guild* guild = sGuildMgr->GetGuildByName(guildName))
+                guildIds.push_back(guild->GetId());
+        if (!guildIds.empty())
+        {
+            for (auto const& itr : ObjectAccessor::GetPlayers())
+            {
+                Player* bot = itr.second;
+                if (!bot || !bot->IsInWorld() || !bot->GetMap() ||
+                    bot->GetMap()->Instanceable() ||
+                    std::find(guildIds.begin(), guildIds.end(), bot->GetGuildId()) ==
+                        guildIds.end())
+                    continue;
+                WorldSession const* session = bot->GetSession();
+                if (!session || !OverseerCompat::SessionIsHeadless(*session) ||
+                    !GET_PLAYERBOT_AI(bot))
+                    continue;
+                std::string const name = bot->GetName();
+                if (seen.insert(name).second)
+                    targets.push_back({name, {bot, true}});
+            }
         }
         time_t const now = time(nullptr);
-        for (std::string const& name : names)
+        for (auto const& target : targets)
         {
-            Player* bot = ObjectAccessor::FindPlayerByName(name);
+            std::string const& name = target.first;
+            Player* bot = target.second.first;
+            bool const isGuild = target.second.second;
             auto const last = _wadeLast.find(name);
             if (!FeetInLethalLiquid(bot) || bot->IsBeingTeleported())
             {
@@ -12652,11 +12747,83 @@ private:
                 if (last != _wadeLast.end() &&
                     now - last->second.first > WADE_REPEAT_WINDOW_SECONDS)
                     _wadeLast.erase(last);
+                if (_wadeLast.find(name) == _wadeLast.end())
+                    _wadeMoverSaid.erase(name);
+                if (isGuild && bot && bot->IsInWorld() && bot->IsAlive() &&
+                    !bot->IsBeingTeleported() && !HearthPendingFor(name))
+                {
+                    auto stampsIt = _guildWadeStamps.find(name);
+                    if (stampsIt != _guildWadeStamps.end())
+                    {
+                        OverseerDecisions::PruneGuildWadeWindow(
+                            stampsIt->second, static_cast<int64_t>(now),
+                            OverseerDecisions::GUILD_WADE_WINDOW_SECONDS);
+                        if (stampsIt->second.empty())
+                        {
+                            _guildWadeStamps.erase(stampsIt);
+                            _guildWadeHearthTried.erase(name);
+                            _guildWadeMoverSaid.erase(name);
+                        }
+                        else
+                        {
+                            uint32 const stone = HearthstoneSpellOf(bot);
+                            OverseerDecisions::GuildLavaCapFacts dryFacts;
+                            dryFacts.wadesInWindow = static_cast<unsigned>(stampsIt->second.size());
+                            dryFacts.cap = OverseerDecisions::GUILD_WADE_CAP;
+                            dryFacts.hearthTriedInWindow =
+                                _guildWadeHearthTried.count(name) != 0;
+                            dryFacts.hearthReady =
+                                stone && !OverseerCompat::SpellOnCooldown(*bot, stone) &&
+                                !bot->IsInCombat() && !HearthPendingFor(name);
+                            dryFacts.inLava = false;
+                            if (OverseerDecisions::GuildLavaCapNext(dryFacts) ==
+                                OverseerDecisions::GuildLavaCapStep::Hearth)
+                            {
+                                _guildWadeHearthTried.insert(name);
+                                bot->GetMotionMaster()->Clear();
+                                bot->StopMoving();
+                                char const* status = "error";
+                                std::string evidence;
+                                char const* const refusal =
+                                    DoHearth(bot, "use", status, evidence, _pendingHearths, 0);
+                                LOG_WARN(
+                                    "module.overseer",
+                                    "overseer: guild member '{}' stands on dry ground over the "
+                                    "lava wade-out cap ({} in {}s) and tries its hearthstone: {} "
+                                    "(#1573)",
+                                    name, OverseerDecisions::GUILD_WADE_CAP,
+                                    static_cast<int64>(
+                                        OverseerDecisions::GUILD_WADE_WINDOW_SECONDS),
+                                    (!refusal || !*refusal) ? "casting" : refusal);
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             auto const issued = _wadeIssuedAt.find(name);
             if (issued != _wadeIssuedAt.end() && now - issued->second < 2 && bot->isMoving())
                 continue;
+            bool guildQuiet = false;
+            if (isGuild)
+            {
+                std::vector<int64_t>& stamps = _guildWadeStamps[name];
+                OverseerDecisions::PruneGuildWadeWindow(
+                    stamps, static_cast<int64_t>(now),
+                    OverseerDecisions::GUILD_WADE_WINDOW_SECONDS);
+                if (stamps.empty())
+                {
+                    _guildWadeHearthTried.erase(name);
+                    _guildWadeMoverSaid.erase(name);
+                }
+                OverseerDecisions::GuildLavaCapFacts lavaFacts;
+                lavaFacts.wadesInWindow = static_cast<unsigned>(stamps.size());
+                lavaFacts.cap = OverseerDecisions::GUILD_WADE_CAP;
+                lavaFacts.hearthTriedInWindow = _guildWadeHearthTried.count(name) != 0;
+                lavaFacts.inLava = true;
+                guildQuiet = OverseerDecisions::GuildLavaCapNext(lavaFacts) ==
+                             OverseerDecisions::GuildLavaCapStep::WadeQuietly;
+            }
             // A WADE THAT FOLLOWS ANOTHER SEARCHES WIDER (#1638). One wade keeps
             // the repeats it began with, so its aim does not move under it.
             bool const hadEarlier = last != _wadeLast.end();
@@ -12675,8 +12842,22 @@ private:
             if (!pick.found)
             {
                 if (issued == _wadeIssuedAt.end())
-                {
                     _wadeIssuedAt[name] = now;
+                if (issued == _wadeIssuedAt.end() && !guildQuiet)
+                {
+                    if (isGuild)
+                    {
+                        _guildWadeStamps[name].push_back(static_cast<int64_t>(now));
+                        OverseerDecisions::WadeMoverFacts const mover = ReadWadeMover(name, bot);
+                        std::string const moverName = OverseerDecisions::WadeMoverName(mover);
+                        std::string& guildSaid = _guildWadeMoverSaid[name];
+                        if (guildSaid != moverName)
+                        {
+                            guildSaid = moverName;
+                            LOG_WARN("module.overseer", "overseer: {}",
+                                     OverseerDecisions::WadeMoverLine(name, repeats, mover));
+                        }
+                    }
                     LOG_WARN("module.overseer",
                              "overseer: '{}' stands in lava at ({:.1f}, {:.1f}, {:.1f}) and no dry "
                              "ground was measured within {:.0f} yards (wow-overseer#2886)",
@@ -12685,19 +12866,46 @@ private:
                 }
                 continue;
             }
-            if (issued == _wadeIssuedAt.end())
+            if (issued == _wadeIssuedAt.end() && !guildQuiet)
                 LOG_WARN("module.overseer",
                          "overseer: '{}' stands in lava at ({:.1f}, {:.1f}, {:.1f}) and walks "
                          "{:.0f} yards to dry ground at ({:.1f}, {:.1f}, {:.1f}) "
                          "(wow-overseer#2886)",
                          name, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
                          pick.yards, pick.x, pick.y, pick.z);
-            if (issued == _wadeIssuedAt.end() && repeats > 0)
+            if (issued == _wadeIssuedAt.end() && repeats > 0 && !guildQuiet)
                 LOG_WARN("module.overseer",
                          "overseer: '{}' is in lava again {} s after its last wade-out "
                          "(repeat {}): the dry ground it walks to has {:.0f} yards of dry "
                          "ground measured round it (#1638)",
                          name, static_cast<int64>(sinceEarlier), repeats, pick.clearYards);
+            if (issued == _wadeIssuedAt.end() && !guildQuiet)
+            {
+                OverseerDecisions::WadeMoverFacts const mover = ReadWadeMover(name, bot);
+                std::string const moverName = OverseerDecisions::WadeMoverName(mover);
+                if (isGuild)
+                {
+                    std::string& guildSaid = _guildWadeMoverSaid[name];
+                    if (guildSaid != moverName)
+                    {
+                        guildSaid = moverName;
+                        LOG_WARN("module.overseer", "overseer: {}",
+                                 OverseerDecisions::WadeMoverLine(name, repeats, mover));
+                    }
+                }
+                else
+                {
+                    std::string& said = _wadeMoverSaid[name];
+                    if (OverseerDecisions::SayWadeMover(repeats, WADE_REPEAT_CAP, said, moverName))
+                    {
+                        said = moverName;
+                        LOG_WARN("module.overseer", "overseer: {}",
+                                 OverseerDecisions::WadeMoverLine(name, repeats, mover));
+                    }
+                }
+            }
+            if (isGuild && issued == _wadeIssuedAt.end() && !guildQuiet)
+                _guildWadeStamps[name].push_back(static_cast<int64_t>(now));
             _wadeIssuedAt[name] = now;
             _wadeLast[name] = {now, repeats};
             bot->GetMotionMaster()->MovePoint(WADE_POINT_ID, pick.x, pick.y, pick.z,
@@ -22036,6 +22244,8 @@ private:
             }
             return no("no flight master it can use answers for the nearest flight point");
         }
+        if (state.lavaMasters.count(fmEntry))
+            return no("the way to its flight master crosses lava it was walked into");
 
         // THE LEADER DOES NOT BOARD WHILE A FOLLOWER IS ON FOOT (#138), AND
         // SINCE #360 THE ANSWER TO THAT IS TO PUT THE FOLLOWER ON A TAXI.
@@ -33177,6 +33387,7 @@ private:
                 // is reset too, unless the character is already on the taxi
                 // that leg issued (#68, #1542).
                 state.flights = 0;
+                state.lavaMasters.clear();
                 if (!inFlight)
                     state.flightSince = 0;
                 state.flightSaid = false;
@@ -34674,6 +34885,27 @@ private:
                 }
             }
 
+            // WHAT THE LAVA CHECK READS (#1834), for the flight leg and for the walk.
+            auto const wadeIt = _wadeLast.find(name);
+            time_t const wadeNow = std::time(nullptr);
+            unsigned const activeWadeRepeats = OverseerDecisions::ActiveWadeRepeats(
+                wadeIt != _wadeLast.end(),
+                wadeIt != _wadeLast.end()
+                    ? static_cast<long long>(wadeNow - wadeIt->second.first)
+                    : 0,
+                static_cast<long long>(WADE_REPEAT_WINDOW_SECONDS),
+                wadeIt != _wadeLast.end() ? wadeIt->second.second : 0);
+            auto const legCrossesLava = [bot](WorldPosition const& dest) -> bool
+            {
+                return OverseerDecisions::LegLineCrossesLethalLiquid(
+                    bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                    dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(),
+                    TRAVEL_GROUND_SAMPLE_YARDS, TRAVEL_GROUND_DROP_YARDS,
+                    TRAVEL_ROUTE_LOOKAHEAD_YARDS,
+                    [bot](float x, float y, float from, float& out, bool& lethal)
+                    { return SurfaceAt(bot, x, y, from, out, &lethal); });
+            };
+
             // THE FLIGHT LEG, WHICH IS A WALK IN THE WRONG DIRECTION ON PURPOSE
             // (#68). Between issuing a flight and boarding it, the character
             // is walking to a flight master, which is usually AWAY from the
@@ -34727,6 +34959,32 @@ private:
                         state.flightSince = 0;
                         state.flightMasterYards = -1.f;
                     }
+                }
+                // THE WALK TO THE MASTER GOES THROUGH LAVA (#1834). Upstream's own
+                // mover walks this leg, and the poll ends below before the check
+                // further down is reached: two characters waded out and back in
+                // about every seven seconds for ten minutes. At the repeat cap
+                // the leg is given up and this errand does not choose that
+                // master again. An active wade-out is not interrupted.
+                if (auto const* const flightLeg =
+                        std::get_if<NewRpgInfo::TravelFlight>(&botAI->rpgInfo.data);
+                    state.flightSince && ownLeg && flightLeg && !bot->IsInFlight() &&
+                    !OverseerDecisions::MayResumeAfterWade(
+                        activeWadeRepeats, WADE_REPEAT_CAP,
+                        activeWadeRepeats >= WADE_REPEAT_CAP &&
+                            legCrossesLava(flightLeg->flightMasterPos)))
+                {
+                    LOG_WARN("module.overseer",
+                             "overseer: '{}' gives up its flight for the errand to '{}': the way "
+                             "to flight master {} crosses lava it was walked into {} times or "
+                             "more, and this errand does not choose that master again (#1834)",
+                             name, target, flightLeg->flightMasterEntry, activeWadeRepeats);
+                    state.lavaMasters.insert(flightLeg->flightMasterEntry);
+                    botAI->rpgInfo.ChangeToIdle();  // NewRpgInfo.h:110
+                    state.flightSince = 0;
+                    state.flightMasterYards = -1.f;
+                    if (!FeetInLethalLiquid(bot) && !_wadeIssuedAt.count(name))
+                        StopRefusedWalk(bot, botAI);
                 }
                 if (state.flightSince && ownLeg)
                 {
@@ -35362,30 +35620,11 @@ private:
             // Replan from the dry point first, and if no leg avoids the lava,
             // hold on the dry point with one line naming the blocked aim.
             {
-                auto const wadeIt = _wadeLast.find(name);
-                time_t const wadeNow = std::time(nullptr);
-                unsigned const activeWadeRepeats = OverseerDecisions::ActiveWadeRepeats(
-                    wadeIt != _wadeLast.end(),
-                    wadeIt != _wadeLast.end()
-                        ? static_cast<long long>(wadeNow - wadeIt->second.first)
-                        : 0,
-                    static_cast<long long>(WADE_REPEAT_WINDOW_SECONDS),
-                    wadeIt != _wadeLast.end() ? wadeIt->second.second : 0);
                 unsigned const effectiveWadeRepeats =
                     state.wadeLavaBlocked ? WADE_REPEAT_CAP : activeWadeRepeats;
                 if (!OverseerDecisions::MayResumeAfterWade(effectiveWadeRepeats, WADE_REPEAT_CAP,
                                                            true))
                 {
-                    auto legCrossesLava = [bot](WorldPosition const& dest) -> bool
-                    {
-                        return OverseerDecisions::LegLineCrossesLethalLiquid(
-                            bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
-                            dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(),
-                            TRAVEL_GROUND_SAMPLE_YARDS, TRAVEL_GROUND_DROP_YARDS,
-                            TRAVEL_ROUTE_LOOKAHEAD_YARDS,
-                            [bot](float x, float y, float from, float& out, bool& lethal)
-                            { return SurfaceAt(bot, x, y, from, out, &lethal); });
-                    };
                     if (!OverseerDecisions::MayResumeAfterWade(effectiveWadeRepeats,
                                                                WADE_REPEAT_CAP,
                                                                legCrossesLava(aimAt)))
@@ -40982,19 +41221,30 @@ private:
         facts.holdSeconds = GHOST_REFUSED_HOLD_SECONDS;
         GraveyardStruct const* const nearest = sGraveyard->GetClosestGraveyard(bot, bot->GetTeamId());
         facts.healerKnown = nearest && nearest->Map == bot->GetMapId();
+        facts.healerWalkUnderWay = st.refusedHealerTaken && !st.healerWalkSpent;
         facts.healerWalkFailed = st.refusedHealerTaken && st.healerWalkSpent;
+        facts.corpseInLava = ghost.corpseInLava;
         OverseerDecisions::GhostRecovery const step =
             OverseerDecisions::RefusedHealerFallback(facts, GHOST_RECOVERY_LIMITS);
         if (step == OverseerDecisions::GhostRecovery::Wait && !st.refusedHoldSince)
         {
             st.refusedHoldSince = now;
             st.refusedStatusSince = now;
-            LOG_WARN("module.overseer",
-                     "overseer: '{}' (level {}) has no graveyard it can take and {} hostile(s) "
-                     "stand at its corpse - the ghost waits them out for up to {}s instead of "
-                     "reclaiming there. Refused: {}",
-                     name, ghost.level, ghost.liveThreatsNearCorpse, GHOST_REFUSED_HOLD_SECONDS,
-                     st.healerRefused.empty() ? "its walk to a healer ran out" : st.healerRefused);
+            if (ghost.corpseInLava)
+                LOG_WARN("module.overseer",
+                         "overseer: '{}' (level {}) has a corpse in lava and {} - waiting "
+                         "rather than reclaiming in lava (#1573)",
+                         name, ghost.level,
+                         facts.healerWalkFailed ? "its walk to the spirit healer failed"
+                                                : "no spirit healer is on this map");
+            else
+                LOG_WARN("module.overseer",
+                         "overseer: '{}' (level {}) has no graveyard it can take and {} hostile(s) "
+                         "stand at its corpse - the ghost waits them out for up to {}s instead of "
+                         "reclaiming there. Refused: {}",
+                         name, ghost.level, ghost.liveThreatsNearCorpse, GHOST_REFUSED_HOLD_SECONDS,
+                         st.healerRefused.empty() ? "its walk to a healer ran out"
+                                                  : st.healerRefused);
         }
         if (st.refusedHealerTaken && !st.healerWalkSpent &&
             now - st.refusedStatusSince >= 300)
@@ -41030,6 +41280,8 @@ private:
                          nearest ? nearest->name : "unknown");
             // Start or retry a natural walk to the nearest healer.
             st.refusedHealerTaken = true;
+            if (ghost.corpseInLava)
+                st.refusedHoldSince = 0;
             st.healerGrave = nearest;
             st.healerRerouted = false;
             st.healerWalkSpent = false;
@@ -41041,11 +41293,17 @@ private:
             st.refusedStatusSince = now;
             st.healerWalkSeconds = OverseerDecisions::GhostHealerWalkSeconds(
                 bot->GetExactDist2d(nearest->x, nearest->y), GHOST_HEALER_WALK_SECONDS);
-            LOG_WARN("module.overseer",
-                     "overseer: '{}' (level {}) waited {}s and its killers still stand at its "
-                     "corpse - it takes the refused spirit healer at '{}' rather than reclaim "
-                     "there",
-                     name, ghost.level, facts.heldSeconds, nearest->name);
+            if (ghost.corpseInLava)
+                LOG_WARN("module.overseer",
+                         "overseer: '{}' (level {}) has a corpse in lava - it takes the refused "
+                         "spirit healer at '{}' rather than reclaim in lava (#1573)",
+                         name, ghost.level, nearest->name);
+            else
+                LOG_WARN("module.overseer",
+                         "overseer: '{}' (level {}) waited {}s and its killers still stand at its "
+                         "corpse - it takes the refused spirit healer at '{}' rather than reclaim "
+                         "there",
+                         name, ghost.level, facts.heldSeconds, nearest->name);
         }
         return step;
     }
@@ -73985,6 +74243,8 @@ private:
             // Who queued it: `discord:`/`web:` for the operator, anything else
             // for one of the bridge's own rules. See LeaderCommandRefusal.
             std::string const source = fields[7].Get<std::string>();
+            if (!targetName.empty())
+                _lastOrderByName[LowerName(targetName)] = {kind + ":" + command, time(nullptr)};
 
             // The SELECT is ordered oldest first, so the FIRST row carries the
             // age the health line below judges. Clamped at zero because a
@@ -97935,6 +98195,16 @@ private:
     // not; dropped once the repeat window has passed. Lost on restart, which
     // costs one plain wade.
     std::map<std::string, std::pair<time_t, unsigned>> _wadeLast;
+    // The mover last named as walking each character back into lava (#1834):
+    // one line per mover in a run of repeats. Dropped with _wadeLast.
+    std::map<std::string, std::string> _wadeMoverSaid;
+    // Per-character 5-minute lava wade-out window for natural guild members (#1573).
+    std::map<std::string, std::vector<int64_t>> _guildWadeStamps;
+    std::set<std::string> _guildWadeHearthTried;
+    std::map<std::string, std::string> _guildWadeMoverSaid;
+    // Last overseer_command delivered per lowercased character name (#1573),
+    // memory-only so ReadWadeMover can name it without a SQL query.
+    std::map<std::string, std::pair<std::string, time_t>> _lastOrderByName;
 
     std::map<std::string, RevivedSicknessState> _revivedSickness;
     // When each character's Resurrection Sickness from the spirit healer ends
