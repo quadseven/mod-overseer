@@ -11082,8 +11082,8 @@ char const* StrandedOwnerWhy(StrandedOwner owner)
         case StrandedOwner::InsideRun:
             return "it is inside a dungeon a run has open";
         case StrandedOwner::FamilyComesHere:
-            return "its leader's dungeon door is on this member's continent and the family "
-                   "walks to it";
+            return "its leader's dungeon or raid door is on this member's continent and the "
+                   "family walks to it";
     }
     return "unknown";
 }
@@ -18896,6 +18896,12 @@ std::string RaidKeywordForJob(std::string const& job)
         return std::string();
     std::string const keyword = job.substr(prefix.size());
     return RaidDoorFor(keyword) ? keyword : std::string();
+}
+
+bool RaidDoorIsOnMap(std::string const& job, std::uint32_t mapId)
+{
+    RaidDoor const* const door = RaidDoorFor(RaidKeywordForJob(job));
+    return door && door->outsideMapId == mapId;
 }
 
 bool RaidHeadMayLead(bool inWorld, bool clientAttached, bool requireHeadClient)

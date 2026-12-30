@@ -58330,12 +58330,15 @@ private:
         }
         owners.insideRun = InDungeonRun(p);
         bool familyComesHere = false;
-        if (split && !FinderIsDefault())
+        if (split)
             if (QueryResult job = CharacterDatabase.Query(
                     "SELECT job FROM overseer_roster WHERE name = '{}'", Esc(leader->GetName())))
             {
                 std::string const leaderJob = job->Fetch()[0].Get<std::string>();
-                if (IsDungeonJob(leaderJob))
+                // A raid always meets at its door, whatever fills a dungeon.
+                familyComesHere =
+                    OverseerDecisions::RaidDoorIsOnMap(leaderJob, p->GetMapId());
+                if (IsDungeonJob(leaderJob) && !FinderIsDefault())
                     if (DungeonPortal const* portal =
                             FindDungeonPortal(DungeonKeywordForJob(leaderJob)))
                         familyComesHere = portal->outsideMapId == p->GetMapId();
