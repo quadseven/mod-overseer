@@ -11433,6 +11433,8 @@ private:
         // movement generator's type, which cannot tell one MovePoint from
         // another and would have to guess wrong in one direction or the other.
         time_t walkingUntil{0};
+        // What the running leg of a walk has off its walker (#2023).
+        OverseerDecisions::WalkLegLease legLease;
         // How many times the pin had to be re-taken while this hold stood. It
         // is a measurement rather than a counter for its own sake: zero says
         // nothing fought the hold, and a large number on a `stage` row says the
@@ -11703,6 +11705,20 @@ private:
         hold->second.walkingUntil = time(nullptr) + forSeconds;
     }
 
+    // Hand back what a leg had off (LeaseStayForTheLeg). A walker that is gone
+    // has no strategies left to hand anything to.
+    static void EndWalkLegLease(HoldRecord& record, PlayerbotAI* botAI)
+    {
+        OverseerDecisions::WalkLegLease const lease = record.legLease;
+        record.legLease = {};
+        if (!botAI)
+            return;
+        if (lease.stay && !botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT))
+            botAI->ChangeStrategy("+stay", BOT_STATE_NON_COMBAT);
+        if (lease.grind)
+            botAI->ChangeStrategy("+grind", BOT_STATE_NON_COMBAT);
+    }
+
     // What is under this character's feet. The four navmesh probes are paid
     // only where no floor was found.
     static void ReadGroundUnder(Player* who, OverseerDecisions::HoldGroundFacts& ground)
@@ -11919,6 +11935,10 @@ private:
         // about a character a verb believes it is holding.
         bool const fresh =
             existing == holds.end() || time(nullptr) >= existing->second.until;
+        // A leg's lease ends here, before the reading below: what a walk has off
+        // is not what the character came with.
+        if (existing != holds.end())
+            EndWalkLegLease(existing->second, botAI);
 
         OverseerDecisions::CastHoldFacts facts;
         facts.hasStay = botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT);
@@ -12217,8 +12237,11 @@ private:
                      name, record.verb, why ? why : "");
             return;
         }
-        if (record.addedStay)
+        // A `stay` found while a leg had this hold's own off is somebody else's.
+        if (record.addedStay && !record.legLease.stay)
             botAI->ChangeStrategy("-stay", BOT_STATE_NON_COMBAT);
+        if (record.legLease.grind)
+            botAI->ChangeStrategy("+grind", BOT_STATE_NON_COMBAT);
         if (record.removedFollow)
             botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
         if (record.removedNewRpg)
@@ -12894,6 +12917,9 @@ private:
             facts.walkingOnPurpose = now < record.walkingUntil;
             facts.inCombat = facts.present && who->IsInCombat();
             facts.inFlight = facts.present && who->IsInFlight();
+            if (facts.present &&
+                OverseerDecisions::WalkLegLeaseIsOver(record.legLease, facts.walkingOnPurpose))
+                EndWalkLegLease(record, GET_PLAYERBOT_AI(who));
 
             // A CHARACTER ON A TAXI UNDER A HOLD IS LEFT ALONE, and its anchor
             // follows it (#559). The sweep's StopMoving would freeze the flight
@@ -93366,6 +93392,29 @@ private:
         return leg.legFound;
     }
 
+    // WHILE A LEG RUNS THE HOLD'S OWN `stay` IS OFF (#2023), because its default
+    // action would stop the leg at the walker's next thought. `follow` and
+    // `new rpg` stay off, so nothing else starts a walk. It is handed back on
+    // arrival, by the sweep when no leg renews the walk, and by whatever takes
+    // or lifts the hold.
+    static void LeaseStayForTheLeg(Player* who, std::string const& name)
+    {
+        PlayerbotAI* const botAI = GET_PLAYERBOT_AI(who);
+        auto& holds = HoldsInForce();
+        auto const hold = holds.find(name);
+        if (!botAI || hold == holds.end() || hold->second.verb != MAIL_WALK_HOLD_VERB ||
+            hold->second.legLease.stay)
+            return;
+        OverseerDecisions::WalkLegLease const lease = OverseerDecisions::LeaseForWalkLeg(
+            hold->second.addedStay, botAI->HasStrategy("stay", BOT_STATE_NON_COMBAT),
+            botAI->HasStrategy("grind", BOT_STATE_NON_COMBAT));
+        if (lease.stay)
+            botAI->ChangeStrategy("-stay", BOT_STATE_NON_COMBAT);
+        if (lease.grind)
+            botAI->ChangeStrategy("-grind", BOT_STATE_NON_COMBAT);
+        hold->second.legLease = lease;
+    }
+
     // Hand the walker its next leg, if it needs one. Answers false when the
     // ground gave no step, which the caller counts.
     //
@@ -93386,6 +93435,7 @@ private:
         if (who->IsBeingTeleported() || (!force && walking))
         {
             LetHeldCharacterWalk(ev.character, MAIL_WALK_SWEEP_QUIET_SECONDS);
+            LeaseStayForTheLeg(who, ev.character);
             return true;
         }
 
@@ -93398,6 +93448,7 @@ private:
         motion->MovePoint(MAIL_WALK_POINT_ID, step.GetPositionX(), step.GetPositionY(),
                           step.GetPositionZ());
         LetHeldCharacterWalk(ev.character, MAIL_WALK_SWEEP_QUIET_SECONDS);
+        LeaseStayForTheLeg(who, ev.character);
         ++ev.legs;
         return true;
     }
@@ -93415,6 +93466,7 @@ private:
         who->StopMoving();
         PinWhereItStands(who);
         hold->second.walkingUntil = 0;
+        EndWalkLegLease(hold->second, GET_PLAYERBOT_AI(who));
         hold->second.until = time(nullptr) + OverseerDecisions::MAIL_WALK_LINGER_SECONDS;
         AnchorHoldWhereItStands(hold->second, who);
     }
@@ -93430,6 +93482,7 @@ private:
         who->StopMoving();
         PinWhereItStands(who);
         hold->second.walkingUntil = 0;
+        EndWalkLegLease(hold->second, GET_PLAYERBOT_AI(who));
         hold->second.until = time(nullptr) + seconds;
         AnchorHoldWhereItStands(hold->second, who);
     }

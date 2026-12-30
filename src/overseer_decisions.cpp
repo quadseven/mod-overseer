@@ -16444,6 +16444,18 @@ FlightDiscoveryArrival FlightDiscoveryArrivalStep(bool inReach, bool oneIsNearby
 
 // ------------------- and a hold that is taken once is not a hold (#358) --
 
+WalkLegLease LeaseForWalkLeg(bool holdAddedStay, bool hasStay, bool hasGrind)
+{
+    if (!holdAddedStay || !hasStay)
+        return {};
+    return {true, hasGrind};
+}
+
+bool WalkLegLeaseIsOver(WalkLegLease const& lease, bool walkingOnPurpose)
+{
+    return (lease.stay || lease.grind) && !walkingOnPurpose;
+}
+
 bool RetakeTheHold(HeldStillFacts const& facts, float slackYards)
 {
     // THE FIVE REFUSALS FIRST, AND EACH OF THEM IS AN ANSWER RATHER THAN A
