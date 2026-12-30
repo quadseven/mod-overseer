@@ -2197,6 +2197,10 @@ std::vector<BuildFact> BuildReport(std::string const& coreVersion,
     // THE EYE OF ACHERUS (`fly-eye quest:`): the bridge writes the row only while
     // this fact reads "quest".
     facts.push_back(BuildFact{"fly_eye", FLY_EYE_CAPABILITY, SOURCE_COMPILED});
+    // A CROSSING WITH A LEAVE (`cross-to-map ... leave:<minutes>`): the bridge
+    // writes the word only while this fact reads "leave", so an older world is
+    // never sent a row it would refuse as malformed.
+    facts.push_back(BuildFact{"crossing_leave", CROSSING_LEAVE_CAPABILITY, SOURCE_COMPILED});
     return facts;
 }
 
@@ -9466,6 +9470,9 @@ bool IndividualErrandSteers(IndividualErrandFacts const& facts)
 {
     if (!facts.enabled || facts.leadsItsParty || facts.familyLinked || facts.inARun)
         return false;
+    // On leave it walks by rows, on another map than its leader (#4431).
+    if (facts.leaveSecondsLeft > 0)
+        return true;
     if (!facts.sameMapAsLeader || facts.claimedByAnotherOwner || facts.landedOnIt)
         return false;
     std::string const& aim = facts.ownAim;
@@ -9484,6 +9491,14 @@ bool IndividualErrandSteers(IndividualErrandFacts const& facts)
         return map == facts.leaderMapId;
     }
     return true;
+}
+
+uint32_t LeaveSecondsLeft(std::int64_t until, std::int64_t now, bool familyLinked,
+                          bool sameMapAsLeader, bool crossing)
+{
+    if (familyLinked || now >= until || (sameMapAsLeader && !crossing))
+        return 0;
+    return static_cast<uint32_t>(until - now);
 }
 
 std::set<std::string> IndividualErrandSet(
@@ -17634,6 +17649,24 @@ bool LooksLikeACharacterName(std::string const& name)
 }
 }  // namespace
 
+namespace
+{
+// "leave:" then 1 to CROSS_LEAVE_MAX_MINUTES.
+bool CrossLeaveWord(std::string const& word, unsigned& minutes)
+{
+    if (word.compare(0, 6, "leave:") != 0)
+        return false;
+    std::string const digits = word.substr(6);
+    if (digits.empty() || digits.size() > 2 ||
+        digits.find_first_not_of("0123456789") != std::string::npos)
+        return false;
+    minutes = 0;
+    for (char c : digits)
+        minutes = minutes * 10 + static_cast<unsigned>(c - '0');
+    return minutes >= 1 && minutes <= CROSS_LEAVE_MAX_MINUTES;
+}
+}  // namespace
+
 CastRequest ParseCastRequest(std::string const& command)
 {
     CastRequest request;
@@ -17687,6 +17720,16 @@ CastRequest ParseCastRequest(std::string const& command)
     if (words.size() == 2)
     {
         std::string const& second = words[1];
+        if (second.compare(0, 6, "leave:") == 0)
+        {
+            request.ok = CrossLeaveWord(second, request.leaveMinutes);
+            if (!request.ok)
+            {
+                request.leaveMinutes = 0;
+                request.error = CastRefusal::BadLeave;
+            }
+            return request;
+        }
         std::string const prefix = "on:";
         if (second.size() <= prefix.size() || second.compare(0, prefix.size(), prefix) != 0)
         {
@@ -17806,7 +17849,8 @@ TownRetry CastRefusalRetry(std::string const& detail)
         || detail == CastRefusal::Passive || detail == CastRefusal::NoBotAI
         || detail == CastRefusal::NoSpellId || detail == CastRefusal::NotANumber
         || detail == CastRefusal::SpellIdTooBig || detail == CastRefusal::BadTarget
-        || detail == CastRefusal::BadTargetName)
+        || detail == CastRefusal::BadTargetName || detail == CastRefusal::BadLeave
+        || detail == CastRefusal::NoLeave)
         return TownRetry::Never;
 
     // ELSEWHERE. Being somewhere else, or having been somewhere else, is what
@@ -30215,6 +30259,9 @@ CrossRequest ParseCrossRequest(std::string const& command)
     std::vector<std::string> const words = GuildFinderWords(command);
     if (words.size() == 2 && words[0] == CROSS_VERB && CrossMapWord(words[1], out.map))
         return out;
+    if (words.size() == 3 && words[0] == CROSS_VERB && CrossMapWord(words[1], out.map) &&
+        CrossLeaveWord(words[2], out.leaveMinutes))
+        return out;
     if (words.size() == 4 && words[0] == RIDE_VERB && CrossMapWord(words[1], out.map) &&
         CrossCoordWord(words[2], 'x', out.x) && CrossCoordWord(words[3], 'y', out.y))
     {
@@ -30291,6 +30338,8 @@ char const* CrossGate(CrossFacts const& f)
     }
     if (f.campaignArmed)
         return R::Campaign;
+    if (f.leaveRefused)
+        return R::NoLeave;
     if (f.crossingsUnderWay >= f.atOnce)
         return R::AtCap;
     return "";
@@ -30437,14 +30486,27 @@ std::optional<QuestTalk> ParseQuestTalk(std::string const& command)
     return request;
 }
 
+std::vector<std::uint32_t> QuestTalkMenus(QuestTalk const& request)
+{
+    // The client menu has no quest ID. Bind the click to the creature's
+    // linked quest events so holding an unrelated quest cannot authorize it.
+    bool const bear = request.creature == 11956 && request.menu == BearTalkMenus.back() &&
+                      request.option == 0 && (request.quest == 5929 || request.quest == 5930);
+    if (bear)
+        return {BearTalkMenus.begin(), BearTalkMenus.end()};
+    bool const lunaclaw = request.creature == 12144 && request.menu == LunaclawTalkMenus.back() &&
+                          ((request.option == 0 && request.quest == 6001) ||
+                           (request.option == 1 && request.quest == 6002));
+    if (lunaclaw)
+        return {LunaclawTalkMenus.begin(), LunaclawTalkMenus.end()};
+    return {};
+}
+
 char const* QuestTalkRefusal(QuestTalk const& request, bool incompleteInLog)
 {
     if (!incompleteInLog)
         return "quest missing from log or no longer incomplete";
-    // The client menu has no quest ID. Bind the click to the creature's
-    // linked quest events so holding an unrelated quest cannot authorize it.
-    if (request.creature != 11956 || request.menu != BearTalkMenus.back() ||
-        request.option != 0 || (request.quest != 5929 && request.quest != 5930))
+    if (QuestTalkMenus(request).empty())
         return "no known dialogue for this quest and option";
     return nullptr;
 }

@@ -313,6 +313,9 @@ void TestATypoNeverReadsAsSafe()
 void TestStoneStanderCapability()
 {
     std::vector<BuildFact> const facts = BuildReport("", {});
+    CheckText(ValueOf(facts, "crossing_leave"), "leave", "crossing_leave literal is leave");
+    CheckText(SourceOf(facts, "crossing_leave"), OverseerDecisions::SOURCE_COMPILED,
+              "crossing_leave source is compiled");
     Check(Has(facts, "stone_stander"), "build report carries stone_stander");
     CheckText(SourceOf(facts, "stone_stander"), OverseerDecisions::SOURCE_COMPILED,
               "stone_stander source is compiled");

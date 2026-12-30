@@ -50,6 +50,16 @@ void TheRowNamesOneMap()
 {
     D::CrossRequest r = D::ParseCrossRequest("cross-to-map map:1");
     Check("map 1 parses", !*r.error && r.map == 1);
+    Check("no leave", r.leaveMinutes == 0);
+    r = D::ParseCrossRequest("cross-to-map map:1 leave:75");
+    Check("leave", !*r.error && r.map == 1 && r.leaveMinutes == 75 && !r.ride);
+    r = D::ParseCrossRequest("cross-to-map map:1 leave:90");
+    Check("leave max", !*r.error && r.leaveMinutes == 90);
+    for (char const* bad : {"cross-to-map map:1 leave:91", "cross-to-map map:1 leave:0",
+                            "cross-to-map map:1 leave:", "cross-to-map map:1 leave:-5",
+                            "cross-to-map map:1 leave:100", "cross-to-map leave:75 map:1",
+                            "cross-to-map map:1 leave:75 more"})
+        Check(bad, Is(D::ParseCrossRequest(bad).error, D::CrossRefusal::Malformed));
     r = D::ParseCrossRequest("cross-to-map map:0");
     Check("map 0 (Eastern Kingdoms) parses", !*r.error && r.map == 0);
     r = D::ParseCrossRequest("cross-to-map   map:571");
@@ -110,6 +120,9 @@ void EachGateRowRefusesByName()
     f = Fine();
     f.campaignArmed = true;
     Check("campaign armed or running", Is(D::CrossGate(f), R::Campaign));
+    f = Fine();
+    f.leaveRefused = true;
+    Check("a leave for one who can have none", Is(D::CrossGate(f), R::NoLeave));
     f = Fine();
     f.crossingsUnderWay = 2;
     Check("realm cap of two reached", Is(D::CrossGate(f), R::AtCap));
