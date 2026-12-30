@@ -120,6 +120,21 @@ void AClearGateNamesNothing()
     CheckWall("the defaults are a clear gate", CastWallGate(), "");
 }
 
+// The form is asked beside the mount: standing still, off cooldown and free, a
+// druid in an animal form was refused its hearthstone and the row named nothing.
+void AFormIsNamedWithEveryOtherWallClear()
+{
+    CastWallGate gate;
+    gate.formAllows = false;
+    CheckWall("in a form that cannot cast it", gate, CastWall::WrongForm);
+    gate.standing = false;
+    gate.still = false;
+    gate.ready = false;
+    CheckWall("before the walls a second ask cures", gate, CastWall::WrongForm);
+    gate.unmounted = false;
+    CheckWall("and after the mount", gate, CastWall::Mounted);
+}
+
 void EachWallIsNamedOnItsOwn()
 {
     CheckWall("in flight", Gate(false, true, true, true, true, true, true), CastWall::InFlight);
@@ -207,6 +222,7 @@ void NoLiteralCarriesAQuote()
 {
     char const* const all[] = {
         CastWall::InFlight,         CastWall::Mounted,          CastWall::NotStanding,
+        CastWall::WrongForm,        CastWall::CoreRefused,
         CastWall::Moving,           CastWall::OnCooldown,       CastWall::OnGlobalCooldown,
         CastWall::AlreadyCasting,   CastWall::Queued,           CastWall::NoneNamed,
         HEARTH_STAYED_CAST_SEEN,    HEARTH_STAYED_NO_CAST,      HEARTH_STAYED_QUEUED,
@@ -270,6 +286,7 @@ int main()
 {
     AClearGateNamesNothing();
     EachWallIsNamedOnItsOwn();
+    AFormIsNamedWithEveryOtherWallClear();
     TheOrderIsTheOneAWallIsNamedIn();
     SittingIsReachableFromAWorkingHold();
     AMountIsReachableWithEveryOtherWallClear();

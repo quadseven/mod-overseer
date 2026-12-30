@@ -166,6 +166,11 @@ int main()
     Check(Has(refresh, "facts.leadsItsParty = LeadsItsParty(bot);"), "the leader is read");
     Check(Has(refresh, "facts.familyLinked = links.LinkedFor(name);"),
           "the family's link is read");
+    Check(Has(refresh, "facts.onTownRun = links.TownRunFor(name, leader ? leader->GetName() : "
+                       "std::string());"),
+          "a town run is the member's own job or its leader's");
+    Check(Before(refresh, "facts.onTownRun =", "OverseerDecisions::IndividualRoams(facts)"),
+          "and is read before the rule is asked");
     Check(Has(refresh,
               "facts.ownAim = aim != aims.end() ? aim->second : _travelAims.TargetFor(name);"),
           "the member's own column is read, as loaded or as claimed since");
@@ -181,6 +186,10 @@ int main()
     std::string const links = Body(text, "    FamilyLinkRead ReadFamilyLinks() const");
     Check(Has(links, "LoadAllJobs(read.jobsRead)") && Has(links, "LoadRosterFamilies()"),
           "the family read is the errand rule's two loaders");
+    Check(Has(links, "if (OverseerDecisions::HoldsInTown(job->second))\n"
+                     "                    read.onTownRun.insert(member);") &&
+              Count(links, "LoadAllJobs(") == 1,
+          "the town run is read from the same jobs, with no second read");
     Check(Has(links, "InAnyDungeonRun(m)") && Has(links, "SummonAskedFor()") &&
               Has(links, "OverseerDecisions::FamilyReLinks(relink)"),
           "a job, a run or a summon re-links the whole family through the pure rule");
