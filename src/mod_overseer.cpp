@@ -7219,6 +7219,8 @@ public:
         // The point of the route the walker has a whole path to, kept between
         // polls. See OverseerDecisions::FurthestWholeRoadAim.
         OverseerDecisions::WholeRoadMemory wholeRoad{};
+        // The way back to the route of a walker that stands off it.
+        OverseerDecisions::RoadReturnMemory roadReturn{};
     };
 
     // Never zero, which RouteMark reserves for "no route". World thread only,
@@ -27977,12 +27979,31 @@ private:
                               !state.routeIsMeasured && !bot->GetMap()->Instanceable();
         if (surveyed)
         {
-            OverseerDecisions::WholeRoadAim const whole = OverseerDecisions::FurthestWholeRoadAim(
+            auto const walks = [bot](OverseerDecisions::RoutePoint const& point) {
+                return StockPathWalks(bot, point.x, point.y, point.z);
+            };
+            OverseerDecisions::WholeRoadAim whole = OverseerDecisions::FurthestWholeRoadAim(
                 state.wholeRoad, state.routeSerial, state.routeCursor, state.route,
                 bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
-                RouteLimitsFor(state), [bot](OverseerDecisions::RoutePoint const& point) {
-                    return StockPathWalks(bot, point.x, point.y, point.z);
-                });
+                RouteLimitsFor(state), walks);
+            if (whole.found)
+                state.roadReturn.going = false;
+            else
+            {
+                bool const going = state.roadReturn.going;
+                whole = OverseerDecisions::NearestWholeRoadBehind(
+                    state.roadReturn, state.routeSerial, state.routeCursor, state.route,
+                    bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                    RouteLimitsFor(state), walks);
+                if (whole.found && !going)
+                    LOG_INFO("module.overseer",
+                             "overseer: '{}' stands off its road at {:.0f},{:.0f},{:.0f} on map "
+                             "{} with no whole path ahead - it walks back to point {} of {}, time "
+                             "{} of {} on this road",
+                             name, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                             bot->GetMapId(), whole.index, state.route.size(),
+                             state.roadReturn.returns, OverseerDecisions::ROAD_RETURN_TIMES);
+            }
             if (whole.found)
             {
                 OverseerDecisions::RoutePoint const& to = state.route[whole.index];
