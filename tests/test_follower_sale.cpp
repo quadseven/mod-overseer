@@ -245,6 +245,58 @@ void AdapterLooksUpGatheringRaidLeaderForGuildSeats()
           window.find("RaidPhaseGathersForStone") != std::string::npos);
 }
 
+void MeetingStoneStandersStayUntilOnlyTheyRemainForQuorum()
+{
+    // A seat not standing at a stone is never kept.
+    Check("non-stander is never kept",
+          !D::RaidKeepAtMeetingStone(false, 2, 10, 2));
+    // UBRS (quorum 10): 2 at stone, 3 at door -> 7 short > 2 -> stay at stone.
+    Check("two standers stay while other seats are still missing (UBRS)",
+          D::RaidKeepAtMeetingStone(true, 3, 10, 2));
+    // UBRS (quorum 10): 2 at stone, 7 at door -> 3 short > 2 -> stay at stone.
+    Check("two standers stay when 1 far seat still remains",
+          D::RaidKeepAtMeetingStone(true, 7, 10, 2));
+    // UBRS (quorum 10): 2 at stone, 8 at door -> 2 short <= 2 -> go to door last.
+    Check("two standers go to the door when only two are short of quorum",
+          !D::RaidKeepAtMeetingStone(true, 8, 10, 2));
+    // UBRS (quorum 10): 1 at stone, 9 at door -> 1 short <= 1 -> go to door.
+    Check("single stander goes when 1 seat is short of quorum",
+          !D::RaidKeepAtMeetingStone(true, 9, 10, 1));
+    // UBRS (quorum 10): 1 at stone, 8 at door -> 2 short > 1 -> stay.
+    Check("single stander stays when 2 seats are still short",
+          D::RaidKeepAtMeetingStone(true, 8, 10, 1));
+    // Molten Core (quorum 30): 2 at stone, 28 at door -> 2 short <= 2 -> go to door.
+    Check("MC two standers go to the door at 28 of 30 quorum",
+          !D::RaidKeepAtMeetingStone(true, 28, 30, 2));
+    // Already at quorum (10 of 10): stays on this poll; raid transitions to Enter.
+    Check("stander stays once quorum is already met",
+          D::RaidKeepAtMeetingStone(true, 10, 10, 2));
+}
+
+void AdapterKeepsMeetingStoneStandersForBothGuildAndFamilySeats()
+{
+    std::string const adapter = ReadAdapter();
+    Check("HoldRecord tracks atMeetingStone",
+          adapter.find("bool atMeetingStone{false};") != std::string::npos);
+    Check("HasMeetingStoneStand checks MAIL_WALK_HOLD_VERB and atMeetingStone",
+          adapter.find("HasMeetingStoneStand") != std::string::npos &&
+              adapter.find("it->second.atMeetingStone") != std::string::npos);
+    size_t const fnPos = adapter.find("void DriveRaidSeatWalks(");
+    Check("found DriveRaidSeatWalks in mod_overseer.cpp", fnPos != std::string::npos);
+    if (fnPos == std::string::npos)
+        return;
+    std::string const window = adapter.substr(fnPos, 11000);
+    size_t const guardPos = window.find("RaidKeepAtMeetingStone");
+    size_t const guildPos = window.find("if (IsRaidGuildSeat(roster, name))");
+    Check("DriveRaidSeatWalks guards meeting-stone standers BEFORE guild/family split",
+          guardPos != std::string::npos && guildPos != std::string::npos &&
+              guardPos < guildPos);
+    Check("DriveRaidSeatWalks releases stone standers when the raid goes in",
+          window.find("\"the raid is going in\"") != std::string::npos);
+    Check("DriveRaidSeatWalks releases stone standers when needed for quorum",
+          window.find("\"the raid needs its last seats at the door\"") != std::string::npos);
+}
+
 }  // namespace
 
 int main()
@@ -262,6 +314,8 @@ int main()
     MeetingStoneWalkPassesForGatheringRaidSeatsAndNearbyFamily();
     MeetingStoneWalkRefusesNonStoneLeaderNonGatheringAndOtherWalls();
     AdapterLooksUpGatheringRaidLeaderForGuildSeats();
+    MeetingStoneStandersStayUntilOnlyTheyRemainForQuorum();
+    AdapterKeepsMeetingStoneStandersForBothGuildAndFamilySeats();
 
     if (failures)
     {

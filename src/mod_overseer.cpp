@@ -11435,6 +11435,7 @@ private:
         bool removedMount{false};  // #1229: the re-mount source, suspended
         bool stoodItUp{false};
         bool dismountedIt{false};
+        bool atMeetingStone{false};  // mod-overseer#2032: stay: hold at a meeting stone
         time_t until{0};
         std::string verb;
         // WHERE THE HOLD MEANS, WHICH IS THE HALF #358 ADDED. Every field above
@@ -11588,6 +11589,18 @@ private:
     {
         static std::map<std::string, HoldRecord> holds;
         return holds;
+    }
+
+    // Whether `name` currently stands at a meeting stone on a `stay:` hold
+    // placed by a spawn walk arrival (mod-overseer#2032 / wow-overseer#2571).
+    static bool HasMeetingStoneStand(std::string const& name)
+    {
+        auto const& holds = HoldsInForce();
+        auto const it = holds.find(name);
+        if (it == holds.end() || it->second.verb != MAIL_WALK_HOLD_VERB ||
+            !it->second.atMeetingStone)
+            return false;
+        return it->second.until == 0 || time(nullptr) < it->second.until;
     }
 
     // Is this module holding this character still to cast right now? Asked by
@@ -63464,10 +63477,18 @@ private:
     void DriveRaidSeatWalks(OverseerDecisions::FamilyRoster const& roster, RaidRunState& run,
                             Group* group, Player* head,
                             OverseerDecisions::RaidDoor const* door, bool walk, bool toDoor,
-                            std::set<std::string> const& misSaved)
+                            std::set<std::string> const& misSaved, unsigned quorumSeats = 0)
     {
         if (!walk || run.seatsToDoor != toDoor)
         {
+            if (group && group->isRaidGroup() &&
+                run.phase == OverseerDecisions::RaidRunPhase::Enter)
+                for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* m = ref->GetSource();
+                    if (m && m->IsInWorld() && HasMeetingStoneStand(m->GetName()))
+                        ReleaseHold(m->GetName(), m, "the raid is going in", MAIL_WALK_HOLD_VERB);
+                }
             bool const wasToDoor = run.seatsToDoor;
             std::string away;
             unsigned stillAway = 0;
@@ -63553,6 +63574,19 @@ private:
             _travelAims.ReleaseRunAim(*it, aim, "it is no longer in the raid");
             it = run.seatsWalking.erase(it);
         }
+        unsigned seatsAtDoor = 0;
+        unsigned stoneStanders = 0;
+        if (!toDoor)
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* m = ref->GetSource();
+                if (!m || !m->IsInWorld() || !m->IsAlive())
+                    continue;
+                if (AtRaidDoor(m, door) || m->GetMapId() == door->insideMapId)
+                    ++seatsAtDoor;
+                else if (HasMeetingStoneStand(m->GetName()))
+                    ++stoneStanders;
+            }
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
@@ -63562,6 +63596,8 @@ private:
             bool const atDoor = AtRaidDoor(member, door);
             if (toDoor)
             {
+                if (HasMeetingStoneStand(name))
+                    ReleaseHold(name, member, "the raid is going in", MAIL_WALK_HOLD_VERB);
                 // Inside already, on the trigger (the knock takes it this
                 // poll), or saved to another copy: nothing to walk.
                 if (member->GetMapId() == door->insideMapId ||
@@ -63648,6 +63684,21 @@ private:
                 if (run.seatsWalking.erase(name))
                     _travelAims.ReleaseRunAim(name, aim, "it crosses with the raid's head");
                 continue;
+            }
+            // A SEAT STANDING AT A MEETING STONE FOR THE OTHERS (mod-overseer#2032):
+            // keep both guild and family seats on their stand while other seats are
+            // still needed, and release them last when only they remain for quorum.
+            if (!toDoor && HasMeetingStoneStand(name))
+            {
+                if (OverseerDecisions::RaidKeepAtMeetingStone(
+                        true, seatsAtDoor, quorumSeats, stoneStanders))
+                {
+                    if (run.seatsWalking.erase(name))
+                        _travelAims.ReleaseRunAim(name, aim, "it stands at the meeting stone");
+                    continue;
+                }
+                ReleaseHold(name, member, "the raid needs its last seats at the door",
+                            MAIL_WALK_HOLD_VERB);
             }
             // A FIGHT LED IT OFF THE DOOR. In the fight its hold is left alone; after it
             // the hold ends here, before the seat is sent back or given the raid's
@@ -64647,7 +64698,7 @@ private:
                 step.seatsToDoor || run.guildSeatsOut)
                 DriveRaidSeatWalks(roster, run, group, head, door,
                                    step.aimSeats || step.seatsToDoor, step.seatsToDoor,
-                                   misSavedNow);
+                                   misSavedNow, facts.quorumSeats);
 
             if (step.knockMembers || step.knockHead)
             {
@@ -93565,7 +93616,8 @@ private:
 
     // The same hold, kept standing at a quest party's objective for the seconds
     // the party has left rather than for the mailbox linger.
-    static void HoldAtTheObjective(Player* who, std::string const& name, uint32 seconds)
+    static void HoldAtTheObjective(Player* who, std::string const& name, uint32 seconds,
+                                   bool atMeetingStone = false)
     {
         auto& holds = HoldsInForce();
         auto const hold = holds.find(name);
@@ -93576,6 +93628,7 @@ private:
         hold->second.walkingUntil = 0;
         EndWalkLegLease(hold->second, GET_PLAYERBOT_AI(who));
         hold->second.until = time(nullptr) + seconds;
+        hold->second.atMeetingStone = atMeetingStone;
         AnchorHoldWhereItStands(hold->second, who);
     }
 
@@ -95443,7 +95496,14 @@ private:
                                        left > 0 ? static_cast<uint32>(left) : 0u);
                 }
                 else if (stays)
-                    HoldAtTheObjective(bot, check.targetName, ev.spawnStaySeconds);
+                {
+                    GameObjectTemplate const* const goTmpl =
+                        ev.spawnIsObject ? sObjectMgr->GetGameObjectTemplate(ev.mailboxEntry)
+                                         : nullptr;
+                    bool const atStone =
+                        goTmpl && goTmpl->type == GAMEOBJECT_TYPE_MEETINGSTONE;
+                    HoldAtTheObjective(bot, check.targetName, ev.spawnStaySeconds, atStone);
+                }
                 else if (arrivalHold == D::SpawnWalkArrivalHold::LingerForQuest)
                     LingerAtTheQuestHolder(bot, check.targetName);
                 else
