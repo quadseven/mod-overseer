@@ -2116,6 +2116,10 @@ std::vector<BuildFact> BuildReport(std::string const& coreVersion,
     // bridge writes `allow:starter` only while this fact reads "starter", so a
     // world without it is never sent a row it would refuse as malformed.
     facts.push_back(BuildFact{"destroy_starter", DESTROY_STARTER_CAPABILITY, SOURCE_COMPILED});
+    // MEETING-STONE STANDERS (#2032 / #2039): the bridge lets non-head family
+    // seats walk to the stone and click only while this fact reads "stone", so
+    // an older world never pulls them off the stone on the next ASSEMBLE poll.
+    facts.push_back(BuildFact{"stone_stander", STONE_STANDER_CAPABILITY, SOURCE_COMPILED});
     return facts;
 }
 
