@@ -12773,8 +12773,8 @@ private:
                             dryFacts.hearthTriedInWindow =
                                 _guildWadeHearthTried.count(name) != 0;
                             dryFacts.hearthReady =
-                                stone && !bot->HasSpellCooldown(stone) && !bot->IsInCombat() &&
-                                !HearthPendingFor(name);
+                                stone && !OverseerCompat::SpellOnCooldown(*bot, stone) &&
+                                !bot->IsInCombat() && !HearthPendingFor(name);
                             dryFacts.inLava = false;
                             if (OverseerDecisions::GuildLavaCapNext(dryFacts) ==
                                 OverseerDecisions::GuildLavaCapStep::Hearth)
