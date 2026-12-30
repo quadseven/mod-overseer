@@ -8,7 +8,8 @@
  * Horde has Stonard Grunts (65), a Stonard Orc (50) and Zun'dartha (60); its
  * townspeople are immune to NPCs and defend nobody. What each case must answer
  * is the ticket's: a Horde member is walked there, an Alliance member is not, and
- * a camp with no guards of the walker's own is still refused.
+ * a camp with no guards of the walker's own is still refused. The near straight
+ * line asks that same rule, so miners standing in the town do not close the way.
  *
  * Compiled against src/overseer_decisions.cpp and nothing else, plus a read of
  * the module source for the wiring.
@@ -130,6 +131,17 @@ void TheAdapterIsWired()
     std::string const say = Between(src, "static void SayWhoHoldsTheNearest(", "\n}\n");
     Check("...by the spawn's name and level",
           say.find("threat.name, threat.level);") != std::string::npos);
+
+    // The destination already accepts Stonard for a Horde walker. The near
+    // straight line used to refuse it on the first other-side spawn, which is
+    // Nethergarde Miners, level 48, standing in that town.
+    std::string const line =
+        Between(src, "A FAR WALK DOES NOT GO WHERE THE LINE GOES", "ev.timeoutMs");
+    Check("the near line was found", !line.empty());
+    Check("the near line asks the own-town rule",
+          line.find("OtherSidesDestinations(") != std::string::npos);
+    Check("the near line does not use the raw other-side sweep",
+          line.find("HostileSpawnsNearEach(") == std::string::npos);
 }
 
 }  // namespace

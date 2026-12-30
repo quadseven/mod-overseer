@@ -94765,8 +94765,14 @@ private:
         // A FAR WALK DOES NOT GO WHERE THE LINE GOES (#633): it flies, or follows
         // the travel survey, whose own reading of the other side's ground (#326)
         // prices the road round it the way it does for the roster. So the line
-        // across a continent is not swept, and the destination's own ground was
-        // already read when it was chosen.
+        // across a continent is not swept.
+        //
+        // A NEAR LINE ASKS THE SAME QUESTION AS THE DESTINATION (#1962). The raw
+        // sweep refused a walk through the walker's own town when a few of the
+        // other side stood in it: Nethergarde Miners, level 48, in Stonard, held
+        // by that town's own grunts. The destination already walks there. The
+        // line must too, or the trainer is chosen and the way is refused. A town
+        // the other side holds is still refused, by the same rule.
         if (!ev.far)
         {
             std::vector<D::MailWalkPoint> const line = D::MailWalkLineSamples(
@@ -94776,7 +94782,7 @@ private:
             for (D::MailWalkPoint const& p : line)
                 points.emplace_back(p.x, p.y);
             std::vector<NearbyThreat> threats;
-            HostileSpawnsNearEach(who, ev.mapId, points, TRAVEL_THREAT_RADIUS, 0, true, threats);
+            OtherSidesDestinations(who, ev.mapId, points, TRAVEL_THREAT_RADIUS, threats);
             for (NearbyThreat const& threat : threats)
                 if (threat.count)
                 {
