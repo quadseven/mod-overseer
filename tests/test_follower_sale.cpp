@@ -20,12 +20,16 @@
 #include <cstdlib>
 #include <cstring>
 
+using OverseerDecisions::FAMILY_MEETING_STONE_MAX_YARDS;
 using OverseerDecisions::FOLLOWER_BANK_FREE_SLOT_FLOOR;
 using OverseerDecisions::FOLLOWER_SALE_FREE_SLOT_FLOOR;
 using OverseerDecisions::FollowerBankWalkPasses;
+using OverseerDecisions::FollowerMeetingStoneWalkPasses;
 using OverseerDecisions::FollowerSaleWalkPasses;
 using OverseerDecisions::MailWalkGate;
 using OverseerDecisions::MailWalkGateFacts;
+using OverseerDecisions::RaidPhaseGathersForStone;
+using OverseerDecisions::RaidRunPhase;
 namespace R = OverseerDecisions::MailWalkRefusal;
 
 namespace
@@ -154,6 +158,66 @@ void TheBankWalkKeepsTheOtherWalls()
           Is(BankGate(f, true, 0), R::InInstance));
 }
 
+// THE MEETING-STONE WALK (wow-overseer#2571).
+char const* StoneGate(MailWalkGateFacts f, bool isMeetingStone, bool isRaidLeader,
+                      RaidRunPhase phase, bool sameMap, float distanceYards)
+{
+    if ((f.onRoster || f.groupedFollower) &&
+        FollowerMeetingStoneWalkPasses(isMeetingStone, isRaidLeader,
+                                       RaidPhaseGathersForStone(phase), f.onRoster,
+                                       sameMap, distanceYards))
+    {
+        f.onRoster = false;
+        f.groupedFollower = false;
+    }
+    return MailWalkGate(f);
+}
+
+void MeetingStoneWalkPassesForGatheringRaidSeatsAndNearbyFamily()
+{
+    Check("family stone distance cap is 200 yards", FAMILY_MEETING_STONE_MAX_YARDS == 200.0f);
+    for (RaidRunPhase p : {RaidRunPhase::Form, RaidRunPhase::Assemble, RaidRunPhase::Restage})
+    {
+        Check("non-family grouped raid seat passes in gathering phase",
+              Is(StoneGate(Follower(), true, false, p, true, 800.0f), ""));
+    }
+    MailWalkGateFacts fam = Follower();
+    fam.onRoster = true;
+    Check("family member at 105 yards passes during ASSEMBLE",
+          Is(StoneGate(fam, true, false, RaidRunPhase::Assemble, true, 105.0f), ""));
+    Check("family member at 200 yards passes during ASSEMBLE",
+          Is(StoneGate(fam, true, false, RaidRunPhase::Assemble, true, 200.0f), ""));
+    Check("family member at 201 yards is refused",
+          Is(StoneGate(fam, true, false, RaidRunPhase::Assemble, true, 201.0f), R::OnRoster));
+    Check("family member on another map is refused",
+          Is(StoneGate(fam, true, false, RaidRunPhase::Assemble, false, 50.0f), R::OnRoster));
+}
+
+void MeetingStoneWalkRefusesNonStoneLeaderNonGatheringAndOtherWalls()
+{
+    Check("non-meeting-stone gameobject is refused",
+          Is(StoneGate(Follower(), false, false, RaidRunPhase::Assemble, true, 50.0f), R::Follower));
+    MailWalkGateFacts leader = Follower();
+    leader.onRoster = true;
+    leader.groupedFollower = false;
+    Check("raid leader is never sent to the stone",
+          Is(StoneGate(leader, true, true, RaidRunPhase::Assemble, true, 50.0f), R::OnRoster));
+    for (RaidRunPhase p : {RaidRunPhase::Idle, RaidRunPhase::Enter, RaidRunPhase::Hold,
+                           RaidRunPhase::Clear, RaidRunPhase::Recover})
+    {
+        Check("non-gathering raid phase is refused",
+              Is(StoneGate(Follower(), true, false, p, true, 50.0f), R::Follower));
+    }
+    MailWalkGateFacts combat = Follower();
+    combat.inCombat = true;
+    Check("in combat is still refused",
+          Is(StoneGate(combat, true, false, RaidRunPhase::Assemble, true, 50.0f), R::InCombat));
+    MailWalkGateFacts inst = Follower();
+    inst.inInstance = true;
+    Check("inside an instance is still refused",
+          Is(StoneGate(inst, true, false, RaidRunPhase::Assemble, true, 50.0f), R::InInstance));
+}
+
 }  // namespace
 
 int main()
@@ -168,6 +232,8 @@ int main()
     EveryOtherFollowerWalkIsStillRefused();
     TheOtherWallsStillApply();
     ALeaderOrUngroupedCharacterIsUnchanged();
+    MeetingStoneWalkPassesForGatheringRaidSeatsAndNearbyFamily();
+    MeetingStoneWalkRefusesNonStoneLeaderNonGatheringAndOtherWalls();
 
     if (failures)
     {

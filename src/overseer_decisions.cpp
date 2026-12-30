@@ -18950,6 +18950,12 @@ bool RaidRunOwnsTheParty(RaidRunPhase phase)
            phase != RaidRunPhase::Restage;
 }
 
+bool RaidPhaseGathersForStone(RaidRunPhase phase)
+{
+    return phase == RaidRunPhase::Form || phase == RaidRunPhase::Assemble ||
+           phase == RaidRunPhase::Restage;
+}
+
 bool RaidLeavesSeatOutOfFlight(RaidFlightSeatFacts const& facts)
 {
     bool const gathering = facts.headPhase == RaidRunPhase::Form ||
