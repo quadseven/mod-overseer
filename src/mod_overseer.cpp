@@ -2110,12 +2110,10 @@ constexpr time_t TRAVEL_STUCK_BACKOFF_SECONDS =
 // OverseerDecisions::ErrandBudgetLimits.
 constexpr OverseerDecisions::ErrandBudgetLimits ERRAND_BUDGET_LIMITS{};
 
-// WHAT ONE POLL OF AN OUTSTANDING ERRAND COSTS THE BUDGET. The drive's own
-// cadence, because the budget is charged on the poll and not on the errand: an
-// errand billed only when it ends could spend the whole allowance before
-// anything looked, and the log has a 460 second errand in it. Seconds, because
-// every other clock in this rule is.
-constexpr int64 ERRAND_BUDGET_POLL_SECONDS = static_cast<int64>(TRAVEL_POLL_MS / 1000);
+// The budget is charged on the poll and not on the errand: an errand billed only
+// when it ends could spend the whole allowance before anything looked, and the
+// log has a 460 second errand in it. What one poll costs is
+// OverseerDecisions::ErrandPollSeconds, for this drive has two paces.
 
 // HOW OFTEN A REFUSED RE-ISSUE IS WORTH SAYING AGAIN. The refusal itself acts
 // on every poll - it must, or the column stays armed - but a line every
@@ -10002,6 +10000,8 @@ public:
             _dungeonEscorts.empty() ? TRAVEL_POLL_MS : DUNGEON_RUN_POLL_MS;
         if (_travelTimer >= travelPoll)
         {
+            _travelPollSeconds =
+                OverseerDecisions::ErrandPollSeconds(_travelTimer, TRAVEL_POLL_MS);
             _travelTimer = 0;
             DriveTravel();
         }
@@ -33232,7 +33232,7 @@ private:
                     _travelAims.SecondsSinceRefused(name, target) < 0 &&
                     OverseerDecisions::AimedMoverTravels(
                         ReadAimedMoverFor(name, bot, botAI, steersItself)) &&
-                    _travelAims.NoteEconomySpend(name, ERRAND_BUDGET_POLL_SECONDS))
+                    _travelAims.NoteEconomySpend(name, _travelPollSeconds))
                     _travelAims.Refuse(name, target,
                                        "economy errands had taken more than their share "
                                        "of this character's time");
@@ -97548,6 +97548,7 @@ private:
     std::set<std::string> _heldInTown;
 
     uint32 _travelTimer = 0;
+    int64 _travelPollSeconds = 0;  // what this poll charges an errand's budget
     uint64_t _travelPollSerial = 0;
     uint32 _professionTimer = 0;
     uint32 _gearTimer = 0;
