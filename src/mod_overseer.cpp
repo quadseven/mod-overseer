@@ -9640,7 +9640,7 @@ class OverseerWorldScript : public WorldScript
     friend void SpendTalentsTowardSeat(Player* player, char const* when);
 
 public:
-    OverseerWorldScript() : WorldScript("OverseerWorldScript") {}
+    OverseerWorldScript() : WorldScript("OverseerWorldScript") { _self = this; }
 
     void OnStartup() override
     {
@@ -12277,6 +12277,111 @@ private:
         return false;
     }
 
+    // THE ONE SCRIPT OBJECT, for the static releases below: whether a run has the
+    // member is in the runs' own books, which are members.
+    static inline OverseerWorldScript const* _self{nullptr};
+
+    // DOES A RUN HOLD THE WANDER OFF THIS MEMBER RIGHT NOW? A guild run it is
+    // seated in, from the queue to the end of the run (its ghosts walk back
+    // outside the dungeon, and what is handed back in the queue is carried in),
+    // or a family run that RunHoldsNewRpgOff answers for.
+    static bool RunHoldsTheWander(Player* who, std::string const& name)
+    {
+        if (!_self)
+            return false;
+        if (_self->InAGuildRun(name))
+            return true;
+        // The family's side reads the roster, so it is asked inside a dungeon only.
+        return who && who->IsInWorld() && who->GetMap()->IsDungeon() &&
+               _self->RunHoldsNewRpgOff(who);
+    }
+
+    // WHO IS OWED `new rpg` ONCE ITS RUN IS OVER (OverseerDecisions::
+    // HandBackAtHoldEnd). Written by every hand-back that ends inside a run and
+    // paid by SettleRunWanderDebts. World thread only, like HoldsInForce.
+    static std::set<std::string>& OwedNewRpgAfterRun()
+    {
+        static std::set<std::string> owed;
+        return owed;
+    }
+
+    // Asked by a hand-back right before it gives `new rpg`. True: a run holds it
+    // off, the debt is written down, and the caller gives nothing.
+    static bool OwedUntilTheRunIsOver(Player* who, std::string const& name, char const* from)
+    {
+        if (!RunHoldsTheWander(who, name))
+            return false;
+        OwedNewRpgAfterRun().insert(name);
+        LOG_INFO("module.overseer",
+                 "overseer: '{}' is in a dungeon run as {} ends - `new rpg` stays off, so it does "
+                 "not wander from its group, and is given back once the run is over",
+                 name, from);
+        return true;
+    }
+
+    // What a hold's end gives this member, read off it now.
+    static OverseerDecisions::RunHandBack HandBackNow(Player* who, PlayerbotAI* botAI,
+                                                      std::string const& name, bool tookFollow,
+                                                      bool tookNewRpg)
+    {
+        OverseerDecisions::RunHandBackFacts facts;
+        facts.tookFollow = tookFollow;
+        facts.tookNewRpg = tookNewRpg;
+        facts.runHoldsTheWander = RunHoldsTheWander(who, name);
+        facts.carriesFollow = botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT);
+        facts.followsAnother = botAI->GetMaster() && botAI->GetMaster() != who;
+        facts.heldAfterRevival = _self && _self->HeldAfterRevival(name);
+        OverseerDecisions::RunHandBack const back = OverseerDecisions::HandBackAtHoldEnd(facts);
+        if (back.oweNewRpg)
+            OwedNewRpgAfterRun().insert(name);
+        return back;
+    }
+
+    // THE DEBT IS PAID (OverseerDecisions::RunWanderDebtNext), once a poll, after
+    // the runs were driven.
+    void SettleRunWanderDebts()
+    {
+        std::set<std::string> const owed = OwedNewRpgAfterRun();
+        for (std::string const& name : owed)
+        {
+            Player* const who = ObjectAccessor::FindPlayerByName(name, false);
+            PlayerbotAI* const botAI = who ? GET_PLAYERBOT_AI(who) : nullptr;
+            OverseerDecisions::RunWanderDebtFacts facts;
+            facts.online = botAI != nullptr;
+            facts.inWorld = who && who->IsInWorld() && !who->IsBeingTeleported();
+            if (botAI && facts.inWorld)
+            {
+                facts.runHoldsTheWander = RunHoldsTheWander(who, name);
+                facts.heldElsewhere = HeldStill(name) || HeldAfterRevival(name) ||
+                                      HuntsNow(name) || _flightLoans.count(name) != 0 ||
+                                      _farFlightLoans.count(name) != 0;
+                facts.followsInAGroup = !LeadsItsParty(who);
+                facts.carriesNewRpg = botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT);
+            }
+            switch (OverseerDecisions::RunWanderDebtNext(facts))
+            {
+                case OverseerDecisions::RunWanderDebtStep::Wait:
+                    break;
+                case OverseerDecisions::RunWanderDebtStep::Forget:
+                    OwedNewRpgAfterRun().erase(name);
+                    break;
+                case OverseerDecisions::RunWanderDebtStep::GiveBack:
+                    OwedNewRpgAfterRun().erase(name);
+                    botAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
+                    LOG_INFO("module.overseer",
+                             "overseer: '{}' is given back the `new rpg` a hold took before its "
+                             "dungeon run - the run is over",
+                             name);
+                    if (!botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
+                        LOG_ERROR("module.overseer",
+                                  "overseer: '{}' was given `new rpg` back after its run and does "
+                                  "not carry it",
+                                  name);
+                    break;
+            }
+        }
+    }
+
     // THE OTHER END, AND EVERY EXIT RUNS IT. A hold that is not released is a
     // character this module stopped and forgot, which is a worse bug than the
     // one this whole change is about.
@@ -12333,9 +12438,11 @@ private:
             botAI->ChangeStrategy("-stay", BOT_STATE_NON_COMBAT);
         if (record.legLease.grind)
             botAI->ChangeStrategy("+grind", BOT_STATE_NON_COMBAT);
-        if (record.removedFollow)
+        OverseerDecisions::RunHandBack const back =
+            HandBackNow(who, botAI, name, record.removedFollow, record.removedNewRpg);
+        if (back.giveFollow)
             botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
-        if (record.removedNewRpg)
+        if (back.giveNewRpg)
             botAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
         if (record.removedMount)
             botAI->ChangeStrategy("+mount", BOT_STATE_NON_COMBAT);
@@ -12343,8 +12450,10 @@ private:
                  "overseer: '{}' is released from its {} hold - {} (stay {}, follow {}, "
                  "new rpg {}); the motion slot had to be taken over {} time(s) while it stood",
                  name, record.verb, why ? why : "", record.addedStay ? "removed" : "left alone",
-                 record.removedFollow ? "restored" : "not touched",
-                 record.removedNewRpg ? "restored" : "not touched",
+                 back.giveFollow ? "restored" : "not touched",
+                 back.giveNewRpg   ? "restored"
+                 : back.oweNewRpg ? "kept off until its dungeon run is over"
+                                  : "not touched",
                  // ZERO IS THE INTERESTING ANSWER AS OFTEN AS A LARGE NUMBER IS
                  // (#358). It says nothing fought this hold, which is what a
                  // `conjure` at an inn should read; a `stage` row reading five
@@ -39357,13 +39466,18 @@ private:
         }
 
         botAI->ChangeStrategy("-stay", BOT_STATE_NON_COMBAT);
-        if (led)
+        OverseerDecisions::RunHandBack const back = HandBackNow(
+            botAI->GetBot(), botAI, name, !led && botAI->GetMaster() != nullptr, led);
+        if (back.giveNewRpg)
             botAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
-        else if (botAI->GetMaster())
+        if (back.giveFollow)
             botAI->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
         LOG_INFO("module.overseer",
-                 "overseer: '{}' is released from its post-revival hold ({} restored)",
-                 name, led ? "`new rpg`" : botAI->GetMaster() ? "`follow`" : "nothing to restore");
+                 "overseer: '{}' is released from its post-revival hold (follow {}, new rpg {})",
+                 name, back.giveFollow ? "restored" : "not touched",
+                 back.giveNewRpg   ? "restored"
+                 : back.oweNewRpg ? "kept off until its dungeon run is over"
+                                  : "not touched");
     }
 
     // DECLARED BEFORE ITS USE: a member function's parameter type must be
@@ -45154,7 +45268,12 @@ private:
     {
         if (!p || !p->IsInWorld())
             return false;
-        auto const coord = _dungeonRunCoordinators.find(FamilyOfCharacter(p->GetName()));
+        // A guest standing in for a family member has no family of its own on the
+        // roster; the head of its group has.
+        std::string family = FamilyOfCharacter(p->GetName());
+        if (family.empty() && p->GetGroup())
+            family = FamilyOfCharacter(p->GetGroup()->GetLeaderName());
+        auto const coord = _dungeonRunCoordinators.find(family);
         if (coord == _dungeonRunCoordinators.end())
             return false;
         bool const inside = coord->second.phase == DungeonRunPhase::StagedInside ||
@@ -52755,7 +52874,8 @@ private:
             return;
         if (!HeldStill(party.leader))
         {
-            leaderAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
+            if (!OwedUntilTheRunIsOver(leaderAI->GetBot(), party.leader, "its quest party"))
+                leaderAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
             return;
         }
         HoldRecord& record = HoldsInForce().find(party.leader)->second;
@@ -52785,7 +52905,8 @@ private:
                 ai->SetMaster(nullptr);
             if (!party.helperHadFollow[name])
                 ai->ChangeStrategy("-follow", BOT_STATE_NON_COMBAT);
-            if (party.helperHadNewRpg[name])
+            if (party.helperHadNewRpg[name] &&
+                !OwedUntilTheRunIsOver(p, name, "its quest party"))
                 ai->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
         }
         if (group && !group->isBGGroup() && !group->isBFGroup() && !group->isLFGGroup())
@@ -66225,7 +66346,8 @@ private:
             if (hadRpg != _standinGuestHadRpg.end())
             {
                 if (hadRpg->second && guestAI &&
-                    !guestAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
+                    !guestAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT) &&
+                    !OwedUntilTheRunIsOver(guest, guestName, "its stand-in seat"))
                     guestAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
                 _standinGuestHadRpg.erase(hadRpg);
             }
@@ -74688,6 +74810,10 @@ private:
         // is released by the resolver with the reason its row can report, and
         // this only ever picks up the ones nothing came back for.
         ReleaseExpiredHolds();
+
+        // Then give back the `new rpg` a hold's end kept off inside a run that is
+        // over by now.
+        SettleRunWanderDebts();
 
         // Then collect any row a run that is no longer here is still holding,
         // because nothing below this line can ever see one.
@@ -98489,7 +98615,7 @@ private:
         PlayerbotAI* const botAI = who ? GET_PLAYERBOT_AI(who) : nullptr;
         if (!botAI)
             return;
-        if (hunt.tookNewRpgOff)
+        if (hunt.tookNewRpgOff && !OwedUntilTheRunIsOver(who, hunt.character, "its hunt"))
             botAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
         if (hunt.putLootOn)
             botAI->ChangeStrategy("-loot", BOT_STATE_NON_COMBAT);
@@ -98847,7 +98973,10 @@ private:
             // A far walker's flight counts as one: this rule would take the lent
             // strategy back before the walker is aboard (#1960).
             bool const otherHold = HeldStill(name) || HeldAfterRevival(name) || HuntsNow(name) ||
-                                   _farFlightLoans.count(name) != 0;
+                                   _farFlightLoans.count(name) != 0 ||
+                                   // A run's dungeon is another zone, so the hand-back
+                                   // would land inside the run.
+                                   RunHoldsTheWander(p, name);
             switch (D::DeathLoopHoldStepFor(why, tookItOff, carries, otherHold))
             {
                 case D::DeathLoopHoldStep::TakeOff:

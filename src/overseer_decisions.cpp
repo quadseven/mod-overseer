@@ -9375,6 +9375,25 @@ bool RunHoldsNewRpgOff(bool runStagedInsideOrClearing, bool onTheRunsMap)
     return runStagedInsideOrClearing && onTheRunsMap;
 }
 
+RunHandBack HandBackAtHoldEnd(RunHandBackFacts const& facts)
+{
+    RunHandBack out;
+    out.giveFollow = facts.tookFollow || (facts.runHoldsTheWander && facts.followsAnother &&
+                                          !facts.carriesFollow && !facts.heldAfterRevival);
+    out.giveNewRpg = facts.tookNewRpg && !facts.runHoldsTheWander;
+    out.oweNewRpg = facts.tookNewRpg && facts.runHoldsTheWander;
+    return out;
+}
+
+RunWanderDebtStep RunWanderDebtNext(RunWanderDebtFacts const& facts)
+{
+    if (!facts.online)
+        return RunWanderDebtStep::Forget;
+    if (!facts.inWorld || facts.runHoldsTheWander || facts.heldElsewhere || facts.followsInAGroup)
+        return RunWanderDebtStep::Wait;
+    return facts.carriesNewRpg ? RunWanderDebtStep::Forget : RunWanderDebtStep::GiveBack;
+}
+
 bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issued)
 {
     return !crossing || action == CrossingRpgAction::Other ||

@@ -60,6 +60,15 @@ struct HoldRecord
 };
 std::map<std::string, HoldRecord> holds;
 auto& HoldsInForce() { return holds; }
+// The worker is in no dungeon run, so its hold hands back what it took.
+OverseerDecisions::RunHandBack HandBackNow(Player*, PlayerbotAI*, std::string const&,
+                                           bool tookFollow, bool tookNewRpg)
+{
+    OverseerDecisions::RunHandBack back;
+    back.giveFollow = tookFollow;
+    back.giveNewRpg = tookNewRpg;
+    return back;
+}
 void PinWhereItStands(Player*) {}
 void AnchorHoldWhereItStands(HoldRecord&, Player*) {}
 bool ARowStillOwnsTheHold(std::string const&) { return false; }

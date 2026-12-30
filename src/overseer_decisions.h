@@ -10938,6 +10938,54 @@ bool LeaderCarriesNewRpg(std::string const& job, bool onAnErrand);
 // back in for a stranded member is an escort under `new rpg`.
 bool RunHoldsNewRpgOff(bool runStagedInsideOrClearing, bool onTheRunsMap);
 
+// A HOLD THAT ENDS INSIDE A RUN HANDS BACK NO WANDER. Seen on a realm: a guild
+// healer was held for Resurrection Sickness with `new rpg` on, the guild run
+// formed and went in under that hold, and the hold ended inside the dungeon
+// with 'follow not touched, new rpg restored'. A follower loses `new rpg` when
+// a group forms, by the bot module's own reset; this hand-back is what gave it
+// back. The healer walked off alone and the run ended waiting for it.
+//
+// So while a run holds the wander off a member (a guild run it is seated in, or
+// RunHoldsNewRpgOff for a family run), every hold that ends keeps `new rpg` off
+// and writes it down as owed, and a member that follows somebody else has its
+// `follow` on again whether or not this hold recorded taking it: a hold that
+// takes `follow` off a second time does not record that one. Not while the hold
+// after a revival still stands: that one's own end gives it, and before then it
+// would walk the member off in the middle of it.
+struct RunHandBackFacts
+{
+    bool tookFollow{false};
+    bool tookNewRpg{false};
+    bool runHoldsTheWander{false};
+    bool carriesFollow{false};
+    bool followsAnother{false};  // has a master, and the master is not itself
+    bool heldAfterRevival{false};
+};
+struct RunHandBack
+{
+    bool giveFollow{false};
+    bool giveNewRpg{false};
+    bool oweNewRpg{false};
+};
+RunHandBack HandBackAtHoldEnd(RunHandBackFacts const& facts);
+
+// AND WHAT IS OWED IS PAID ONCE THE RUN IS OVER, so nobody loses it for good.
+// Not while the run stands, not while something else has the member (another
+// hold, a hunt, a flight loan), and not to a member that follows in a group: a
+// follower with `new rpg` is the wandering this stops. Forgotten when the member
+// carries it again anyway, or has logged out (its login builds the strategies).
+enum class RunWanderDebtStep : std::uint8_t { Wait, GiveBack, Forget };
+struct RunWanderDebtFacts
+{
+    bool online{false};
+    bool inWorld{false};
+    bool runHoldsTheWander{false};
+    bool heldElsewhere{false};
+    bool followsInAGroup{false};
+    bool carriesNewRpg{false};
+};
+RunWanderDebtStep RunWanderDebtNext(RunWanderDebtFacts const& facts);
+
 // A FLIGHT THE LEADER DID NOT ASK FOR TAKES THE FAMILY'S LEADER AWAY (#697).
 // Measured on the dev realm 2026-09-24: the Horde family waited in Orgrimmar
 // on its Ragefire campaign. At 11:49:06 the regroup hold on the leader ended
