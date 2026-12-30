@@ -26318,6 +26318,25 @@ uint32_t FarWalkRouteTimeoutSeconds(float routeYards);
 // THE LENGTH OF A ROUTE in yards, flat, summed leg by leg.
 float RouteLengthYards(std::vector<RoutePoint> const& route);
 
+// A RAID SEAT'S WALK IS TIMED BY ITS WAY (wow-overseer ticket 2571). The way to
+// the Upper Blackrock Spire door winds up a ramp: 210 yards of it for 80 in a
+// straight line. Timed by the straight line, a walk is ended while it climbs and
+// takes one of the seat's three tries.
+//
+// The walk's first clock: the straight line's or the way's, the longer one. A way
+// that is not known (0 or less) leaves the straight line's.
+uint32_t RaidWalkClockSeconds(float straightYards, float wayYards);
+
+// The least a walk must have gained along its way to be given more time, and how
+// often one walk is given it.
+constexpr float RAID_WALK_GAIN_YARDS = 15.f;
+constexpr unsigned RAID_WALK_MORE_TIMES = 5;
+
+// How much longer a walk whose clock ran out may go on: the clock of the way that
+// is left, or 0 when it gained too little, was given more `given` times already,
+// or its way is not known.
+uint32_t RaidWalkMoreSeconds(float wayAtClock, float wayNow, unsigned given);
+
 namespace FarWalkRefusal
 {
 constexpr char const* NotOnAContinent = "a far walk starts only on the Eastern Kingdoms or Kalimdor";

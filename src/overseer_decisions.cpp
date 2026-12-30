@@ -23138,6 +23138,20 @@ uint32_t FarWalkRouteTimeoutSeconds(float routeYards)
     return static_cast<uint32_t>(seconds);
 }
 
+uint32_t RaidWalkClockSeconds(float straightYards, float wayYards)
+{
+    uint32_t const straight = FarWalkTimeoutSeconds(straightYards);
+    return wayYards > 0.f ? std::max(straight, FarWalkRouteTimeoutSeconds(wayYards)) : straight;
+}
+
+uint32_t RaidWalkMoreSeconds(float wayAtClock, float wayNow, unsigned given)
+{
+    if (given >= RAID_WALK_MORE_TIMES || !(wayAtClock > 0.f) || !(wayNow > 0.f) ||
+        wayAtClock - wayNow < RAID_WALK_GAIN_YARDS)
+        return 0;
+    return FarWalkRouteTimeoutSeconds(wayNow);
+}
+
 float RouteLengthYards(std::vector<RoutePoint> const& route)
 {
     float yards = 0.f;
