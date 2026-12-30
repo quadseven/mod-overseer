@@ -46,8 +46,19 @@ using OverseerDecisions::LegCrossesLethalLiquid;
 using OverseerDecisions::LegLineCrossesLethalLiquid;
 using OverseerDecisions::MayResumeAfterWade;
 using OverseerDecisions::PickWadeOut;
+using OverseerDecisions::GUILD_WADE_CAP;
+using OverseerDecisions::GUILD_WADE_WINDOW_SECONDS;
+using OverseerDecisions::GuildLavaCapFacts;
+using OverseerDecisions::GuildLavaCapNext;
+using OverseerDecisions::GuildLavaCapStep;
 using OverseerDecisions::PickWadeOutRepeat;
+using OverseerDecisions::PruneGuildWadeWindow;
+using OverseerDecisions::MoveGenerator;
 using OverseerDecisions::RetakeTheHold;
+using OverseerDecisions::SayWadeMover;
+using OverseerDecisions::WadeMoverFacts;
+using OverseerDecisions::WadeMoverLine;
+using OverseerDecisions::WadeMoverName;
 using OverseerDecisions::WadeOutPick;
 using OverseerDecisions::WadeRepeats;
 
@@ -383,6 +394,128 @@ int main()
     Check("at repeat 2 the same leg across the lake is not blocked yet",
           MayResumeAfterWade(2, 3, acrossLake), true);
 
+    // WHO WALKS A CHARACTER BACK INTO THE LAVA (#1834). Two characters went in
+    // about every seven seconds for ten minutes at the cap, and no line said
+    // which mover took them there.
+    {
+        WadeMoverFacts facts;
+        facts.controller = "a playerbot on 'new rpg'";
+        Check("no errand and no flight: whoever holds the character is named",
+              WadeMoverName(facts) == "a playerbot on 'new rpg'", true);
+        facts.errand = "vendor";
+        facts.generator = MoveGenerator::Point;
+        Check("an errand outranks the strategy",
+              WadeMoverName(facts) == "the errand to 'vendor'", true);
+        facts.generator = MoveGenerator::Follow;
+        Check("a follow in force is not called an errand", WadeMoverName(facts) == "follow", true);
+        facts.flightLeg = true;
+        facts.generator = MoveGenerator::Point;
+        Check("the walk to a flight master outranks the errand it serves",
+              WadeMoverName(facts) == "the walk to a flight master for the errand to 'vendor'",
+              true);
+        facts.errand.clear();
+        Check("a flight the game chose itself has no errand to name",
+              WadeMoverName(facts) == "the walk to a flight master", true);
+
+        facts.hasAim = true;
+        facts.aimX = -7504.1f;
+        facts.aimY = -2190.8f;
+        facts.aimZ = 165.3f;
+        facts.lastOrder = "sell:walk-to-vendor any max:20000";
+        facts.lastOrderAgeSeconds = 660;
+        std::string const line = WadeMoverLine("Tester", 3, facts);
+        Check("the line names the character", Has(line, "'Tester'"), true);
+        Check("the line names the mover", Has(line, "the walk to a flight master"), true);
+        Check("the line names the aim", Has(line, "(-7504.1, -2190.8, 165.3)"), true);
+        Check("the line names the generator", Has(line, "point generator"), true);
+        Check("the line names the last order and age",
+              Has(line, "last order 'sell:walk-to-vendor any max:20000' (660s ago)"), true);
+        facts.hasAim = false;
+        facts.lastOrder.clear();
+        facts.lastOrderAgeSeconds = -1;
+        Check("no aim is said, not printed as the origin",
+              Has(WadeMoverLine("Tester", 3, facts), "no aim it can name"), true);
+        Check("no last order is said explicitly",
+              Has(WadeMoverLine("Tester", 3, facts), "last order none"), true);
+
+        // Guild per-character lava wade-out cap: 3 in 5 minutes -> over the cap
+        // in lava wades out quietly (never casts hearthstone while burning in
+        // lava), and once on dry ground with a ready hearthstone tries DoHearth
+        // once per 5m window (#1573).
+        {
+            GuildLavaCapFacts gf;
+            gf.wadesInWindow = 0;
+            gf.hearthReady = true;
+            gf.inLava = true;
+            Check("first guild lava wade-out walks out with logging",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::Wade, true);
+            gf.wadesInWindow = GUILD_WADE_CAP - 1;
+            Check("third guild lava wade-out still walks out with logging",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::Wade, true);
+            gf.wadesInWindow = GUILD_WADE_CAP;
+            Check("over the cap in lava wades out quietly first, never hearths in lava",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::WadeQuietly, true);
+            Check("second pass in lava over the cap still wades quietly",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::WadeQuietly, true);
+            gf.inLava = false;
+            Check("dry ground over the cap with ready hearthstone casts hearthstone",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::Hearth, true);
+            gf.hearthTriedInWindow = true;
+            Check("hearthstone is tried once per 5m window on dry ground, then none",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::None, true);
+            gf.hearthTriedInWindow = false;
+            gf.hearthReady = false;
+            Check("dry ground over the cap without ready hearthstone does nothing",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::None, true);
+            gf.wadesInWindow = GUILD_WADE_CAP - 1;
+            gf.hearthReady = true;
+            Check("dry ground below the cap does not hearth",
+                  GuildLavaCapNext(gf) == GuildLavaCapStep::None, true);
+
+            std::vector<int64_t> stamps{1000, 1200, 1290, 1450};
+            PruneGuildWadeWindow(stamps, 1400, GUILD_WADE_WINDOW_SECONDS);
+            Check("prune drops stamps older than 5m and future stamps",
+                  stamps.size() == 2 && stamps[0] == 1200 && stamps[1] == 1290, true);
+        }
+
+        Check("below the cap nothing is said", SayWadeMover(2, 3, "", "follow"), false);
+        Check("at the cap the mover is said", SayWadeMover(3, 3, "", "follow"), true);
+        Check("the same mover is said once", SayWadeMover(3, 3, "follow", "follow"), false);
+        Check("another mover is said again", SayWadeMover(3, 3, "follow", "the errand"), true);
+    }
+
+    // THE RECORDED POINTS, REPLAYED (#1834). From the dry point a character
+    // was sent to, it entered the lava again at (-7836, -1278). That heading is
+    // the flight master's its errand had been turned to, not the errand's own
+    // aim; and the check the travel drive makes at the cap refuses that very
+    // leg, so the walk was one the check is never asked about. The shore is
+    // drawn between the recorded dry points and the recorded lava points.
+    {
+        float const dry[3] = {-7842.1f, -1263.1f, 138.7f};
+        float const entered[2] = {-7836.0f, -1278.0f};
+        float const flightMaster[3] = {-7504.1f, -2190.8f, 165.3f};
+        float const errand[3] = {-6634.2f, -2179.0f, 244.1f};
+        auto const heading = [&dry](float x, float y)
+        { return std::atan2(y - dry[1], x - dry[0]) * 180.f / 3.14159265f; };
+        float const walked = heading(entered[0], entered[1]);
+        Check("the character walks toward the flight master",
+              std::fabs(walked - heading(flightMaster[0], flightMaster[1])) < 5.f, true);
+        Check("and not toward its errand",
+              std::fabs(walked - heading(errand[0], errand[1])) > 25.f, true);
+        auto const shore = [](float, float y, float, float& out, bool& lethal)
+        {
+            lethal = y < -1270.f;
+            out = lethal ? 130.f : 138.f;
+            return true;
+        };
+        bool const crosses = LegLineCrossesLethalLiquid(
+            dry[0], dry[1], dry[2], flightMaster[0], flightMaster[1], flightMaster[2], 4.f, 6.f,
+            60.f, shore);
+        Check("the leg to the flight master crosses the lava", crosses, true);
+        Check("so the check at the cap refuses it, had it been asked",
+              MayResumeAfterWade(3, 3, crosses), false);
+    }
+
     // THE ADAPTER ASKS THE RULE, from each place that can hold a character.
     std::ifstream source("src/mod_overseer.cpp");
     if (!source)
@@ -441,6 +574,25 @@ int main()
     Check("and drops it nowhere else", driveBody.find("_wadeLast.erase(") ==
                                            driveBody.rfind("_wadeLast.erase("), true);
 
+    // The mover is read BEFORE the wade-out is issued, which replaces it.
+    std::size_t const mover = driveBody.find("ReadWadeMover(name, bot)");
+    Check("the drive reads who walked the character in", mover != std::string::npos, true);
+    Check("before its own walk replaces that mover",
+          mover < driveBody.find("->MovePoint(WADE_POINT_ID"), true);
+    Check("the drive says it through the shared decision",
+          Has(driveBody, "OverseerDecisions::SayWadeMover("), true);
+    Check("the drive covers open-world natural guild members from memory (#1573)",
+          Has(driveBody, "NaturalGuilds()") && Has(driveBody, "ObjectAccessor::GetPlayers()") &&
+              Has(driveBody, "bot->GetMap()->Instanceable()"),
+          true);
+    Check("the drive applies the guild 3-in-5m cap through the shared decision (#1573)",
+          Has(driveBody, "OverseerDecisions::GuildLavaCapNext(") &&
+              Has(driveBody, "OverseerDecisions::PruneGuildWadeWindow(") &&
+              Has(driveBody, "OverseerDecisions::GuildLavaCapStep::WadeQuietly"),
+          true);
+    Check("the drive hearths a capped guild member through DoHearth (#1573)",
+          Has(driveBody, "DoHearth(bot, \"use\", status, evidence, _pendingHearths, 0)"), true);
+
     // THE TRAVEL DRIVE GATES RESUMPTION AT THE WADE REPEAT CAP (#1834).
     std::size_t const travel = text.find("void DriveTravel()");
     std::size_t const travelEnd =
@@ -455,6 +607,29 @@ int main()
           Has(travelBody, "OverseerDecisions::MayResumeAfterWade("), true);
     Check("the travel drive samples the leg with LegLineCrossesLethalLiquid",
           Has(travelBody, "OverseerDecisions::LegLineCrossesLethalLiquid("), true);
+    // AND A FLIGHT LEG IS ASKED TOO (#1834). The leg to a flight master leaves
+    // the poll before the check above, for up to ten minutes.
+    std::size_t const leg = travelBody.find("if (state.flightSince)");
+    std::size_t const legHeld =
+        travelBody.find("std::time(nullptr) - state.flightSince <=", leg);
+    std::string const legBody = leg == std::string::npos || legHeld == std::string::npos
+                                    ? std::string()
+                                    : travelBody.substr(leg, legHeld - leg);
+    Check("a flight leg asks the same rule before it holds the poll",
+          Has(legBody, "OverseerDecisions::MayResumeAfterWade("), true);
+    Check("a character already in the air is left alone", 
+          Has(legBody, "!bot->IsInFlight() &&\n"
+                       "                    !OverseerDecisions::MayResumeAfterWade("),
+          true);
+    Check("the refused flight master is remembered",
+          Has(legBody, "state.lavaMasters.insert("), true);
+    Check("for that errand only", Has(travelBody, "state.lavaMasters.clear();"), true);
+    std::size_t const consider = text.find("bool ConsiderFlight(");
+    std::size_t const issue = text.find("ChangeToTravelFlight(", consider);
+    Check("and no flight is issued from it again",
+          consider != std::string::npos && issue != std::string::npos &&
+              Has(text.substr(consider, issue - consider), "state.lavaMasters.count(fmEntry)"),
+          true);
     Check("the travel drive holds on dry ground without interrupting an active wade-out",
           Has(travelBody, "if (!FeetInLethalLiquid(bot) && !_wadeIssuedAt.count(name))\n"
                           "                                StopRefusedWalk(bot, botAI);"),

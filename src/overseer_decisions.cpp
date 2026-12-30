@@ -1780,6 +1780,72 @@ unsigned ActiveWadeRepeats(bool hadLast, long long secondsSinceLast, long long w
     return lastRepeats;
 }
 
+std::string WadeMoverName(WadeMoverFacts const& facts)
+{
+    std::string const errand =
+        facts.errand.empty() ? std::string() : "the errand to '" + facts.errand + "'";
+    if (facts.flightLeg)
+        return errand.empty() ? "the walk to a flight master"
+                              : "the walk to a flight master for " + errand;
+    if (facts.generator == MoveGenerator::Follow)
+        return "follow";
+    return errand.empty() ? facts.controller : errand;
+}
+
+std::string WadeMoverLine(std::string const& name, unsigned repeats, WadeMoverFacts const& facts)
+{
+    char const* const generator = MoveGeneratorName(facts.generator);
+    std::string line = "'" + name + "' was walked back into lava (repeat " +
+                       std::to_string(repeats) + ") by " + WadeMoverName(facts) + ", " +
+                       (*generator ? generator : "unsampled") + " generator, ";
+    if (!facts.hasAim)
+        line += "with no aim it can name";
+    else
+    {
+        char aim[96];
+        std::snprintf(aim, sizeof aim, "aim (%.1f, %.1f, %.1f)", facts.aimX, facts.aimY,
+                      facts.aimZ);
+        line += aim;
+    }
+    if (!facts.lastOrder.empty())
+    {
+        line += ", last order '" + facts.lastOrder + "'";
+        if (facts.lastOrderAgeSeconds >= 0)
+            line += " (" + std::to_string(facts.lastOrderAgeSeconds) + "s ago)";
+    }
+    else
+        line += ", last order none";
+    return line + " (#1834)";
+}
+
+bool SayWadeMover(unsigned repeats, unsigned cap, std::string const& said,
+                  std::string const& mover)
+{
+    return cap > 0 && repeats >= cap && said != mover;
+}
+
+GuildLavaCapStep GuildLavaCapNext(GuildLavaCapFacts const& facts)
+{
+    if (facts.inLava)
+    {
+        if (facts.cap == 0 || facts.wadesInWindow < facts.cap)
+            return GuildLavaCapStep::Wade;
+        return GuildLavaCapStep::WadeQuietly;
+    }
+    if (facts.cap > 0 && facts.wadesInWindow >= facts.cap && !facts.hearthTriedInWindow &&
+        facts.hearthReady)
+        return GuildLavaCapStep::Hearth;
+    return GuildLavaCapStep::None;
+}
+
+void PruneGuildWadeWindow(std::vector<int64_t>& stamps, int64_t now, int64_t windowSeconds)
+{
+    stamps.erase(std::remove_if(stamps.begin(), stamps.end(),
+                                [now, windowSeconds](int64_t ts)
+                                { return ts > now || now - ts > windowSeconds; }),
+                 stamps.end());
+}
+
 bool LegCrossesLethalLiquid(std::vector<bool> const& lethalSamples)
 {
     for (bool const lethal : lethalSamples)
@@ -22676,12 +22742,25 @@ std::string FocusSpawnAim(FocusSpawn const& spawn)
 GhostRecovery RefusedHealerFallback(RefusedHealerFacts const& facts,
                                     GhostRecoveryLimits const& limits)
 {
+    // A corpse in lava is never reclaimed (#1573): magma has no living creature
+    // at the corpse (`liveThreatsNearCorpse == 0`), so without this guard the
+    // check below returned CorpseRun whenever the nearest graveyard was refused.
+    // Once a walk to that healer has failed, wait out holdSeconds and then try
+    // the healer walk again rather than looping immediately or waiting forever.
+    if (facts.corpseInLava)
+    {
+        if (!facts.healerKnown)
+            return GhostRecovery::Wait;
+        if (!facts.healerWalkFailed || facts.heldSeconds >= facts.holdSeconds)
+            return GhostRecovery::SpiritHealer;
+        return GhostRecovery::Wait;
+    }
     bool const repeat = limits.repeatDeaths && facts.deathsHere >= limits.repeatDeaths;
     bool const outlevelled = facts.strongestNearCorpse &&
                              facts.strongestNearCorpse >= facts.level + limits.levelGap;
     if ((!repeat && !outlevelled) || facts.liveThreatsNearCorpse == 0)
         return GhostRecovery::CorpseRun;
-    if (facts.healerWalkFailed && facts.healerKnown)
+    if ((facts.healerWalkUnderWay || facts.healerWalkFailed) && facts.healerKnown)
         return GhostRecovery::SpiritHealer;
     if (facts.heldSeconds < facts.holdSeconds || !facts.healerKnown)
         return GhostRecovery::Wait;
