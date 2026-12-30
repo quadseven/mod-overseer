@@ -27388,6 +27388,10 @@ struct ExitReading
     // unknown for a leader who is not in the world.
     ExitHearthLanding leaderBind;
     ExitHearthLanding leaderStanding;
+    // The members stand OUTSIDE and go on to the door once the stone has landed
+    // them (#1472), so the landing is not measured to the leader: he is inside,
+    // on another map, and no inn is within a walk of him.
+    bool membersGoOnToDoor{false};
     bool doorMapKnown{false};
     uint32_t doorMapId{0};
     bool familyHearthedOut{false};

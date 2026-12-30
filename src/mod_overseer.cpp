@@ -44766,6 +44766,9 @@ private:
         // set, and then the old rule holds.
         bool doorMapKnown{false};
         uint32 doorMapId{0};
+        // The members are outside and walk back IN (#1472), so where the stone
+        // lands them is not measured to the leader. See ExitReading.
+        bool membersGoOnToDoor{false};
         // When the walk out began failing, for the off-continent bound (#1202).
         // Zero until a caller knows it, and then the stone stays withheld.
         std::time_t walkFailingSince{0};
@@ -45332,7 +45335,8 @@ private:
 
     // PREFLIGHT THE FAMILY BEFORE A HEARTH: every proposed landing is checked
     // against where the leader will be after this pass. The catch-up walk cannot
-    // reunite a member beyond its foot limit, so that stone is withheld. Returns
+    // reunite a member beyond its foot limit, so that stone is withheld. A member
+    // walking back in to a leader inside (#1472) is not measured. Returns
     // whether a hearth is in play, which is what holds adoption back.
     bool DriveExitHearths(std::string const& family, std::string const& leaderName,
                           std::vector<std::string> const& members, ExitHearthEpisode& episode,
@@ -45346,6 +45350,7 @@ private:
         reading.leaderName = leaderName;
         reading.doorMapKnown = episode.doorMapKnown;
         reading.doorMapId = episode.doorMapId;
+        reading.membersGoOnToDoor = episode.membersGoOnToDoor;
         reading.familyHearthedOut = EpisodeHearthedSomebodyOut(episode, members);
         reading.maxWalkYards = CATCH_UP_FOOT_LIMIT_YARDS;
         reading.episodeSeconds = static_cast<uint32>(std::time(nullptr) - episode.since);
@@ -48349,15 +48354,20 @@ private:
         // sooner when the ground gave the walk up, a member with a usable
         // stone is cast for through the existing hearth drive; one without
         // keeps its walk. The stone is withheld when it is bound off the door's
-        // continent (#1388), so this never strands a member across the sea.
+        // continent (#1388), so this never strands a member across the sea. How
+        // far the inn is from the leader does not count here (membersGoOnToDoor):
+        // the walk below takes the member from its inn to the door.
         std::string const family = FamilyOfCharacter(leaderName);
         ExitHearthEpisode& episode = _strandedHearths[family];
-        if (episode.mapId != door->map)
+        // An empty episode reads map 0, which is also the map of every door in the
+        // Eastern Kingdoms, so the map alone does not say whether it was set up.
+        if (!episode.doorMapKnown || episode.mapId != door->map)
         {
             episode = ExitHearthEpisode();
             episode.mapId = door->map;
             episode.doorMapKnown = true;
             episode.doorMapId = door->map;
+            episode.membersGoOnToDoor = true;
             episode.since = std::time(nullptr);
         }
         time_t const walkNow = std::time(nullptr);

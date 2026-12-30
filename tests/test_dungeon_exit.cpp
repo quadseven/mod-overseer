@@ -542,6 +542,49 @@ void AFinderMembersStoneIsMeasuredWhereItComesOut()
               effects.members[1].step == OverseerDecisions::ExitHearthStep::Impossible, true);
 }
 
+// The reading of 2026-12-22 (#1472): the leader and three more fought on inside
+// map 230 while the fifth stood outside on map 0 with a stone bound 2300 yards
+// from the door. The landing was measured to the leader, who is on another map,
+// so the stone was refused 18 times in 13 minutes and the run was closed.
+void AMemberWalkingBackToTheDoorIsNotMeasuredToItsLeaderInside()
+{
+    OverseerDecisions::ExitReading reading;
+    reading.leaderName = "Lead";
+    reading.leaderBind = {true, 0, 0, 0.f, 0.f, 0.f};
+    reading.leaderStanding = {true, 230, 7, 450.f, 0.f, 0.f};
+    reading.maxWalkYards = 1500.f;
+    reading.episodeSeconds = 200;
+    reading.doorMapKnown = true;
+    reading.doorMapId = 0;
+    reading.members.push_back(ReadyMember("Stranded"));
+    reading.members[0].bind = {true, 0, 0, 2300.f, 0.f, 0.f};
+
+    OverseerDecisions::ExitEffects effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("a walk OUT still keeps the member by its leader",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::Impossible, true);
+
+    reading.membersGoOnToDoor = true;
+    effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("a walk back to the door is cast for, wherever its leader stands inside",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::Cast, true);
+
+    // Everything else that withholds a stone still does.
+    reading.members[0].facts.bindMapId = 1;
+    effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("a stone bound off the door's continent stays withheld",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::Impossible, true);
+    reading.members[0].facts.bindMapId = 0;
+    reading.members[0].facts.onCooldown = true;
+    effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("a stone on cooldown is not cast",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::Impossible, true);
+    reading.members[0].facts.onCooldown = false;
+    reading.members[0].facts.attempts = OverseerDecisions::EXIT_HEARTH_ATTEMPTS;
+    effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("the attempts are still bounded",
+              effects.members[0].step == OverseerDecisions::ExitHearthStep::Impossible, true);
+}
+
 void AMovingMemberIsHeldStillFirst()
 {
     OverseerDecisions::ExitReading reading = ReadingWithLeaderCasting();
@@ -591,6 +634,7 @@ int main()
     ALeaderWhoStaysIsMeasuredWhereItStands();
     TheDoorsContinentReachesEveryMember();
     AFinderMembersStoneIsMeasuredWhereItComesOut();
+    AMemberWalkingBackToTheDoorIsNotMeasuredToItsLeaderInside();
     AMovingMemberIsHeldStillFirst();
     AMemberNotInsideIsNotTouched();
     if (!failures)

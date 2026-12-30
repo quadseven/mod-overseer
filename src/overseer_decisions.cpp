@@ -24216,7 +24216,7 @@ ExitEffects ExitStep(ExitReading const& reading)
     {
         ExitMemberReading const& member = reading.members[i];
         ExitMemberEffect& effect = effects.members[i];
-        if (effect.step == ExitHearthStep::Cast)
+        if (!reading.membersGoOnToDoor && effect.step == ExitHearthStep::Cast)
         {
             effect.facts.landingWithinLeaderWalkRange =
                 ExitHearthLandingWithinWalkRange(member.bind, leaderLanding, reading.maxWalkYards);
