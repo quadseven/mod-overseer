@@ -9368,6 +9368,42 @@ static bool CastHasAllItsReagents(Player* who, SpellInfo const* spell)
     return true;
 }
 
+// DOES THE FORM IT IS IN REFUSE THE SPELL? The core's own question
+// (SpellInfo::CheckShapeshift, which Spell::CheckCast asks at Spell.cpp:5938),
+// and only its answer that leaving the form cures: a spell that needs another
+// form is not cast from no form either.
+static bool FormRefuses(Player* who, SpellInfo const* spell)
+{
+    return who && spell &&
+           spell->CheckShapeshift(who->GetShapeshiftForm()) == SPELL_FAILED_NOT_SHAPESHIFT;
+}
+
+// LEAVE THE FORM THAT WOULD REFUSE THE SPELL, the way a client does before it
+// sends the use. The mount's argument once more: the core tells a client, and a
+// bot has none, so a druid in an animal form was asked for its hearthstone again
+// and again and the core answered SPELL_FAILED_NOT_SHAPESHIFT every time.
+// CMSG_CANCEL_AURA is what a client sends, and its handler keeps an aura that
+// may not be cancelled. Never in combat, where the form is what the character
+// fights in. True only when the form is gone and the spell is no longer refused.
+static bool LeaveFormFor(Player* who, SpellInfo const* spell)
+{
+    if (!FormRefuses(who, spell) || who->IsInCombat())
+        return false;
+    WorldSession* const session = who->GetSession();
+    auto const& forms = who->GetAuraEffectsByType(SPELL_AURA_MOD_SHAPESHIFT);
+    if (!session || forms.empty())
+        return false;
+    uint32 const formSpell = forms.front()->GetId();
+    WorldPacket cancel(CMSG_CANCEL_AURA, 4);
+    cancel << uint32(formSpell);
+    cancel.rpos(0);
+    session->HandleCancelAuraOpcode(cancel);
+    bool const left = !FormRefuses(who, spell);
+    LOG_INFO("module.overseer", "overseer: '{}' {} the form of spell {} to cast spell {}",
+             who->GetName(), left ? "leaves" : "could not leave", formSpell, spell->Id);
+    return left;
+}
+
 // THE CORE'S ANSWER TO A CAST THIS MODULE DRIVES (#1531). HandleCastSpellOpcode
 // ends in Spell::prepare, which answers a refused cast through
 // Spell::SendCastResult and the cast-result hook (OverseerCastFailureScript) on
@@ -86079,6 +86115,8 @@ private:
         // that saw one start, which is the only case where the old row's
         // sentence about a cast going out was ever true.
         char const* castBlocker{""};
+        std::string coreResult;  // the core's own answer to a refused cast, "" when none
+        bool leftForm{false};    // it left a form that would have refused the spell
         OverseerDecisions::HomeBind home;
         OverseerDecisions::HomeBind from;
         OverseerDecisions::HomeBind now;
@@ -86163,7 +86201,9 @@ private:
           << ",\"hold_took_new_rpg\":" << (ev.hold.tookNewRpg ? "true" : "false")
           << ",\"hold_stood_it_up\":" << (ev.hold.stoodItUp ? "true" : "false")
           << ",\"hold_dismounted_it\":" << (ev.hold.dismountedIt ? "true" : "false")
-          << ",\"cast_blocker\":" << J(ev.castBlocker);
+          << ",\"hold_left_form\":" << (ev.leftForm ? "true" : "false")
+          << ",\"cast_blocker\":" << J(ev.castBlocker)
+          << ",\"core_result\":" << J(ev.coreResult);
         o << ",\"queued_after_call\":";
         if (ev.queuedAfterCall < 0)
             o << "null";
@@ -86418,6 +86458,7 @@ private:
         // checks. What happens a tick later cannot undo a cast that has started,
         // because the mount is checked once, at Spell::prepare.
         HoldStillAndReport(who, ev.character, "hearth", ev.hold);
+        ev.leftForm = LeaveFormFor(who, spell);
         // The cast is going out: the hold owes nothing and has no refusal.
         NoteHearthHold(ev.character, "", who->GetMapId());
 
@@ -86431,7 +86472,12 @@ private:
         raw << uint8(0);   // castFlags; 0 keeps HandleClientCastFlags a no-op
         raw << uint32(TARGET_FLAG_NONE);
         raw.rpos(0);
-        session->HandleUseItemOpcode(raw);
+        {
+            // The core's answer, heard while it is given (#1531).
+            CastAnswerListener const listening(who->GetGUID(), ev.spellId);
+            session->HandleUseItemOpcode(raw);
+            ev.coreResult = listening.Heard();
+        }
 
         // ---- believe nothing, and do not judge yet ---------------------------
         //
@@ -86490,6 +86536,7 @@ private:
                 // between the two statements, and that is worth knowing on its
                 // own.
                 gate.unmounted = !who->IsMounted();
+                gate.formAllows = !FormRefuses(who, spell);
                 gate.standing = who->IsStandState();
                 gate.still = !who->isMoving();
                 gate.ready = !OverseerCompat::SpellOnCooldown(*who, ev.spellId);
@@ -86499,7 +86546,10 @@ private:
                 gate.globalReady = !who->GetGlobalCooldownMgr().HasGlobalCooldown(spell);
                 gate.free = !who->IsNonMeleeSpellCast(false);
                 char const* const wall = OverseerDecisions::CastWallBlocker(gate);
-                ev.castBlocker = *wall ? wall : OverseerDecisions::CastWall::NoneNamed;
+                // The core's own answer outranks any wall read after the fact.
+                ev.castBlocker = !ev.coreResult.empty() ? OverseerDecisions::CastWall::CoreRefused
+                                 : *wall                ? wall
+                                                        : OverseerDecisions::CastWall::NoneNamed;
             }
         }
 
@@ -87285,6 +87335,7 @@ private:
         // character back on a mount before the core checks.
         HoldStillAndReport(who, ev.character, "cast", ev.hold);
 
+        LeaveFormFor(who, spell);
         {
             // CMSG_CAST_SPELL is castCount, spellId, castFlags, and then a
             // target block (SpellHandler.cpp:384). Like the hearth, areatrigger
@@ -87354,6 +87405,7 @@ private:
                 OverseerDecisions::CastWallGate gate;
                 gate.grounded = !who->IsInFlight();
                 gate.unmounted = !who->IsMounted();
+                gate.formAllows = !FormRefuses(who, spell);
                 gate.standing = who->IsStandState();
                 gate.still = !who->isMoving();
                 gate.ready = !OverseerCompat::SpellOnCooldown(*who, ev.spellId);
@@ -89138,6 +89190,7 @@ private:
         // also stands a sitting character up and takes it off a mount, which
         // Spell::CheckCast refuses silently.
         HoldStillAndReport(who, ev.character, "learn", ev.hold);
+        LeaveFormFor(who, learning);
 
         {
             // CMSG_USE_ITEM is bagIndex, slot, castCount, spellId, item guid,
@@ -89178,6 +89231,7 @@ private:
             OverseerDecisions::CastWallGate gate;
             gate.grounded = !who->IsInFlight();
             gate.unmounted = !who->IsMounted();
+            gate.formAllows = !FormRefuses(who, learning);
             gate.standing = who->IsStandState();
             gate.still = !who->isMoving();
             gate.ready = true;   // a recipe item has no spell cooldown of its own
@@ -96487,6 +96541,7 @@ private:
 
         // Held for the cast, in the same breath as the packet.
         HoldStillAndReport(who, ev.character, QUEST_USE_HOLD_VERB, ev.hold);
+        LeaveFormFor(who, ev.spellId ? sSpellMgr->GetSpellInfo(ev.spellId) : nullptr);
         ev.petBefore = who->GetPetGUID().GetRawValue();
 
         if (request.mainHand)

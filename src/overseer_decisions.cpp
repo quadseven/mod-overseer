@@ -16550,6 +16550,8 @@ char const* CastWallBlocker(CastWallGate const& gate)
         return CastWall::InFlight;
     if (!gate.unmounted)
         return CastWall::Mounted;
+    if (!gate.formAllows)
+        return CastWall::WrongForm;
     if (!gate.standing)
         return CastWall::NotStanding;
     if (!gate.still)
