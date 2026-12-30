@@ -61820,8 +61820,10 @@ private:
         // (wow-overseer ticket 765): what each has had, and how long ASSEMBLE had held
         // when one was last on its way.
         std::map<std::string, OverseerDecisions::RaidSeatWalkMemo> guildSeats;
+        std::map<std::string, int64_t> guildReturnSince;
+        std::set<std::string> guildReturnExpiredSaid;
         long seatsComingAt{0};
-        bool guildSeatsOut{false};  // ASSEMBLE drives them now
+        bool guildSeatsOut{false};  // ASSEMBLE or inside-return drives them now
         // The family's crossing to the door's continent (#1187): what it answered
         // this poll, since when this ASSEMBLE has read one, and whether the run
         // still has one to end. See DriveRaidCrossing.
@@ -62317,6 +62319,8 @@ private:
             _travelAims.Release(name, "the raid order ended");
         run.seatsWalking.clear();
         EndRaidSeatWalks(run, "the raid order ended");
+        run.guildReturnSince.clear();
+        run.guildReturnExpiredSaid.clear();
         ReleaseStayedSeats(run);
         run.stoneRowSource.clear();
         run.stoneRowTarget.clear();
@@ -63341,15 +63345,60 @@ private:
         CancelCrossBerthWalk(name, p, why, D::RAID_SEAT_WALK_ROW);
     }
 
-    // ASSEMBLE is over for this run, whatever ended it.
+    // ONE LIVING GUILD SEAT OUTSIDE WHILE THE RAID IS INSIDE (HOLD/CLEAR/RECOVER).
+    // Walks it back to the door via the guild far walk, bounded per seat by
+    // RAID_RUNBACK_WAIT_SECONDS (15m) like ghosts; combat and other walls are
+    // enforced inside DriveRaidGuildSeat -> RaidSeatWall.
+    void DriveRaidGuildSeatReturn(std::string const& family, RaidRunState& run,
+                                  OverseerDecisions::RaidDoor const* door, Player* member,
+                                  std::string const& name)
+    {
+        int64_t const now = static_cast<int64_t>(std::time(nullptr));
+        int64_t const since = run.guildReturnSince.emplace(name, now).first->second;
+        if (!OverseerDecisions::RaidLivingSeatMayBeWalked(static_cast<long>(now - since)))
+        {
+            if (RaidSeatWalkUnderWay(name))
+                EndRaidSeatWalk(name, "the return window expired");
+            if (run.guildReturnExpiredSaid.insert(name).second)
+                LOG_INFO("module.overseer",
+                         "overseer: raid run for family '{}' stops walking guild seat '{}' back "
+                         "to the {} door after {} minutes",
+                         family, name, door->name,
+                         static_cast<long>(OverseerDecisions::RAID_RUNBACK_WAIT_SECONDS / 60));
+            return;
+        }
+        DriveRaidGuildSeat(family, run, door, member, name);
+    }
+
+    // ASSEMBLE (or inside return) is over for this run, whatever ended it.
+    // While the raid stays inside (HOLD, CLEAR or RECOVER), keep each seat's
+    // return clock so a lone returning seat dying cannot reset its 15-minute
+    // window, and count a death if its walk was still under way when this poll
+    // beat RaidSeatWalkEnded.
     void EndRaidSeatWalks(RaidRunState& run, char const* why)
     {
+        namespace D = OverseerDecisions;
+        bool const inside = run.phase == D::RaidRunPhase::Hold ||
+                            run.phase == D::RaidRunPhase::Clear ||
+                            run.phase == D::RaidRunPhase::Recover;
+        if (!inside)
+        {
+            run.guildReturnSince.clear();
+            run.guildReturnExpiredSaid.clear();
+        }
         if (!run.guildSeatsOut)
             return;
+        int64_t const now = static_cast<int64_t>(std::time(nullptr));
         for (auto& [name, memo] : run.guildSeats)
         {
+            if (RaidSeatWalkUnderWay(name))
+            {
+                Player const* const member = ObjectAccessor::FindPlayerByName(name);
+                if (member && !member->IsAlive())
+                    D::NoteRaidSeatEnd(memo, false, true, now);
+            }
             EndRaidSeatWalk(name, why);
-            OverseerDecisions::NoteRaidSeatAssembleEnds(memo);
+            D::NoteRaidSeatAssembleEnds(memo);
         }
         run.guildSeatsOut = false;
         run.seatsComingAt = 0;
@@ -63571,6 +63620,10 @@ private:
                 {
                     if (run.seatsWalking.erase(name))
                         _travelAims.Release(name, "the raider is back at the door");
+                    run.guildReturnSince.erase(name);
+                    run.guildReturnExpiredSaid.erase(name);
+                    if (RaidSeatWalkUnderWay(name))
+                        EndRaidSeatWalk(name, "the raider is back at the door");
                     continue;
                 }
                 _raidDoorWalkers.insert(name);
@@ -63583,6 +63636,10 @@ private:
                     // direct MovePoint used to bypass the travel safety gate.
                     if (run.seatsWalking.erase(name))
                         _travelAims.Release(name, "the raider reached the staging point");
+                    run.guildReturnSince.erase(name);
+                    run.guildReturnExpiredSaid.erase(name);
+                    if (RaidSeatWalkUnderWay(name))
+                        EndRaidSeatWalk(name, "the raider reached the staging point");
                     if (!SteerableAI(member) || member->IsInCombat())
                         continue;
                     MotionMaster* motion = member->GetMotionMaster();
@@ -63615,15 +63672,11 @@ private:
                                  roster.family, name, door->entryTriggerId, door->name);
                     continue;
                 }
-                // NOBODY WALKS A SEAT THAT IS NOT ON THE ROSTER BACK, so no aim is
-                // written for it and the line does not say that somebody does.
+                // Off-roster guild seats have no overseer_roster travel_npc row,
+                // so they return via the guild far walk bounded per seat like ghosts.
                 if (IsRaidGuildSeat(roster, name))
                 {
-                    if (run.seatsWalking.insert(name).second)
-                        LOG_INFO("module.overseer",
-                                 "overseer: raid run for family '{}' has '{}' alive outside {} "
-                                 "on map {} and no walk back for it: it is not on the roster",
-                                 roster.family, name, door->name, member->GetMapId());
+                    DriveRaidGuildSeatReturn(roster.family, run, door, member, name);
                     continue;
                 }
                 _travelAims.Claim(name, aim, OverseerDecisions::TravelOwner::Run);
@@ -64706,7 +64759,7 @@ private:
             if (OverseerDecisions::RaidAssemblyIsAbandoned(
                     run.phase, long(std::time(nullptr) - run.steppedAt)))
                 EndAbandonedAssembly(family, run);
-            if (run.phase != RaidRunPhase::Assemble)
+            if (run.phase != RaidRunPhase::Assemble && !run.seatsToDoor)
                 EndRaidSeatWalks(run, "the raid is no longer assembling");
         }
         DriveRaidDoorHolds();

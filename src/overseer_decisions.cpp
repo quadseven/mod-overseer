@@ -23076,7 +23076,14 @@ FarFlightLoanStep ReadFarFlightLoan(FarFlightLoanFacts const& facts)
 
 bool FollowerWallStands(bool groupedFollower, bool seatOfThisRaid, RaidRunPhase phase)
 {
-    return groupedFollower && !(seatOfThisRaid && phase == RaidRunPhase::Assemble);
+    bool const mayWalk = phase == RaidRunPhase::Assemble || phase == RaidRunPhase::Hold ||
+                         phase == RaidRunPhase::Clear || phase == RaidRunPhase::Recover;
+    return groupedFollower && !(seatOfThisRaid && mayWalk);
+}
+
+bool RaidLivingSeatMayBeWalked(long outsideSeconds)
+{
+    return outsideSeconds < RAID_RUNBACK_WAIT_SECONDS;
 }
 
 RaidSeatWayStep DecideRaidSeatWay(RaidSeatWayFacts const& facts, RaidSeatWalkMemo const& memo)

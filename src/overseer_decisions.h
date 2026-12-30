@@ -26120,8 +26120,14 @@ constexpr unsigned RAID_SEAT_WALK_DEATHS = 2;
 constexpr int64_t RAID_SEAT_ASK_AGAIN_SECONDS = 5 * 60;
 
 // Does the follower wall stand for this character? It opens for a seat of the
-// raid that is assembling, and for nobody else.
+// raid that is assembling or walking back while the raid is inside (HOLD,
+// CLEAR, RECOVER), and for nobody else.
 bool FollowerWallStands(bool groupedFollower, bool seatOfThisRaid, RaidRunPhase phase);
+
+// Whether a living guild seat outside while the raid is inside (HOLD, CLEAR or
+// RECOVER) is still inside its per-seat return window, bounded identically to
+// a ghost's run-back (RAID_RUNBACK_WAIT_SECONDS).
+bool RaidLivingSeatMayBeWalked(long outsideSeconds);
 
 // What the run remembers of one guild seat.
 struct RaidSeatWalkMemo
