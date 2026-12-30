@@ -9266,11 +9266,13 @@ StandingFlightStep StandingFlight(StandingFlightFacts const& facts, std::int64_t
 {
     if (!facts.inFlight || facts.teleporting || !facts.splineEnded)
         return StandingFlightStep::Leave;
+    bool const nodesLeft = facts.flightDrives && facts.node + 1 < facts.nodes;
+    if (nodesLeft && !facts.lastNodeOnThisMap)
+        return StandingFlightStep::Leave;
     if (seconds < STANDING_FLIGHT_SECONDS)
         return StandingFlightStep::Wait;
-    if (tries >= STANDING_FLIGHT_TRIES || !facts.flightDrives || facts.node + 1 >= facts.nodes)
-        return StandingFlightStep::GiveUp;
-    return facts.lastNodeOnThisMap ? StandingFlightStep::Cross : StandingFlightStep::FlyOn;
+    return nodesLeft && tries < STANDING_FLIGHT_TRIES ? StandingFlightStep::Cross
+                                                      : StandingFlightStep::GiveUp;
 }
 
 UnissuedFlightStep ErrandLeaderUnissuedFlight(bool statusIsTravelFlight, bool moduleIssuedFlight,

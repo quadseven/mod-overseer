@@ -10730,8 +10730,7 @@ UnissuedFlightStep ErrandLeaderUnissuedFlight(bool statusIsTravelFlight, bool mo
 // the path is done (HandleMoveSplineDoneOpcode). A bot has no client. The bot
 // module answers for it in NewRpgTravelFlightAction, which runs only while the
 // roaming state is still that flight, so a state replaced in the air left the
-// character there, refused every order, until its next login. A path cut short
-// inside one map ends the same way.
+// character there, refused every order, until its next login.
 struct StandingFlightFacts
 {
     bool inFlight = false;
@@ -10745,10 +10744,9 @@ struct StandingFlightFacts
 
 enum class StandingFlightStep : std::uint8_t
 {
-    Leave,  // it moves, or it is no flight
+    Leave,  // it moves, it is no flight, or its next node is on this map
     Wait,   // it stands, not yet for long enough
     Cross,  // over the border to the next node, as the core does for a client
-    FlyOn,  // from where it stands to the nodes left on this map
     GiveUp, // nothing of its own to go on with: said once
 };
 

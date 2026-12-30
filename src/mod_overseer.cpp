@@ -28858,28 +28858,24 @@ private:
                          name, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
                          facts.node, facts.nodes, clock.tries);
             }
-            bool const cross = step == OverseerDecisions::StandingFlightStep::Cross;
-            if (cross || step == OverseerDecisions::StandingFlightStep::FlyOn)
+            if (step == OverseerDecisions::StandingFlightStep::Cross)
             {
                 LOG_INFO("module.overseer",
                          "overseer: '{}' stood still in flight on map {} for {} seconds at node {} "
-                         "of {}; it goes on along its own path{} (#2021)",
-                         name, bot->GetMapId(), now - clock.since, facts.node, facts.nodes,
-                         cross ? " over the map border" : "");
+                         "of {}; it goes on along its own path over the map border (#2021)",
+                         name, bot->GetMapId(), now - clock.since, facts.node, facts.nodes);
                 clock.since = now;
                 ++clock.tries;
-                if (cross)
-                {
-                    // WorldSession::HandleMoveSplineDoneOpcode, far teleport case.
-                    flight->SetCurrentNodeAfterTeleport();
-                    TaxiPathNodeEntry const* const node =
-                        flight->GetPath()[flight->GetCurrentNode()];
-                    flight->SkipCurrentNode();
-                    bot->TeleportTo(node->mapid, node->x, node->y, node->z,
-                                    bot->GetOrientation(), TELE_TO_NOT_LEAVE_TAXI);
-                }
-                else
-                    flight->DoReset(bot);
+                // WorldSession::HandleMoveSplineDoneOpcode, far teleport case.
+                flight->SetCurrentNodeAfterTeleport();
+                TaxiPathNodeEntry const* const node =
+                    flight->GetPath()[flight->GetCurrentNode()];
+                flight->SkipCurrentNode();
+                // natural-only: the next node of the taxi path it paid for and is flying, in the
+                // step the core takes there for every player; it stays in flight and lands
+                // where that path ends.
+                bot->TeleportTo(node->mapid, node->x, node->y, node->z,
+                                bot->GetOrientation(), TELE_TO_NOT_LEAVE_TAXI);
             }
             standing[name] = clock;
         }

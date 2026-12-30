@@ -1,6 +1,5 @@
 // A flight that stands still in the air is carried on along its own taxi path
-// (#2021): over a map border, where only a client's answer moves it, and after a
-// stop inside one map.
+// (#2021): over a map border, where only a client's answer moves it.
 
 #include "overseer_decisions.h"
 
@@ -51,8 +50,11 @@ int main()
 
     auto inside = border;
     inside.lastNodeOnThisMap = false;
-    Check("inside a map it flies on from where it stands",
-          Step(inside) == StandingFlightStep::FlyOn);
+    Check("one whose next point is on its own map is left alone",
+          Step(inside) == StandingFlightStep::Leave);
+    Check("and is not named in the log either, however long it stands",
+          Step(inside, STANDING_FLIGHT_SECONDS, STANDING_FLIGHT_TRIES) ==
+              StandingFlightStep::Leave);
 
     Check("the bot module answers first, for as long as the wait lasts",
           Step(border, STANDING_FLIGHT_SECONDS - 1) == StandingFlightStep::Wait);
