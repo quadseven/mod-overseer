@@ -83,6 +83,7 @@ run_decisions() {
   python3 -B tests/replay_door_floor.py
   python3 -B tests/replay_long_navmesh.py
   python3 -B tests/replay_buy_bag.py
+  python3 -B tests/replay_cast_form.py
   python3 -B tests/replay_run_family.py
   python3 -B tests/replay_life_tap_floor.py
   python3 -B tests/replay_warlock_retreat.py

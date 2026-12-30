@@ -19454,6 +19454,8 @@ struct CastWallGate
     bool grounded{true};    // not flying and not on a taxi
     bool unmounted{true};   // ...and not on a ground mount either, which is the
                             // same core check answering its other branch
+    bool formAllows{true};  // the form it is in, if any, may cast the spell
+                            // (SpellInfo::CheckShapeshift, Spell.cpp:5938)
     bool standing{true};    // Unit::IsStandState - a bot has no client to stand it
     bool still{true};       // not moving, which cancels any cast with the flag
     bool ready{true};       // the spell's own cooldown has finished
@@ -19476,6 +19478,8 @@ namespace CastWall
 {
 constexpr char const* InFlight = "the character was in flight when the cast was driven";
 constexpr char const* Mounted = "the character was on a mount when the cast was driven";
+constexpr char const* WrongForm =
+    "the character was in a form that cannot cast the spell when the cast was driven";
 constexpr char const* NotStanding = "the character was sitting when the cast was driven";
 constexpr char const* Moving = "the character was moving when the cast was driven";
 constexpr char const* OnCooldown = "the spell was on cooldown when the cast was driven";
