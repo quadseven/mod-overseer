@@ -19,6 +19,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
 
 using OverseerDecisions::FAMILY_MEETING_STONE_MAX_YARDS;
 using OverseerDecisions::FOLLOWER_BANK_FREE_SLOT_FLOOR;
@@ -216,6 +219,30 @@ void MeetingStoneWalkRefusesNonStoneLeaderNonGatheringAndOtherWalls()
     inst.inInstance = true;
     Check("inside an instance is still refused",
           Is(StoneGate(inst, true, false, RaidRunPhase::Assemble, true, 50.0f), R::InInstance));
+    Check("grouped guild seat in another person's raid (no gathering leader) is refused",
+          Is(StoneGate(Follower(), true, false, RaidRunPhase::Idle, true, 50.0f), R::Follower));
+}
+
+void AdapterLooksUpGatheringRaidLeaderForGuildSeats()
+{
+    std::ifstream in("src/mod_overseer.cpp");
+    Check("opens src/mod_overseer.cpp for source check", in.good());
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    std::string const src = buf.str();
+    std::size_t const pos = src.find("FollowerMeetingStoneWalkPasses(");
+    Check("DoWalk calls FollowerMeetingStoneWalkPasses", pos != std::string::npos);
+    if (pos == std::string::npos)
+        return;
+    std::string const window = src.substr(pos > 1600 ? pos - 1600 : 0, 1900);
+    Check("adapter checks GAMEOBJECT_TYPE_MEETINGSTONE",
+          window.find("GAMEOBJECT_TYPE_MEETINGSTONE") != std::string::npos);
+    Check("adapter falls back to raid group leader in _raidRunPhaseByMember",
+          window.find("group->isRaidGroup()") != std::string::npos &&
+              window.find("group->GetLeaderName()") != std::string::npos &&
+              window.find("_raidRunPhaseByMember.find(groupLeader)") != std::string::npos);
+    Check("adapter checks RaidPhaseGathersForStone",
+          window.find("RaidPhaseGathersForStone") != std::string::npos);
 }
 
 }  // namespace
@@ -234,6 +261,7 @@ int main()
     ALeaderOrUngroupedCharacterIsUnchanged();
     MeetingStoneWalkPassesForGatheringRaidSeatsAndNearbyFamily();
     MeetingStoneWalkRefusesNonStoneLeaderNonGatheringAndOtherWalls();
+    AdapterLooksUpGatheringRaidLeaderForGuildSeats();
 
     if (failures)
     {

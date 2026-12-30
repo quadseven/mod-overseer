@@ -94084,7 +94084,13 @@ private:
             bool const isRaidLeader =
                 (group && group->GetLeaderGUID() == who->GetGUID()) ||
                 RaidPhaseHeadedBy(ev.character) != D::RaidRunPhase::Idle;
-            auto const raidPhase = _raidRunPhaseByMember.find(ev.character);
+            auto raidPhase = _raidRunPhaseByMember.find(ev.character);
+            if (raidPhase == _raidRunPhaseByMember.end() && group && group->isRaidGroup())
+            {
+                std::string const groupLeader = group->GetLeaderName();
+                if (!groupLeader.empty())
+                    raidPhase = _raidRunPhaseByMember.find(groupLeader);
+            }
             bool const raidGathers =
                 raidPhase != _raidRunPhaseByMember.end() &&
                 OverseerDecisions::RaidPhaseGathersForStone(raidPhase->second);
