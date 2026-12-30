@@ -64,6 +64,12 @@ void CraftIsExempt()
     CheckApplies("job=craft", MaintenanceBudgetApplies("craft"), false);
 }
 
+// A family on a town run was sent to the counters: no quest waits for it.
+void ATownRunIsExempt()
+{
+    CheckApplies("job=town run", MaintenanceBudgetApplies("town run"), false);
+}
+
 // Every job this rule has been told nothing special about still pays the
 // budget - failing closed, not open, for a mode nobody has reasoned about yet.
 void EveryOtherJobStillPays()
@@ -90,6 +96,7 @@ void AbsentFromTheJobMapStillPays()
 int main()
 {
     CraftIsExempt();
+    ATownRunIsExempt();
     EveryOtherJobStillPays();
     AbsentFromTheJobMapStillPays();
 

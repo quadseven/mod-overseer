@@ -71,6 +71,7 @@ TrainingStopMember Member(char const* name, uint32_t skill, float trainerYards,
     member.learnSkill = skill;
     member.trainerYards = trainerYards;
     member.onHeadMap = onHeadMap;
+    member.headYards = 0.f;
     return member;
 }
 
@@ -275,6 +276,89 @@ void AClassSpellIsALearnToo()
     Check("a class spell is wanted", OverseerDecisions::TrainingStopWants(ClassMember("Og", 1, 100.f)));
 }
 
+// A LEG IS FOR A MEMBER WHO IS THERE. The head of a questing family stood by a
+// banker with one bag slot free, and the stop walked it 2,329 yards to another
+// class's trainer for a member 14,093 yards away on the same map. Nobody
+// learned anything, and the stop aimed it there three more times.
+void ALegIsForAMemberWhoIsThere()
+{
+    TrainingStopFacts questing;
+    questing.questing = true;
+    questing.columnPreemptible = true;
+    std::vector<TrainingStopMember> family = {ClassMember("Zork", 21, 2329.f)};
+    family[0].headYards = 14093.f;
+    TrainingStopLeg leg = PickTrainingStopLeg(questing, family);
+    Check("no leg for a member far from the head on the same map",
+          leg.step == TrainingStopStep::NobodyWithHead);
+    Check("and an open stop ends on it", TrainingStopEnds(leg.step, true));
+    Check("the next try is minutes away, not half an hour",
+          OverseerDecisions::TrainingStopRestSeconds(leg.step) ==
+              OverseerDecisions::TRAINING_STOP_RETRY_SECONDS);
+    Check("the log names the distance",
+          std::string(OverseerDecisions::TrainingStopStepWord(leg.step)).find("500 yards") !=
+              std::string::npos);
+
+    family.push_back(ClassMember("Uzza", 3, 700.f));
+    leg = PickTrainingStopLeg(questing, family);
+    Check("one who is there gets the leg past one who is not",
+          leg.step == TrainingStopStep::Walk && leg.member == 1);
+
+    family.pop_back();
+    family[0].headYards = OverseerDecisions::TRAINING_STOP_TOGETHER_YARDS;
+    Check("a follower still catching up counts as there",
+          PickTrainingStopLeg(questing, family).step == TrainingStopStep::Walk);
+    family[0].headYards = OverseerDecisions::TRAINING_STOP_TOGETHER_YARDS + 1.f;
+    Check("one past the catch-up's line does not",
+          PickTrainingStopLeg(questing, family).step == TrainingStopStep::NobodyWithHead);
+    Check("a distance nobody measured is not there",
+          !OverseerDecisions::TrainingStopMemberIsThere(TrainingStopMember{}));
+}
+
+// BAG ROOM FIRST. While the family is held for bag room the town errand on the
+// column is what makes the room, so the stop lets it walk. Bounded: a stop that
+// waited for an empty column without end never had a turn (2026-09-29).
+void ABagErrandWalksFirst()
+{
+    TrainingStopFacts held = HeldInTown();
+    held.columnFree = false;
+    held.columnPreemptible = true;
+    Check("an errand of a family held for bag room is not taken",
+          PickTrainingStopLeg(held, Horde()).step == TrainingStopStep::ColumnTaken);
+    held.bagErrandSeconds = OverseerDecisions::TRAINING_STOP_BAG_ERRAND_SECONDS - 1;
+    Check("for the length of its wait",
+          PickTrainingStopLeg(held, Horde()).step == TrainingStopStep::ColumnTaken);
+    held.bagErrandSeconds = OverseerDecisions::TRAINING_STOP_BAG_ERRAND_SECONDS;
+    Check("and no longer, so errands without end cannot keep the spells",
+          PickTrainingStopLeg(held, Horde()).step == TrainingStopStep::Walk);
+
+    held.bagErrandSeconds = 0;
+    held.columnFree = true;
+    Check("a free column is the stop's as before",
+          PickTrainingStopLeg(held, Horde()).step == TrainingStopStep::Walk);
+    held.columnFree = false;
+    held.columnPreemptible = false;
+    Check("an aim that is no town errand does not start the wait",
+          !OverseerDecisions::TrainingStopYieldsToBagErrand(held));
+
+    // The wait's clock.
+    held.columnPreemptible = true;
+    auto const since = [&held](std::int64_t was, std::int64_t now, TrainingStopStep step) {
+        return OverseerDecisions::TrainingStopBagErrandSince(was, now, step, held);
+    };
+    Check("it starts at the first poll that yielded",
+          since(0, 1000, TrainingStopStep::ColumnTaken) == 1000);
+    Check("and is kept while the stop goes on yielding",
+          since(1000, 1060, TrainingStopStep::ColumnTaken) == 1000);
+    Check("a stop that rests in between does not start it anew",
+          since(1000, 1500, TrainingStopStep::Resting) == 1000);
+    held.bagErrandSeconds = OverseerDecisions::TRAINING_STOP_BAG_ERRAND_SECONDS + 60;
+    Check("nor does a wait that ran out before the stop could walk",
+          since(1000, 1960, TrainingStopStep::Resting) == 1000);
+    held.head.bagBlocked = false;
+    Check("it ends with the hold for bag room",
+          since(1000, 1960, TrainingStopStep::ColumnTaken) == 0);
+}
+
 void ATrainingArrivalWaitKeepsLateMembersOwed()
 {
     uint32_t const limit = OverseerDecisions::TRAINING_STOP_REACH_POLLS;
@@ -409,6 +493,7 @@ void ItIsBounded()
     Check("a taken column waits",
           PickTrainingStopLeg(taken, Horde()).step == TrainingStopStep::ColumnTaken);
     taken.columnPreemptible = true;
+    taken.head.bagBlocked = false;
     Check("unless the bridge's town errand holds it, and the stop takes it",
           PickTrainingStopLeg(taken, Horde()).step == TrainingStopStep::Walk);
     Check("without ending the stop", !TrainingStopEnds(TrainingStopStep::ColumnTaken, true));
@@ -491,12 +576,21 @@ void TheAdapterIsWired()
           source.find("(!TrainerSpellForSkill(trainer, bot, plan->second.learnSkill) &&\n"
                       "                     RecipesToBuy(trainer, nullptr, bot, "
                       "plan->second.learnSkill).empty()))") != std::string::npos);
+    Check("a leg says how far its member is from the head",
+          source.find("\"'{}' keeps the lead, and '{}' is {:.0f} yards from the head\"") != std::string::npos &&
+              source.find("headName, member.name, member.headYards);") != std::string::npos);
     Check("the stop is said", source.find("overseer: TRAINING STOP for {} {}") != std::string::npos);
     Check("a leg cut short gives its member one more leg in the stop",
           source.find("if (stop.retried.insert(walking->second.forMember).second)\n"
                       "                    stop.walked.erase(walking->second.forMember);") !=
               std::string::npos);
 
+    Check("the bag errand's wait is counted, kept and ended by a leg that claimed the column",
+          source.find("facts.bagErrandSeconds =") != std::string::npos &&
+              source.find("stop.bagErrandSince = static_cast<time_t>("
+                          "OverseerDecisions::TrainingStopBagErrandSince(") != std::string::npos &&
+              source.find("stop.questHeldSince = 0;\n                stop.bagErrandSince = 0;") !=
+                  std::string::npos);
     Check("the stop reads whether the column holds a town errand it may take",
           source.find("facts.columnPreemptible =") != std::string::npos &&
               source.find("OverseerDecisions::TrainingStopMayPreempt(column)") != std::string::npos);
@@ -644,9 +738,18 @@ void TheStockadesCampaignLivesInStormwind()
           source.find("OverseerDecisions::TrainingStopRestStillApplies(") != std::string::npos);
     Check("a class with no trainer in reach is said once and skipped",
           source.find("training stop skips '{}' (class {})") != std::string::npos);
-    Check("same-map family members are included even when the party has spread out",
+    Check("a member's distance from the head is read on the head's map only",
           source.find("member.onHeadMap = SteerableAI(bot) && bot->IsAlive() &&\n"
-                      "                                   bot->GetMapId() == head->GetMapId();") !=
+                      "                                   bot->GetMapId() == head->GetMapId();\n"
+                      "                if (member.onHeadMap)\n"
+                      "                    member.headYards = head->GetExactDist2d(bot);") !=
+              std::string::npos);
+    Check("the stop's line for being there is the catch-up's own",
+          source.find("static_assert(OverseerDecisions::TRAINING_STOP_TOGETHER_YARDS == "
+                      "FOLLOW_CATCH_UP_YARDS") != std::string::npos);
+    Check("only members who are there are waited for at the trainer",
+          source.find("if (OverseerDecisions::TrainingStopMemberIsThere(other))\n"
+                      "                        leg.members.push_back(other.name);") !=
               std::string::npos);
 }
 
@@ -672,6 +775,8 @@ int main()
     TheStopClaimsLikeTheReset();
     TheHeadWalksTheFamilyTrainerByTrainer();
     AClassSpellIsALearnToo();
+    ALegIsForAMemberWhoIsThere();
+    ABagErrandWalksFirst();
     ATrainingArrivalWaitKeepsLateMembersOwed();
     ItNeverTakesTheRunsTurn();
     ItIsBounded();

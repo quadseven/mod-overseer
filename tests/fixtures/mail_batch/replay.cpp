@@ -19,10 +19,17 @@ time_t ReplayTime(time_t*) { return clockNow; }
 struct PlayerbotAI
 {
     bool stay = true;
+    bool grind = true;
+    bool HasStrategy(std::string const& strategy, int) const
+    {
+        return strategy == "stay" ? stay : strategy == "grind" && grind;
+    }
     void ChangeStrategy(std::string const& strategy, int)
     {
-        if (strategy == "-stay")
-            stay = false;
+        if (strategy == "-stay" || strategy == "+stay")
+            stay = strategy[0] == '+';
+        if (strategy == "-grind" || strategy == "+grind")
+            grind = strategy[0] == '+';
     }
 };
 struct Player
@@ -49,6 +56,7 @@ struct HoldRecord
     bool removedMount = false;
     unsigned retaken = 0;
     std::string hearthRefusal;
+    OverseerDecisions::WalkLegLease legLease;
 };
 std::map<std::string, HoldRecord> holds;
 auto& HoldsInForce() { return holds; }
@@ -60,6 +68,7 @@ std::map<std::string, unsigned> _guildDeathSpotCeilings;
 std::map<std::string, std::string> _guildDeathSpotRefusal;
 std::set<std::string> _guildDeathSpotKeptOut;
 
+#error "Inject LEASE from the production adapter"
 #error "Inject RELEASE from the production adapter"
 #error "Inject ARRIVAL from the production adapter"
 #error "Inject EXPIRY from the production adapter"
@@ -99,8 +108,12 @@ void Check(bool condition, char const* message)
 
 int main()
 {
+    // It arrives on a leg, which has the hold's own stay and grind off (#2023).
     holds[worker.GetName()] = {MAIL_WALK_HOLD_VERB};
+    holds[worker.GetName()].legLease = {true, true};
+    worker.ai.stay = worker.ai.grind = false;
     HoldAtTheMailbox(&worker, worker.GetName());
+    Check(worker.ai.stay && worker.ai.grind, "arrival hands back what the leg had off");
     time_t const deadline = holds.at(worker.GetName()).until;
     Check(deadline == 100 + OverseerDecisions::MAIL_WALK_LINGER_SECONDS,
           "arrival establishes the bounded mailbox linger");
@@ -131,6 +144,19 @@ int main()
     clockNow = deadline;
     ReleaseExpiredHolds();
     Check(holds.empty() && !worker.ai.stay, "the normal sweep releases the visit at its ceiling");
+
+    // A walk lifted in the middle of a leg: grind comes back, and a stay that
+    // somebody else put there meanwhile is not taken.
+    holds[worker.GetName()] = {MAIL_WALK_HOLD_VERB, clockNow + 30};
+    holds[worker.GetName()].legLease = {true, true};
+    worker.ai.stay = worker.ai.grind = false;
+    ReleaseHold(worker.GetName(), &worker, "a fight");
+    Check(!worker.ai.stay && worker.ai.grind, "a walk lifted on its leg leaves no stay behind");
+    holds[worker.GetName()] = {MAIL_WALK_HOLD_VERB, clockNow + 30};
+    holds[worker.GetName()].legLease = {true, false};
+    worker.ai.stay = true;
+    ReleaseHold(worker.GetName(), &worker, "a fight");
+    Check(worker.ai.stay, "a stay somebody else put there during the leg is left");
 
     holds[worker.GetName()] = {"conjure", clockNow + 30};
     worker.ai.stay = true;
