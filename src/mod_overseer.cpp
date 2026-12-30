@@ -27663,7 +27663,8 @@ private:
         OverseerDecisions::RouteLegLimits const first = RouteLimitsFor(state);
         OverseerDecisions::RouteCursor tried = state.routeCursor;
         OverseerDecisions::RouteAim const refused = OverseerDecisions::RouteLegStep(
-            tried, state.route, bot->GetPositionX(), bot->GetPositionY(), first);
+            tried, state.route, bot->GetPositionX(), bot->GetPositionY(), first,
+            bot->GetPositionZ());
         // An index no route has, when this poll's own aim came back empty.
         uint32 lastIndex = refused.hasAim ? refused.index
                                           : static_cast<uint32>(state.route.size());
@@ -27672,7 +27673,8 @@ private:
         {
             OverseerDecisions::RouteCursor copy = state.routeCursor;
             OverseerDecisions::RouteAim const aim = OverseerDecisions::RouteLegStep(
-                copy, state.route, bot->GetPositionX(), bot->GetPositionY(), limits);
+                copy, state.route, bot->GetPositionX(), bot->GetPositionY(), limits,
+                bot->GetPositionZ());
             // The same waypoint as the one just refused would be refused again.
             if (!aim.hasAim || aim.index == lastIndex)
                 continue;
@@ -27924,7 +27926,7 @@ private:
 
             OverseerDecisions::RouteAim const aim = OverseerDecisions::RouteLegStep(
                 state.routeCursor, state.route, bot->GetPositionX(),
-                bot->GetPositionY(), RouteLimitsFor(state));
+                bot->GetPositionY(), RouteLimitsFor(state), bot->GetPositionZ());
             if (!aim.hasAim)
             {
                 // Walked, or nothing left to offer. THE ROUTE IS DROPPED RATHER
