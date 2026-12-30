@@ -99,6 +99,24 @@ void CombatStillRefusesReturnWalk()
               std::string(step.why) == MailWalkRefusal::InCombat);
 }
 
+void LoneSeatDeathCountSurvivesEndRaidSeatWalks()
+{
+    RaidSeatWalkMemo memo;
+    NoteRaidSeatStart(memo);
+    NoteRaidSeatEnd(memo, false, true, 100000);
+    NoteRaidSeatAssembleEnds(memo);
+    Check("first death is preserved across EndRaidSeatWalks", memo.deaths == 1);
+    NoteRaidSeatStart(memo);
+    NoteRaidSeatEnd(memo, false, true, 100500);
+    NoteRaidSeatAssembleEnds(memo);
+    Check("second death is preserved across EndRaidSeatWalks", memo.deaths == 2);
+    RaidSeatWayFacts facts;
+    facts.onDoorMap = true;
+    facts.now = 101000;
+    Check("two deaths stop further return walks",
+          DecideRaidSeatWay(facts, memo).way == RaidSeatWay::GivenUp);
+}
+
 void AdapterWiresGuildSeatReturnToDoor()
 {
     std::string const text = Read("src/mod_overseer.cpp");
@@ -130,8 +148,20 @@ void AdapterWiresGuildSeatReturnToDoor()
           Has(drive, "if (run.phase != RaidRunPhase::Assemble && !run.seatsToDoor)"));
 
     std::string const endWalks = Body(text, "    void EndRaidSeatWalks(");
-    Check("EndRaidSeatWalks clears guildReturnSince",
-          Has(endWalks, "run.guildReturnSince.clear();"));
+    Check("EndRaidSeatWalks keeps guildReturnSince during inside phases",
+          Has(endWalks, "if (!inside)") && Has(endWalks, "run.guildReturnSince.clear();"));
+    std::size_t const deadNote = endWalks.find("D::NoteRaidSeatEnd(memo, false, true, now);");
+    std::size_t const cancelWalk = endWalks.find("EndRaidSeatWalk(name, why);");
+    std::size_t const resetMemo = endWalks.find("D::NoteRaidSeatAssembleEnds(memo);");
+    Check("EndRaidSeatWalks counts a dead under-way walker before cancelling and resetting",
+          Has(endWalks, "if (RaidSeatWalkUnderWay(name))") &&
+              Has(endWalks, "if (member && !member->IsAlive())") &&
+              deadNote != std::string::npos && cancelWalk != std::string::npos &&
+              resetMemo != std::string::npos && deadNote < cancelWalk &&
+              cancelWalk < resetMemo);
+    std::string const releaseRun = Body(text, "    bool ReleaseRaidRun(");
+    Check("ReleaseRaidRun clears guildReturnSince when the run ends",
+          Has(releaseRun, "run.guildReturnSince.clear();"));
 }
 }  // namespace
 
@@ -140,6 +170,7 @@ int main()
     FollowerWallOpensForInsideReturnPhases();
     LivingGuildSeatReturnWindowMatchesGhosts();
     CombatStillRefusesReturnWalk();
+    LoneSeatDeathCountSurvivesEndRaidSeatWalks();
     AdapterWiresGuildSeatReturnToDoor();
     if (failures == 0)
         std::printf("ok\n");

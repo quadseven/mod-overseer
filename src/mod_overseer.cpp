@@ -62319,6 +62319,8 @@ private:
             _travelAims.Release(name, "the raid order ended");
         run.seatsWalking.clear();
         EndRaidSeatWalks(run, "the raid order ended");
+        run.guildReturnSince.clear();
+        run.guildReturnExpiredSaid.clear();
         ReleaseStayedSeats(run);
         run.stoneRowSource.clear();
         run.stoneRowTarget.clear();
@@ -63369,16 +63371,34 @@ private:
     }
 
     // ASSEMBLE (or inside return) is over for this run, whatever ended it.
+    // While the raid stays inside (HOLD, CLEAR or RECOVER), keep each seat's
+    // return clock so a lone returning seat dying cannot reset its 15-minute
+    // window, and count a death if its walk was still under way when this poll
+    // beat RaidSeatWalkEnded.
     void EndRaidSeatWalks(RaidRunState& run, char const* why)
     {
-        run.guildReturnSince.clear();
-        run.guildReturnExpiredSaid.clear();
+        namespace D = OverseerDecisions;
+        bool const inside = run.phase == D::RaidRunPhase::Hold ||
+                            run.phase == D::RaidRunPhase::Clear ||
+                            run.phase == D::RaidRunPhase::Recover;
+        if (!inside)
+        {
+            run.guildReturnSince.clear();
+            run.guildReturnExpiredSaid.clear();
+        }
         if (!run.guildSeatsOut)
             return;
+        int64_t const now = static_cast<int64_t>(std::time(nullptr));
         for (auto& [name, memo] : run.guildSeats)
         {
+            if (RaidSeatWalkUnderWay(name))
+            {
+                Player const* const member = ObjectAccessor::FindPlayerByName(name);
+                if (member && !member->IsAlive())
+                    D::NoteRaidSeatEnd(memo, false, true, now);
+            }
             EndRaidSeatWalk(name, why);
-            OverseerDecisions::NoteRaidSeatAssembleEnds(memo);
+            D::NoteRaidSeatAssembleEnds(memo);
         }
         run.guildSeatsOut = false;
         run.seatsComingAt = 0;
