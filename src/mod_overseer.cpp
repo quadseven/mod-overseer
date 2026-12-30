@@ -35601,7 +35601,13 @@ private:
                 pursuit.heldStill = HeldStill(name) || HeldAfterRevival(name);
                 pursuit.mounted = bot->IsMounted() || bot->IsInFlight();
                 pursuit.alive = bot->IsAlive();
-                if (OverseerDecisions::TankMayPursue(pursuit))
+                // Drop Rend, Disarm, Taunt and Shield Bash whenever the warrior
+                // is out of melee reach in the open world (#967). The chase
+                // below stays TankMayPursue's: a hold, a mount or no victim
+                // withholds the feet and used to leave the strategy on.
+                bool const dropSpells =
+                    OverseerDecisions::WarriorTankDropsMeleeSpells(pursuit);
+                if (dropSpells)
                 {
                     if (!suppressed)
                     {
@@ -35610,6 +35616,16 @@ private:
                         if (!StrategyPresent(botAI, StrategyItem{tankStrategy, true}))
                             _tankPursuitSuppressed.insert(name);
                     }
+                }
+                else if (suppressed)
+                {
+                    std::string const change = "+" + tankStrategy;
+                    botAI->ChangeStrategy(change.c_str(), BOT_STATE_COMBAT);
+                    if (StrategyPresent(botAI, StrategyItem{tankStrategy, true}))
+                        _tankPursuitSuppressed.erase(name);
+                }
+                if (OverseerDecisions::TankMayPursue(pursuit))
+                {
                     // Once per fight, not once per poll: the set is cleared
                     // above on the first poll that finds it out of combat.
                     if (_tankPursuitSaid.insert(name).second)
@@ -35623,13 +35639,6 @@ private:
                 }
                 else
                 {
-                    if (suppressed)
-                    {
-                        std::string const change = "+" + tankStrategy;
-                        botAI->ChangeStrategy(change.c_str(), BOT_STATE_COMBAT);
-                        if (StrategyPresent(botAI, StrategyItem{tankStrategy, true}))
-                            _tankPursuitSuppressed.erase(name);
-                    }
                     std::string const withheld =
                         OverseerDecisions::TankPursuitWithheld(pursuit);
                     if (!withheld.empty() && _tankPursuitWithheldSaid.insert(name).second)
