@@ -76523,6 +76523,9 @@ private:
                 facts.activeQuestItems.push_back(quest->GetSrcItemId());
         }
 
+        facts.holderLevel = holder->GetLevel();
+        facts.holderRaceMask = holder->getRaceMask();
+        facts.holderClassMask = holder->getClassMask();
         facts.startQuest = proto->StartQuest;
         if (proto->StartQuest)
         {
@@ -76532,6 +76535,9 @@ private:
                 facts.startQuestRewarded = holder->GetQuestRewardStatus(proto->StartQuest);
                 // msg=false: asked, not attempted; nothing is sent anywhere.
                 facts.startQuestTakeable = holder->CanTakeQuest(starts, false);
+                facts.startQuestLevel = starts->GetQuestLevel();
+                facts.startQuestAllowableRaces = starts->GetAllowableRaces();
+                facts.startQuestRequiredClasses = starts->GetRequiredClasses();
             }
         }
         return facts;
@@ -76876,8 +76882,9 @@ private:
         facts.nonEmptyBag = item->IsNotEmptyBag();
         facts.noUserDestroy = proto->HasFlag(ITEM_FLAG_NO_USER_DESTROY);
         facts.beingLooted = holder->GetLootGUID() == itemGuid;
-        facts.questHold = OverseerDecisions::QuestItemStillNeeded(
-            itemEntry, QuestItemFactsFor(holder, proto));
+        OverseerDecisions::QuestItemHolderFacts const questFacts = QuestItemFactsFor(holder, proto);
+        facts.questHold = OverseerDecisions::QuestItemStillNeeded(itemEntry, questFacts);
+        facts.starterReleasable = OverseerDecisions::StarterReleasableForDestroy(questFacts);
 
         std::ostringstream itemJson;
         itemJson << ",\"item\":{\"guid\":" << itemGuid.GetCounter()
