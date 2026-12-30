@@ -8631,6 +8631,34 @@ GearRole GearRoleForSeat(int classId, std::string const& seatRole);
 
 // The duty word the site writes for the raid's main tank.
 constexpr char const* RAID_DUTY_MAIN_TANK = "main tank";
+// And the one for each of its other tanks.
+constexpr char const* RAID_DUTY_OFF_TANK = "off tank";
+
+// WHICH SEATS CARRY THE RAID ASSISTANT MARK. mod-playerbots counts a raid's
+// assist tanks with the raid assistants first (PlayerbotAI::IsAssistTankOfIndex),
+// and its boss tactics hand the first and second add to the first and second of
+// them, so the mark puts the lineup's off tanks ahead of any other tank. The core
+// keeps one main tank and one main assist to a raid, but any number of
+// assistants.
+struct RaidAssistantSlot
+{
+    std::string name;
+    bool assistant{false}; // carries the mark now
+    bool mainTank{false};  // the raid's head, who carries the main tank mark
+};
+
+struct RaidOffTankMarks
+{
+    std::vector<std::string> give;
+    std::vector<std::string> take;
+};
+
+// `offTanks` are the names this raid's own lineup gives the off tank duty, and
+// `marked` the ones this run gave the mark. A mark the run did not give is left
+// alone, and the main tank never gets one.
+RaidOffTankMarks PlanRaidOffTankMarks(std::set<std::string> const& offTanks,
+                                      std::set<std::string> const& marked,
+                                      std::vector<RaidAssistantSlot> const& slots);
 
 // IS THIS CANDIDATE THE MAIN TANK the loot council gears first? In a raid whose
 // seats name one (`raidNamesMainTank`), the one whose seat word is "main tank",
@@ -22943,7 +22971,7 @@ struct RaidRunStep
     bool knockHead{false};    // and the head, who goes last
     bool release{false};      // the order ended: let go of the aim and the raid
     // -- inside (#640) --
-    bool prepare{false};      // HOLD: mark the head main tank, apply the raid strategy
+    bool prepare{false};      // HOLD: mark the tanks, apply the raid strategy
     bool armClear{false};     // CLEAR: the dungeon brain may be armed on this raid map
     bool standDown{false};    // leaving CLEAR: tell the brain to let go, once
     bool releaseDead{false};  // RECOVER: release every raid member lying dead inside

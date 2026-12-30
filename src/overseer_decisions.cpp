@@ -7421,7 +7421,7 @@ char const* GearRoleName(GearRole role)
 
 GearRole GearRoleForSeat(int classId, std::string const& seatRole)
 {
-    if (seatRole == "tank" || seatRole == RAID_DUTY_MAIN_TANK || seatRole == "off tank")
+    if (seatRole == "tank" || seatRole == RAID_DUTY_MAIN_TANK || seatRole == RAID_DUTY_OFF_TANK)
         return GearRole::Tank;
     if (seatRole == "healer")
         return GearRole::Healer;
@@ -7461,6 +7461,22 @@ bool LootMainTank(bool inFamily, bool tank, bool isHead, std::string const& seat
     if (raidNamesMainTank)
         return seatWord == RAID_DUTY_MAIN_TANK;
     return inFamily && tank && isHead;
+}
+
+RaidOffTankMarks PlanRaidOffTankMarks(std::set<std::string> const& offTanks,
+                                      std::set<std::string> const& marked,
+                                      std::vector<RaidAssistantSlot> const& slots)
+{
+    RaidOffTankMarks marks;
+    for (RaidAssistantSlot const& slot : slots)
+    {
+        bool const wanted = !slot.mainTank && offTanks.count(slot.name) != 0;
+        if (wanted && !slot.assistant)
+            marks.give.push_back(slot.name);
+        else if (!wanted && slot.assistant && marked.count(slot.name) != 0)
+            marks.take.push_back(slot.name);
+    }
+    return marks;
 }
 
 std::string ClassWord(int classId)

@@ -24420,16 +24420,21 @@ private:
     // (2026_09_24_03_overseer_raid_seat_duty.sql) and the row carries one, and
     // the seat's role (tank, healer, dps) otherwise.
     SchemaColumns _raidSeatDutyColumn{SchemaColumns::Unknown};
+    bool RaidSeatDutyPresent()
+    {
+        if (_raidSeatDutyColumn == SchemaColumns::Unknown)
+            _raidSeatDutyColumn = SchemaHasColumns("overseer_raid_seat", "'duty'", 1)
+                                      ? SchemaColumns::Present
+                                      : SchemaColumns::Absent;
+        return _raidSeatDutyColumn == SchemaColumns::Present;
+    }
+
     std::map<std::string, std::string> LoadSeatRoles(std::string const& family)
     {
         std::map<std::string, std::string> roles;
         if (!RaidSeatsPresent())
             return roles;
-        if (_raidSeatDutyColumn == SchemaColumns::Unknown)
-            _raidSeatDutyColumn = SchemaHasColumns("overseer_raid_seat", "'duty'", 1)
-                                      ? SchemaColumns::Present
-                                      : SchemaColumns::Absent;
-        bool const duty = _raidSeatDutyColumn == SchemaColumns::Present;
+        bool const duty = RaidSeatDutyPresent();
         QueryResult result = CharacterDatabase.Query(
             duty ? "SELECT name, role, duty FROM overseer_raid_seat WHERE family = '{}'"
                  : "SELECT name, role, '' FROM overseer_raid_seat WHERE family = '{}'",
@@ -62074,6 +62079,8 @@ private:
         unsigned regroups{0};
         unsigned skips{0};
         bool mainTankMarked{false};
+        // The off tanks this run made raid assistants (MarkRaidOffTanks).
+        std::set<std::string> offTanksMarked;
         // The instance script's encounters, DONE and in all, as last read.
         unsigned bossesDone{0};
         unsigned bossesTotal{0};
@@ -63002,6 +63009,64 @@ private:
             return true;
         }
         return false;
+    }
+
+    // The names one ordered raid's lineup gives the off tank duty; empty on a
+    // realm whose seats carry no duty.
+    std::set<std::string> LoadRaidOffTanks(std::string const& family, std::string const& keyword)
+    {
+        std::set<std::string> offTanks;
+        if (!RaidSeatsPresent() || !RaidSeatDutyPresent())
+            return offTanks;
+        QueryResult result = CharacterDatabase.Query(
+            "SELECT name FROM overseer_raid_seat "
+            "WHERE family = '{}' AND keyword = '{}' AND duty = '{}'",
+            Esc(family), Esc(keyword), OverseerDecisions::RAID_DUTY_OFF_TANK);
+        if (!result)
+            return offTanks;
+        do
+            offTanks.insert(result->Fetch()[0].Get<std::string>());
+        while (result->NextRow());
+        return offTanks;
+    }
+
+    // THE LINEUP'S OFF TANKS ARE RAID ASSISTANTS, by the same core call as the
+    // main tank's mark (PlanRaidOffTankMarks has the why). A seat that lost the
+    // duty loses the mark this run gave it. The marks live in the group's member
+    // slots, as the main tank's does, so ReleaseRaidRun's Disband ends them all.
+    static void MarkRaidOffTanks(std::string const& family, Group* group, Player* head,
+                                 std::set<std::string> const& offTanks, RaidRunState& run)
+    {
+        if (!group || !head || !group->isRaidGroup())
+            return;
+        std::vector<OverseerDecisions::RaidAssistantSlot> slots;
+        std::map<std::string, ObjectGuid> guids;
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        {
+            slots.push_back({slot.name, (slot.flags & MEMBER_FLAG_ASSISTANT) != 0,
+                             slot.guid == head->GetGUID()});
+            guids[slot.name] = slot.guid;
+        }
+        OverseerDecisions::RaidOffTankMarks const marks =
+            OverseerDecisions::PlanRaidOffTankMarks(offTanks, run.offTanksMarked, slots);
+        for (std::string const& name : marks.give)
+        {
+            group->SetGroupMemberFlag(guids[name], true, MEMBER_FLAG_ASSISTANT);
+            run.offTanksMarked.insert(name);
+            LOG_INFO("module.overseer",
+                     "overseer: raid run for family '{}' made off tank '{}' a raid assistant, "
+                     "so the raid's tactics count him before any other tank",
+                     family, name);
+        }
+        for (std::string const& name : marks.take)
+        {
+            group->SetGroupMemberFlag(guids[name], false, MEMBER_FLAG_ASSISTANT);
+            run.offTanksMarked.erase(name);
+            LOG_INFO("module.overseer",
+                     "overseer: raid run for family '{}' took the raid assistant mark from "
+                     "'{}', who is no off tank of this raid now",
+                     family, name);
+        }
     }
 
     // EVERY RAID MEMBER INSIDE CARRIES THE DOOR'S FIGHT STRATEGY. mod-playerbots
@@ -64812,6 +64877,8 @@ private:
                              "raid, so the dungeon brain elects him to lead the clear",
                              roster.family, head->GetName());
                 run.mainTankMarked = true;
+                MarkRaidOffTanks(roster.family, group, head,
+                                 LoadRaidOffTanks(roster.family, keyword), run);
                 unsigned const applied = ApplyRaidFightStrategy(group, door);
                 if (applied || !run.preparedSaid)
                 {
