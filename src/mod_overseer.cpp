@@ -29381,6 +29381,24 @@ private:
     // the member is then a stranded one like any other. In memory, so a restart
     // ends every leave.
     std::map<std::string, time_t> _errandLeaves;
+
+    // Only a follower of a family in individual mode has a leader's map to be
+    // away from, and a mode that lets it.
+    bool MayHaveALeave(Player* who)
+    {
+        return !LeadsItsParty(who) && !FamilyOfCharacter(who->GetName()).empty() &&
+               sConfigMgr->GetOption<bool>("Overseer.Individual.Enable", false, false);
+    }
+
+    void GiveLeave(std::string const& name, time_t from, unsigned minutes)
+    {
+        _errandLeaves[name] = from + time_t(minutes) * 60;
+        LOG_INFO("module.overseer",
+                 "overseer: '{}' is on leave for {} minutes - its leader does not wait for "
+                 "it and it is not brought back before that, unless its family is linked "
+                 "for a dungeon or a raid (#4431)",
+                 name, minutes);
+    }
     // The aim each member landed on while walking alone, kept until the
     // column changes, so a landed aim that its writer never clears is not
     // walked again when the landing ceiling lapses.
@@ -32875,7 +32893,7 @@ private:
                 {
                     facts.leaveSecondsLeft = OverseerDecisions::LeaveSecondsLeft(
                         leave->second, std::time(nullptr), facts.familyLinked,
-                        facts.sameMapAsLeader, CrossingAlone(name));
+                        facts.sameMapAsLeader, CrossingAlone(name) || LeaveCastUnderWay(name));
                     if (!facts.leaveSecondsLeft)
                     {
                         LOG_INFO("module.overseer",
@@ -59628,9 +59646,7 @@ private:
         bool const leave = request.leaveMinutes != 0;
         facts.campaignArmed =
             InAFamilyCampaign(name, !leave) || FamilyCrossing(FamilyOfCharacter(name));
-        facts.leaveRefused =
-            leave && (LeadsItsParty(who) || FamilyOfCharacter(name).empty() ||
-                      !sConfigMgr->GetOption<bool>("Overseer.Individual.Enable", false, false));
+        facts.leaveRefused = leave && !MayHaveALeave(who);
         facts.crossingsUnderWay = CrossJobsUnderWay();
         facts.atOnce = CrossAtOnce();
         facts.originMap = who->GetMapId();
@@ -59692,14 +59708,7 @@ private:
         }
         _loneCrossings[name] = started;
         if (leave)
-        {
-            _errandLeaves[name] = started.jobStart + time_t(request.leaveMinutes) * 60;
-            LOG_INFO("module.overseer",
-                     "overseer: '{}' is on leave for {} minutes - its leader does not wait for "
-                     "it and it is not brought back before that, unless its family is linked "
-                     "for a dungeon or a raid (#4431)",
-                     name, request.leaveMinutes);
-        }
+            GiveLeave(name, started.jobStart, request.leaveMinutes);
         LOG_INFO("module.overseer",
                  "overseer: cross-to-map {} - '{}' sets out from map {} for {}{}; up to {}s{}",
                  id, name, who->GetMapId(),
@@ -74872,7 +74881,7 @@ private:
                 detail = DoLearnRecipe(player, command, status, rowResult,
                                        _pendingLearns, id);
             else if (kind == "cast")
-                detail = DoCast(player, command, status, rowResult, _pendingCasts, id);
+                detail = DoCastOnLeave(player, command, status, rowResult, id);
             else if (kind == "guild" && OverseerDecisions::IsBattlegroundQueueRow(command))
                 // A MEMBER QUEUES A BATTLEGROUND (wow-overseer#589), on
                 // kind='guild' and routed on the first word like the finder
@@ -87749,6 +87758,7 @@ private:
         uint32 id{0};
         std::string targetName;
         CastEvidence ev;
+        bool onLeave{false};  // the row named a leave (wow-overseer#4431)
     };
 
     // CASTS WAITING OUT THEIR OWN CAST. World thread only, exactly like
@@ -87873,6 +87883,59 @@ private:
             count = spell->ReagentCount[i];
             return;
         }
+    }
+
+    // A CAST THAT MAY NAME A LEAVE (wow-overseer#4431). The leave begins with the
+    // cast and not with the landing: the module brings a member back as soon as it
+    // stands on another map than its leader. ResolveCastChecks takes it away again
+    // when the cast did not move the caster.
+    char const* DoCastOnLeave(Player* who, std::string const& command, char const*& status,
+                              std::string& out, uint32 id)
+    {
+        namespace Refusal = OverseerDecisions::CastRefusal;
+        unsigned const minutes = OverseerDecisions::ParseCastRequest(command).leaveMinutes;
+        std::string const name = who->GetName();
+        if (minutes)
+        {
+            char const* const wall =
+                !MayHaveALeave(who) ? Refusal::NoLeave
+                : InAFamilyCampaign(name, false) || FamilyCrossing(FamilyOfCharacter(name))
+                    ? Refusal::LeaveCampaign
+                    : "";
+            if (*wall)
+            {
+                CastEvidence ev;
+                ev.character = name;
+                ev.request = command;
+                out = CastJson(ev, "refused", wall);
+                return wall;
+            }
+        }
+        std::size_t const before = _pendingCasts.size();
+        char const* const detail = DoCast(who, command, status, out, _pendingCasts, id);
+        if (minutes && _pendingCasts.size() > before)
+        {
+            _pendingCasts.back().onLeave = true;
+            GiveLeave(name, std::time(nullptr), minutes);
+        }
+        return detail;
+    }
+
+    bool LeaveCastUnderWay(std::string const& name) const
+    {
+        for (CastCheck const& check : _pendingCasts)
+            if (check.onLeave && check.targetName == name)
+                return true;
+        return false;
+    }
+
+    void EndCastLeave(CastCheck const& check)
+    {
+        if (!check.onLeave || _errandLeaves.erase(check.targetName) == 0)
+            return;
+        LOG_INFO("module.overseer",
+                 "overseer: '{}' is no longer on leave - cast {} did not move it (#4431)",
+                 check.targetName, check.id);
     }
 
     static char const* DoCast(Player* who, std::string const& command, char const*& status,
@@ -88287,6 +88350,7 @@ private:
                 // character nothing is holding any more (#335).
                 ReleaseHold(check.targetName, bot,
                             "the character left the world mid-cast", "cast");
+                EndCastLeave(check);
                 WriteCommandRow(check.id,
                                 "error",
                                 gone,
@@ -88388,6 +88452,8 @@ private:
             ReleaseHold(check.targetName, bot, "the cast row ended", "cast");
 
             check.ev.verdict = JudgeCast(read);
+            if (check.ev.verdict != CastOutcome::Moved)
+                EndCastLeave(check);
 
             char const* status = "error";
             char const* detail = "";

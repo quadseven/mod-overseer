@@ -167,8 +167,23 @@ int main()
           "a member on leave is asked for each poll, also with an empty column (#4431)");
     std::string const cross = Body(text, "    char const* DoCrossToMap(");
     Check(Before(cross, "InAFamilyCampaign(name, !leave)", "D::CrossGate(facts)") &&
-              Before(cross, "D::CrossGate(facts)", "_errandLeaves[name] = "),
+              Before(cross, "D::CrossGate(facts)",
+                     "GiveLeave(name, started.jobStart, request.leaveMinutes);"),
           "a leave starts only with a crossing the gate let through (#4431)");
+    std::string const cast = Body(text, "    char const* DoCastOnLeave(");
+    Check(Before(cast, "!MayHaveALeave(who) ? Refusal::NoLeave", "DoCast(who, command") &&
+              Before(cast, "InAFamilyCampaign(name, false) || FamilyCrossing(",
+                     "DoCast(who, command"),
+          "a cast on leave is refused before the packet (#4431)");
+    Check(Before(cast, "if (minutes && _pendingCasts.size() > before)", "GiveLeave(name,"),
+          "a leave starts only with a cast that went out (#4431)");
+    Check(refresh.find("CrossingAlone(name) || LeaveCastUnderWay(name)") != std::string::npos,
+          "a leave outlives the cast that still stands on its leader's map (#4431)");
+    std::string const judged = Body(text, "    void ResolveCastChecks(");
+    Check(judged.find("if (check.ev.verdict != CastOutcome::Moved)\n"
+                      "                EndCastLeave(check);") != std::string::npos &&
+              Before(judged, "EndCastLeave(check);", "check.ev.verdict = JudgeCast(read);"),
+          "a cast that moved nobody, and a caster that is gone, end the leave (#4431)");
     std::string const flight = Body(text, "    bool ConsiderFlight(");
     Check(flight.find("if (WalksItsOwnErrand(name))") != std::string::npos,
           "no flight is taken on an errand of its own");

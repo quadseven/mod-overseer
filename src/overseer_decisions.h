@@ -9449,7 +9449,7 @@ constexpr char DESTROY_STARTER_CAPABILITY[] = "starter";
 constexpr char STONE_STANDER_CAPABILITY[] = "stone";
 
 // The value of the `crossing_leave` build fact when this binary takes
-// `leave:<minutes>` on a `cross-to-map` row (wow-overseer#4431).
+// `leave:<minutes>` on a `cross-to-map` row and on a `cast` row (wow-overseer#4431).
 constexpr char CROSSING_LEAVE_CAPABILITY[] = "leave";
 
 // The value of the `fly_eye` build fact when this binary carries `fly-eye
@@ -20934,6 +20934,11 @@ bool TownTripMemberAccepted(TownNeed const& after);
 //     <spell id>                 cast it on the caster itself
 //     <spell id> on:self         the same thing, said out loud
 //     <spell id> on:<name>       cast it at a named character
+//     <spell id> leave:<minutes> cast it on the caster itself, and a follower of
+//                                a family in individual mode may stay away from
+//                                its leader's map this long (wow-overseer#4431):
+//                                a druid's teleport to its trainer's glade. The
+//                                leave ends with a cast that did not move it.
 //
 // THE HOLE THIS FILLS. Nothing in this module could make a character cast a
 // spell. `kind='bot'` looked like it could and never was: it is the queue's
@@ -20982,6 +20987,7 @@ struct CastRequest
     uint32_t spellId{0};
     CastTargetKind target{CastTargetKind::Self};
     std::string targetName;  // empty unless target is Named
+    unsigned leaveMinutes{0};  // `leave:<minutes>`, 0 for no such word
     // THE REFUSAL LITERAL WHEN ok IS FALSE, and a pointer into the table below
     // rather than a copy of it. The executor puts this straight into the row's
     // `detail`, where the retry table keys on it, so a parser sentence that was
@@ -20992,7 +20998,8 @@ struct CastRequest
 };
 
 // Whitespace-tolerant, otherwise literal. The first word is the spell id and
-// must be digits; an optional second word is `on:self` or `on:<name>`. Anything
+// must be digits; an optional second word is `on:self`, `on:<name>` or
+// `leave:<minutes>` (1 to CROSS_LEAVE_MAX_MINUTES). Anything
 // else is refused with a sentence that says what the grammar is, because a
 // parser that shrugs is the thing this verb was built to stop doing.
 CastRequest ParseCastRequest(std::string const& command);
@@ -21097,6 +21104,11 @@ constexpr char const* NotInWorld = "character is not in the world";
 // engine to change. Costs this family nothing; every character it steers is a
 // bot.
 constexpr char const* NoBotAI = "character has no bot AI to acknowledge the cast";
+// The three of `leave:<minutes>` (wow-overseer#4431).
+constexpr char const* BadLeave = "a cast leave is leave:<minutes, 1 to 90>";
+constexpr char const* NoLeave = "a leave is for a follower of a family in individual mode";
+constexpr char const* LeaveCampaign =
+    "the family of the character has a dungeon or raid job, so it has no leave";
 // HandleCastSpellOpcode's first branch, and it returns with no feedback of any
 // kind (SpellHandler.cpp:394). Asked here so a mind-controlled character gets a
 // reason rather than a window and a `nothing`.

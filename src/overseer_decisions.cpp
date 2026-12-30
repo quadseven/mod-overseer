@@ -17468,6 +17468,24 @@ bool LooksLikeACharacterName(std::string const& name)
 }
 }  // namespace
 
+namespace
+{
+// "leave:" then 1 to CROSS_LEAVE_MAX_MINUTES.
+bool CrossLeaveWord(std::string const& word, unsigned& minutes)
+{
+    if (word.compare(0, 6, "leave:") != 0)
+        return false;
+    std::string const digits = word.substr(6);
+    if (digits.empty() || digits.size() > 2 ||
+        digits.find_first_not_of("0123456789") != std::string::npos)
+        return false;
+    minutes = 0;
+    for (char c : digits)
+        minutes = minutes * 10 + static_cast<unsigned>(c - '0');
+    return minutes >= 1 && minutes <= CROSS_LEAVE_MAX_MINUTES;
+}
+}  // namespace
+
 CastRequest ParseCastRequest(std::string const& command)
 {
     CastRequest request;
@@ -17521,6 +17539,16 @@ CastRequest ParseCastRequest(std::string const& command)
     if (words.size() == 2)
     {
         std::string const& second = words[1];
+        if (second.compare(0, 6, "leave:") == 0)
+        {
+            request.ok = CrossLeaveWord(second, request.leaveMinutes);
+            if (!request.ok)
+            {
+                request.leaveMinutes = 0;
+                request.error = CastRefusal::BadLeave;
+            }
+            return request;
+        }
         std::string const prefix = "on:";
         if (second.size() <= prefix.size() || second.compare(0, prefix.size(), prefix) != 0)
         {
@@ -17640,7 +17668,8 @@ TownRetry CastRefusalRetry(std::string const& detail)
         || detail == CastRefusal::Passive || detail == CastRefusal::NoBotAI
         || detail == CastRefusal::NoSpellId || detail == CastRefusal::NotANumber
         || detail == CastRefusal::SpellIdTooBig || detail == CastRefusal::BadTarget
-        || detail == CastRefusal::BadTargetName)
+        || detail == CastRefusal::BadTargetName || detail == CastRefusal::BadLeave
+        || detail == CastRefusal::NoLeave)
         return TownRetry::Never;
 
     // ELSEWHERE. Being somewhere else, or having been somewhere else, is what
@@ -30006,21 +30035,6 @@ bool CrossMapWord(std::string const& word, std::uint32_t& map)
     for (char c : digits)
         map = map * 10 + static_cast<std::uint32_t>(c - '0');
     return true;
-}
-
-// "leave:" then 1 to CROSS_LEAVE_MAX_MINUTES.
-bool CrossLeaveWord(std::string const& word, unsigned& minutes)
-{
-    if (word.compare(0, 6, "leave:") != 0)
-        return false;
-    std::string const digits = word.substr(6);
-    if (digits.empty() || digits.size() > 2 ||
-        digits.find_first_not_of("0123456789") != std::string::npos)
-        return false;
-    minutes = 0;
-    for (char c : digits)
-        minutes = minutes * 10 + static_cast<unsigned>(c - '0');
-    return minutes >= 1 && minutes <= CROSS_LEAVE_MAX_MINUTES;
 }
 
 // "x:" or "y:" then an optionally negative decimal of at most nine characters.
