@@ -19525,10 +19525,11 @@ GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
     return byRoster;
 }
 
-RaidAtDoorCount CountRaidMemberAtDoor(bool alive, bool atStaging, GearRole duty, bool isHead)
+RaidAtDoorCount CountRaidMemberAtDoor(bool alive, bool ghostGoingIn, bool atStaging,
+                                      GearRole duty, bool isHead)
 {
     RaidAtDoorCount count;
-    if (!alive || !atStaging)
+    if ((!alive && !ghostGoingIn) || !atStaging)
         return count;
     count.seats = 1;
     count.head = isHead;

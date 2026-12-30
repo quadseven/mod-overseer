@@ -63957,11 +63957,13 @@ private:
                             GearRoleFor(member->getClass(),
                                         specIt == quorumSpecs.end() ? uint8(255)
                                                                     : specIt->second));
-                        // A corpse or a ghost at the staging point is not a seat,
-                        // and does not fill a tank or healer (#1950).
+                        // A corpse at the staging point is not a seat, and does not
+                        // fill a tank or healer (#1950). A ghost whose corpse is
+                        // inside is one: stepping through raises it.
                         OverseerDecisions::RaidAtDoorCount const counted =
                             OverseerDecisions::CountRaidMemberAtDoor(
-                                member->IsAlive(), true, duty, member == head);
+                                member->IsAlive(), RaidGhostOf(member, door), true, duty,
+                                member == head);
                         facts.assembled += counted.seats;
                         facts.assembledTanks += counted.tanks;
                         facts.assembledHealers += counted.healers;
