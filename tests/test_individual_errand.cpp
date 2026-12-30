@@ -229,6 +229,18 @@ int main()
               "on the way to the boat it is still on its leader's map");
         Check(LeaveSecondsLeft(1600, 1000, false, true, false) == 0,
               "back on its leader's map, or never sailed: it follows again");
+
+        // A DRUID'S TELEPORT WITH ITS LEADER ON KALIMDOR ALREADY: while the cast
+        // stands the leave holds, and at the landing it is on its leader's map.
+        // The leave is over and it follows like any other. An errand of its own
+        // would keep it away, and nothing here asks for its stone.
+        IndividualErrandFacts landed = Walking();
+        landed.ownAim.clear();
+        landed.sameMapAsLeader = true;
+        landed.leaveSecondsLeft = LeaveSecondsLeft(1600, 1000, false, true, true);
+        Check(IndividualErrandSteers(landed), "the cast is under way: the leave holds");
+        landed.leaveSecondsLeft = LeaveSecondsLeft(1600, 1000, false, true, false);
+        Check(!IndividualErrandSteers(landed), "it has landed beside its leader: it follows");
     }
 
     // --- the switch gates the whole set ----------------------------------------
