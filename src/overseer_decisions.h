@@ -9224,6 +9224,15 @@ struct QuestItemHolderFacts
     bool startQuestExists{false};    // the core has a template for it
     bool startQuestRewarded{false};  // Player::GetQuestRewardStatus
     bool startQuestTakeable{false};  // Player::CanTakeQuest(quest, false)
+    // Pure holder/starter facts read alongside startQuest so DestroyRefusal
+    // can judge `allow:starter` without a world (#2034). Zero defaults fail
+    // closed.
+    uint32_t holderLevel{0};                // Player::GetLevel
+    uint32_t holderRaceMask{0};             // Player::getRaceMask
+    uint32_t holderClassMask{0};            // Player::getClassMask
+    int32_t startQuestLevel{0};             // Quest::GetQuestLevel (<= 0 scales; never grey)
+    uint32_t startQuestAllowableRaces{0};   // Quest::GetAllowableRaces (0 = all)
+    uint32_t startQuestRequiredClasses{0};  // Quest::GetRequiredClasses (0 = all)
 };
 
 enum class QuestItemHold
@@ -9234,6 +9243,13 @@ enum class QuestItemHold
 };
 
 QuestItemHold QuestItemStillNeeded(uint32_t entry, QuestItemHolderFacts const& facts);
+
+// Whether an AvailableStarter stack may be released under an explicit
+// `allow:starter` destroy row (#2034): true only when the starter quest exists
+// and either the holder's race or class can never take it, or the quest is
+// non-class, has QuestLevel > 0, and is grey for the holder
+// (<= GreyLevel(holderLevel)). Zero/unread holder facts fail closed.
+bool StarterReleasableForDestroy(QuestItemHolderFacts const& facts);
 
 // The word the result JSON carries: "released", "active quest",
 // "available starter".
@@ -9303,7 +9319,16 @@ struct DestroySpec
     // `allow:grey`: a Poor (grey) item destroyed to make bag room inside a
     // run. It lifts the sell-price and quest walls for a grey only.
     bool allowGrey{false};
+    // `allow:starter`: releases QuestItemHold::AvailableStarter only when
+    // StarterReleasableForDestroy says the starter quest is grey for the
+    // holder or unusable by their race or class (#2034). ActiveQuest stays a
+    // wall always, as do price, quality, bound-gear and stack walls.
+    bool allowStarter{false};
 };
+
+// The value of the `destroy_starter` build fact when this binary supports
+// `allow:starter` on `destroy` rows (#2034).
+constexpr char DESTROY_STARTER_CAPABILITY[] = "starter";
 
 DestroySpec ParseDestroySpec(std::string const& command);
 
@@ -9320,6 +9345,7 @@ struct DestroyFacts
     bool noUserDestroy{false};
     bool beingLooted{false};
     QuestItemHold questHold{QuestItemHold::Released};
+    bool starterReleasable{false};
 };
 
 // The refusal literal, or "" when the destroy may go ahead.

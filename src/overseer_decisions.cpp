@@ -2112,6 +2112,10 @@ std::vector<BuildFact> BuildReport(std::string const& coreVersion,
     // those rows only while this fact reads "trade", so a world without the
     // verb is never sent a row it would answer as a malformed trade.
     facts.push_back(BuildFact{"enchant_for", ENCHANT_FOR_CAPABILITY, SOURCE_COMPILED});
+    // EXPLICIT QUEST-STARTER DESTROY (`destroy ... allow:starter`, #2034): the
+    // bridge writes `allow:starter` only while this fact reads "starter", so a
+    // world without it is never sent a row it would refuse as malformed.
+    facts.push_back(BuildFact{"destroy_starter", DESTROY_STARTER_CAPABILITY, SOURCE_COMPILED});
     return facts;
 }
 
@@ -8180,6 +8184,30 @@ QuestItemHold QuestItemStillNeeded(uint32_t entry, QuestItemHolderFacts const& f
     return QuestItemHold::Released;
 }
 
+bool StarterReleasableForDestroy(QuestItemHolderFacts const& facts)
+{
+    if (facts.startQuest == 0 || !facts.startQuestExists)
+        return false;
+
+    // Wrong race or wrong class: this holder can never take the quest.
+    // Fail closed when the holder's mask was not read (0).
+    if (facts.startQuestAllowableRaces != 0 && facts.holderRaceMask != 0 &&
+        (facts.startQuestAllowableRaces & facts.holderRaceMask) == 0)
+        return true;
+    if (facts.startQuestRequiredClasses != 0 && facts.holderClassMask != 0 &&
+        (facts.startQuestRequiredClasses & facts.holderClassMask) == 0)
+        return true;
+
+    // Grey for the holder: quest level > 0 (scaling quests carry -1 or 0 and
+    // are never grey), holder level read (> 0), not a class quest for a holder
+    // whose class can take it (#1996), and at or below the core's gray level.
+    if (facts.holderLevel == 0 || facts.startQuestLevel <= 0)
+        return false;
+    if (facts.startQuestRequiredClasses != 0)
+        return false;
+    return static_cast<uint32_t>(facts.startQuestLevel) <= GreyLevel(facts.holderLevel);
+}
+
 char const* QuestItemHoldWord(QuestItemHold hold)
 {
     switch (hold)
@@ -8284,7 +8312,7 @@ DestroySpec ParseDestroySpec(std::string const& command)
 {
     DestroySpec spec;
     std::vector<std::string> const words = DestroyWords(command);
-    if (words.size() < 3 || words.size() > 5 || words[0] != "destroy")
+    if (words.size() < 3 || words.size() > 7 || words[0] != "destroy")
         return spec;
 
     uint32_t guid = 0;
@@ -8297,6 +8325,7 @@ DestroySpec ParseDestroySpec(std::string const& command)
     bool allowBound = false;
     bool allowQuality = false;
     bool allowGrey = false;
+    bool allowStarter = false;
     for (size_t i = 3; i < words.size(); ++i)
     {
         if (words[i] == "allow:bound" && !allowBound)
@@ -8305,6 +8334,8 @@ DestroySpec ParseDestroySpec(std::string const& command)
             allowQuality = true;
         else if (words[i] == "allow:grey" && !allowGrey)
             allowGrey = true;
+        else if (words[i] == "allow:starter" && !allowStarter)
+            allowStarter = true;
         else
             return spec;
     }
@@ -8315,6 +8346,7 @@ DestroySpec ParseDestroySpec(std::string const& command)
     spec.allowBound = allowBound;
     spec.allowQuality = allowQuality;
     spec.allowGrey = allowGrey;
+    spec.allowStarter = allowStarter;
     return spec;
 }
 
@@ -8334,7 +8366,14 @@ char const* DestroyRefusal(DestroySpec const& spec, DestroyFacts const& facts)
     // walks out for bag room loses the run. The quest check does not block it
     // either: a Poor item is never a quest objective. Every other wall stands.
     bool const greyRoom = spec.allowGrey && facts.quality == 0;
-    if (!greyRoom && facts.questHold != QuestItemHold::Released)
+    // AN EXPLICIT STARTER RELEASE (`allow:starter`, #2034): lifts the quest
+    // wall for AvailableStarter only when the core says the starter quest is
+    // grey for the holder or unusable by their race or class. ActiveQuest
+    // stays a wall always, and price, quality, bound-gear and stack walls stay.
+    bool const starterRelease =
+        spec.allowStarter && facts.questHold == QuestItemHold::AvailableStarter &&
+        facts.starterReleasable;
+    if (!greyRoom && !starterRelease && facts.questHold != QuestItemHold::Released)
         return R::Quest;
     if (!greyRoom && facts.sellPrice > 0)
         return R::HasPrice;
