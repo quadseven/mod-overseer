@@ -71140,6 +71140,9 @@ private:
         // When a questing family's trip first waited for the head's quest
         // objective; 0 when it is not waiting (TRAINING_TRIP_QUEST_HOLD_SECONDS).
         time_t questHeldSince{0};
+        // When the stop first left the column to a town errand while bag room
+        // held the family; 0 when it is not waiting.
+        time_t bagErrandSince{0};
     };
     // One roster row as the training stop reads it.
     struct TrainingStopRosterRow
@@ -71257,6 +71260,10 @@ private:
                 facts.questHeldSeconds =
                     static_cast<uint32>(std::max<time_t>(0, now - stop.questHeldSince));
 
+            if (stop.bagErrandSince)
+                facts.bagErrandSeconds =
+                    static_cast<uint32>(std::max<time_t>(0, now - stop.bagErrandSince));
+
             // THE HEAD FIRST when he has a learn of his own, then the others by
             // name, which is the order PickTrainingStopLeg walks them in.
             std::stable_sort(rows.begin(), rows.end(), [](Row const& a, Row const& b) {
@@ -71339,6 +71346,8 @@ private:
             OverseerDecisions::TrainingStopLeg const pick =
                 OverseerDecisions::PickTrainingStopLeg(facts, members);
             KeepTripClocks(stop, pick.step, now, FamilyLevels(rows));
+            stop.bagErrandSince = static_cast<time_t>(OverseerDecisions::TrainingStopBagErrandSince(
+                stop.bagErrandSince, now, pick.step, facts));
             if (OverseerDecisions::TrainingStopEnds(pick.step, stop.openedAt != 0))
             {
                 stop.restSeconds = OverseerDecisions::TrainingStopRestSeconds(pick.step);
@@ -71375,6 +71384,7 @@ private:
                 if (opening)
                     stop.openedAt = now;
                 stop.questHeldSince = 0;
+                stop.bagErrandSince = 0;
                 stop.walked.insert(member.name);
                 stop.saidAny = false;
                 TrainingStopLegState leg;

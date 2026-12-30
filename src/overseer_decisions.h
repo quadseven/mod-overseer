@@ -28642,6 +28642,13 @@ constexpr uint32_t TRAINING_STOP_RUN_HOLD_SECONDS = 20 * 60;
 // following (FOLLOW_CATCH_UP_YARDS in mod_overseer.cpp, held equal there).
 constexpr float TRAINING_STOP_TOGETHER_YARDS = 500.f;
 
+// HOW LONG A TOWN ERRAND KEEPS THE COLUMN WHILE BAG ROOM HOLDS THE FAMILY, from
+// the first poll the stop yielded to it. That errand is what makes the room.
+// Bounded, because a stop that waited for an empty column without end never had
+// a turn (2026-09-29): as long as one stop may run, like the wait for a quest
+// objective.
+constexpr uint32_t TRAINING_STOP_BAG_ERRAND_SECONDS = 15 * 60;
+
 struct TrainingStopMember
 {
     std::string name;
@@ -28687,6 +28694,9 @@ struct TrainingStopFacts
     // auctioneer errand's, and a stop that waited for an empty column never had
     // a turn (2026-09-29).
     bool columnPreemptible{false};
+    // How long the stop has yielded to such an errand while bag room holds the
+    // family (TrainingStopBagErrandSince).
+    uint32_t bagErrandSeconds{0};
     // How long the last stop asked to rest (TrainingStopRestSeconds).
     uint32_t restSeconds{TRAINING_STOP_REST_SECONDS};
     // Seconds since this stop's first leg, or 0 when no stop is open.
@@ -28737,6 +28747,15 @@ float TrainingStopReach(TrainingStopFacts const& facts);
 // member use cannot hold the stop.
 TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
                                     std::vector<TrainingStopMember> const& members);
+
+// Does the stop leave the column to a town errand it could take, because bag
+// room holds the family: for TRAINING_STOP_BAG_ERRAND_SECONDS.
+bool TrainingStopYieldsToBagErrand(TrainingStopFacts const& facts);
+
+// When that wait began, after a poll that answered `step`, or 0 when there is
+// none. A leg that claims the column ends it too, which the caller writes.
+std::int64_t TrainingStopBagErrandSince(std::int64_t since, std::int64_t now, TrainingStopStep step,
+                                        TrainingStopFacts const& facts);
 
 // Is a leg's result a failure to try again: the member's trainer offered
 // spells (`offered` > 0) and none was learned, with tries left in this stop.

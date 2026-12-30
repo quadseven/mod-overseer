@@ -24725,6 +24725,22 @@ float TrainingStopReach(TrainingStopFacts const& facts)
     return facts.campaignArmed ? TRAINING_STOP_YARDS : TRAINING_TRIP_YARDS;
 }
 
+bool TrainingStopYieldsToBagErrand(TrainingStopFacts const& facts)
+{
+    return facts.head.bagBlocked && !facts.columnFree && facts.columnPreemptible &&
+           facts.bagErrandSeconds < TRAINING_STOP_BAG_ERRAND_SECONDS;
+}
+
+std::int64_t TrainingStopBagErrandSince(std::int64_t since, std::int64_t now, TrainingStopStep step,
+                                        TrainingStopFacts const& facts)
+{
+    if (!facts.head.bagBlocked)
+        return 0;
+    if (since)
+        return since;
+    return step == TrainingStopStep::ColumnTaken && TrainingStopYieldsToBagErrand(facts) ? now : 0;
+}
+
 TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
                                     std::vector<TrainingStopMember> const& members)
 {
@@ -24799,8 +24815,8 @@ TrainingStopLeg PickTrainingStopLeg(TrainingStopFacts const& facts,
         leg.step = TrainingStopStep::QuestObjectiveOpen;
         return leg;
     }
-    leg.step = facts.columnFree || facts.columnPreemptible ? TrainingStopStep::Walk
-                                                             : TrainingStopStep::ColumnTaken;
+    bool const mayTake = facts.columnPreemptible && !TrainingStopYieldsToBagErrand(facts);
+    leg.step = facts.columnFree || mayTake ? TrainingStopStep::Walk : TrainingStopStep::ColumnTaken;
     return leg;
 }
 

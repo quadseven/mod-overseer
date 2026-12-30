@@ -314,6 +314,51 @@ void ALegIsForAMemberWhoIsThere()
           !OverseerDecisions::TrainingStopMemberIsThere(TrainingStopMember{}));
 }
 
+// BAG ROOM FIRST. While the family is held for bag room the town errand on the
+// column is what makes the room, so the stop lets it walk. Bounded: a stop that
+// waited for an empty column without end never had a turn (2026-09-29).
+void ABagErrandWalksFirst()
+{
+    TrainingStopFacts held = HeldInTown();
+    held.columnFree = false;
+    held.columnPreemptible = true;
+    Check("an errand of a family held for bag room is not taken",
+          PickTrainingStopLeg(held, Horde()).step == TrainingStopStep::ColumnTaken);
+    held.bagErrandSeconds = OverseerDecisions::TRAINING_STOP_BAG_ERRAND_SECONDS - 1;
+    Check("for the length of its wait",
+          PickTrainingStopLeg(held, Horde()).step == TrainingStopStep::ColumnTaken);
+    held.bagErrandSeconds = OverseerDecisions::TRAINING_STOP_BAG_ERRAND_SECONDS;
+    Check("and no longer, so errands without end cannot keep the spells",
+          PickTrainingStopLeg(held, Horde()).step == TrainingStopStep::Walk);
+
+    held.bagErrandSeconds = 0;
+    held.columnFree = true;
+    Check("a free column is the stop's as before",
+          PickTrainingStopLeg(held, Horde()).step == TrainingStopStep::Walk);
+    held.columnFree = false;
+    held.columnPreemptible = false;
+    Check("an aim that is no town errand does not start the wait",
+          !OverseerDecisions::TrainingStopYieldsToBagErrand(held));
+
+    // The wait's clock.
+    held.columnPreemptible = true;
+    auto const since = [&held](std::int64_t was, std::int64_t now, TrainingStopStep step) {
+        return OverseerDecisions::TrainingStopBagErrandSince(was, now, step, held);
+    };
+    Check("it starts at the first poll that yielded",
+          since(0, 1000, TrainingStopStep::ColumnTaken) == 1000);
+    Check("and is kept while the stop goes on yielding",
+          since(1000, 1060, TrainingStopStep::ColumnTaken) == 1000);
+    Check("a stop that rests in between does not start it anew",
+          since(1000, 1500, TrainingStopStep::Resting) == 1000);
+    held.bagErrandSeconds = OverseerDecisions::TRAINING_STOP_BAG_ERRAND_SECONDS + 60;
+    Check("nor does a wait that ran out before the stop could walk",
+          since(1000, 1960, TrainingStopStep::Resting) == 1000);
+    held.head.bagBlocked = false;
+    Check("it ends with the hold for bag room",
+          since(1000, 1960, TrainingStopStep::ColumnTaken) == 0);
+}
+
 void ATrainingArrivalWaitKeepsLateMembersOwed()
 {
     uint32_t const limit = OverseerDecisions::TRAINING_STOP_REACH_POLLS;
@@ -448,6 +493,7 @@ void ItIsBounded()
     Check("a taken column waits",
           PickTrainingStopLeg(taken, Horde()).step == TrainingStopStep::ColumnTaken);
     taken.columnPreemptible = true;
+    taken.head.bagBlocked = false;
     Check("unless the bridge's town errand holds it, and the stop takes it",
           PickTrainingStopLeg(taken, Horde()).step == TrainingStopStep::Walk);
     Check("without ending the stop", !TrainingStopEnds(TrainingStopStep::ColumnTaken, true));
@@ -539,6 +585,12 @@ void TheAdapterIsWired()
                       "                    stop.walked.erase(walking->second.forMember);") !=
               std::string::npos);
 
+    Check("the bag errand's wait is counted, kept and ended by a leg that claimed the column",
+          source.find("facts.bagErrandSeconds =") != std::string::npos &&
+              source.find("stop.bagErrandSince = static_cast<time_t>("
+                          "OverseerDecisions::TrainingStopBagErrandSince(") != std::string::npos &&
+              source.find("stop.questHeldSince = 0;\n                stop.bagErrandSince = 0;") !=
+                  std::string::npos);
     Check("the stop reads whether the column holds a town errand it may take",
           source.find("facts.columnPreemptible =") != std::string::npos &&
               source.find("OverseerDecisions::TrainingStopMayPreempt(column)") != std::string::npos);
@@ -724,6 +776,7 @@ int main()
     TheHeadWalksTheFamilyTrainerByTrainer();
     AClassSpellIsALearnToo();
     ALegIsForAMemberWhoIsThere();
+    ABagErrandWalksFirst();
     ATrainingArrivalWaitKeepsLateMembersOwed();
     ItNeverTakesTheRunsTurn();
     ItIsBounded();
