@@ -7216,6 +7216,9 @@ public:
         // one bad leg says so once and not on every poll it is walked.
         std::uint64_t strayReportedSerial{0};
         long strayReportedIndex{-1};
+        // The point of the route the walker has a whole path to, kept between
+        // polls. See OverseerDecisions::FurthestWholeRoadAim.
+        OverseerDecisions::WholeRoadMemory wholeRoad{};
     };
 
     // Never zero, which RouteMark reserves for "no route". World thread only,
@@ -27930,7 +27933,7 @@ private:
     // empty, which is every leg that was not a route point to begin with.
     static bool RetreatAlongRoute(Player* bot, WorldPosition const& want,
                                   TravelAimBook::TravelState const& state,
-                                  WorldPosition& step)
+                                  WorldPosition& step, char const** how = nullptr)
     {
         if (state.route.empty())
             return false;
@@ -27954,10 +27957,51 @@ private:
                 continue;
             lastIndex = aim.index;
             if (GroundedStep(bot, WorldPosition(want.GetMapId(), aim.x, aim.y, aim.z),
-                             step))
+                             step, how))
                 return true;
         }
         return false;
+    }
+
+    // THE STEP OF A WALK ON A SURVEYED ROAD, `leg` being the point RouteLeg
+    // gave. The furthest point with a whole path comes first: a path that is not
+    // finished ends on the nearest ground the search reached, which over a pass
+    // is a ledge. See OverseerDecisions::FurthestWholeRoadAim. Without one the
+    // walk goes on by the older rules, and says once for a place which of them
+    // carried it. Only on open ground: an instance has rules of its own.
+    static bool RoadStep(Player* bot, WorldPosition const& want, WorldPosition const& leg,
+                         TravelAimBook::TravelState& state, std::string const& name,
+                         WorldPosition& step)
+    {
+        bool const surveyed = state.routeAimIndex >= 0 && !state.route.empty() &&
+                              !state.routeIsMeasured && !bot->GetMap()->Instanceable();
+        if (surveyed)
+        {
+            OverseerDecisions::WholeRoadAim const whole = OverseerDecisions::FurthestWholeRoadAim(
+                state.wholeRoad, state.routeSerial, state.routeCursor, state.route,
+                bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                RouteLimitsFor(state), [bot](OverseerDecisions::RoutePoint const& point) {
+                    return StockPathWalks(bot, point.x, point.y, point.z);
+                });
+            if (whole.found)
+            {
+                OverseerDecisions::RoutePoint const& to = state.route[whole.index];
+                step = WorldPosition(want.GetMapId(), to.x, to.y, to.z);
+                return true;
+            }
+        }
+        char const* how = "nothing";
+        bool const stepped = GroundedStep(bot, leg, step, &how) ||
+                             RetreatAlongRoute(bot, want, state, step, &how);
+        if (surveyed && OverseerDecisions::SayNoWholeRoadPath(
+                            state.wholeRoad, state.routeSerial, bot->GetPositionX(),
+                            bot->GetPositionY()))
+            LOG_INFO("module.overseer",
+                     "overseer: '{}' has no whole path to any point of its road ahead from "
+                     "{:.0f},{:.0f},{:.0f} on map {}, at point {} of {} - it is carried on by {}",
+                     name, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                     bot->GetMapId(), state.routeCursor.at, state.route.size(), how);
+        return stepped;
     }
 
     // THE ROUTE IS PLANNED ONCE PER ERRAND, by whichever asks first: the walk
@@ -28324,8 +28368,15 @@ private:
     // False when every direction was refused, which the caller must read as "do
     // not re-aim this poll" rather than as an error: standing still at the top
     // of a cliff is the correct thing to do.
-    static bool GroundedStep(Player* bot, WorldPosition const& want, WorldPosition& step)
+    static bool GroundedStep(Player* bot, WorldPosition const& want, WorldPosition& step,
+                             char const** how = nullptr)
     {
+        // Which rule gave the step, for the one line RoadStep says about it.
+        auto const by = [how](char const* rule) {
+            if (how)
+                *how = rule;
+            return true;
+        };
         float wx = want.GetPositionX();
         float wy = want.GetPositionY();
         float wz = want.GetPositionZ();
@@ -28355,7 +28406,7 @@ private:
         MoltenCoreWalkwayLegResult const walkway =
             MoltenCoreWalkwayLeg(bot, WorldPosition(want.GetMapId(), wx, wy, wz), step);
         if (walkway == MoltenCoreWalkwayLegResult::Ready)
-            return true;
+            return by("the walkway");
         // Do not fall through to the stock filter after the special route has
         // recognized this walkway aim and refused its physical footing. That
         // would hand the mover the same unsafe destination by another path.
@@ -28366,20 +28417,20 @@ private:
         if (NavmeshRoutes(bot, wx, wy, wz))
         {
             step = WorldPosition(want.GetMapId(), wx, wy, wz);
-            return true;
+            return by("a navmesh path that need not be finished");
         }
 
         // A winding route can exceed the native smoothing buffer even when
         // the destination is nearby. Walk a short, natively checked leg of it.
         if (NavmeshWalkingLeg(bot, WorldPosition(want.GetMapId(), wx, wy, wz), step))
-            return true;
+            return by("the first leg of a longer navmesh path");
 
         // Standing on it already. Nothing to step toward and nothing to check;
         // the arrival branches in DriveTravel are what act on this.
         if (span < 1.0f)
         {
             step = WorldPosition(want.GetMapId(), wx, wy, wz);
-            return true;
+            return by("standing on it");
         }
 
         // NO ROUTE AND NOTHING DRAWN AT LOTHOS (#1573). The five-bearing fan below
@@ -28482,7 +28533,7 @@ private:
             if (!NothingInTheWay(bot, tx, ty, footing))
                 continue;
             step = WorldPosition(want.GetMapId(), tx, ty, footing);
-            return true;
+            return by("a straight step over ground that holds");
         }
         return false;
     }
@@ -35561,8 +35612,7 @@ private:
             // CONE IS DECLARED REFUSED (#592). See RetreatAlongRoute: the cone
             // belongs pointed at the next stretch of the surveyed road, not at a
             // waypoint 250 yards off across a layered city.
-            bool const stepped = moverEntry || GroundedStep(bot, leg, aimAt) ||
-                                 RetreatAlongRoute(bot, pos, state, aimAt);
+            bool const stepped = moverEntry || RoadStep(bot, pos, leg, state, name, aimAt);
             if (!stepped)
             {
                 // WHAT WAS MEASURED, AND NOT WHAT IT FELT LIKE (#312). This
@@ -94163,8 +94213,9 @@ private:
 
         // THE GROUND GUARD, AND FOR A FAR WALK THE ROSTER'S RETREAT ALONG THE
         // ROUTE when the point it aimed at is refused (#592).
-        if (GroundedStep(who, WorldPosition(ev.mapId, aim.x, aim.y, aimZ), step) ||
-            (surveyed && RetreatAlongRoute(who, destination, ev.travel, step)))
+        WorldPosition const toward(ev.mapId, aim.x, aim.y, aimZ);
+        if (surveyed ? RoadStep(who, destination, toward, ev.travel, ev.character, step)
+                     : GroundedStep(who, toward, step))
             return true;
 
         // AND THEN THE NAVMESH'S OWN WAY. A straight leg's aim is a point on
