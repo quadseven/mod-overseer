@@ -2186,6 +2186,9 @@ std::vector<BuildFact> BuildReport(std::string const& coreVersion,
     // seats walk to the stone and click only while this fact reads "stone", so
     // an older world never pulls them off the stone on the next ASSEMBLE poll.
     facts.push_back(BuildFact{"stone_stander", STONE_STANDER_CAPABILITY, SOURCE_COMPILED});
+    // THE EYE OF ACHERUS (`fly-eye quest:`): the bridge writes the row only while
+    // this fact reads "quest".
+    facts.push_back(BuildFact{"fly_eye", FLY_EYE_CAPABILITY, SOURCE_COMPILED});
     return facts;
 }
 
@@ -30454,6 +30457,78 @@ TownRetry QuestUseRefusalRetry(std::string const& detail)
     return TownRetry::Later;
 }
 
+EyeErrand const* EyeErrandFor(std::uint32_t quest)
+{
+    static constexpr EyeErrand DeathComesFromOnHigh{12641, 191609, 28511, 51852,
+                                                    51890, 51859,  52694};
+    return quest == DeathComesFromOnHigh.quest ? &DeathComesFromOnHigh : nullptr;
+}
+
+bool IsFlyEyeRow(std::string const& command)
+{
+    std::vector<std::string> const words = QuestUseWords(command);
+    return !words.empty() && words[0] == FLY_EYE_VERB;
+}
+
+std::uint32_t ParseFlyEye(std::string const& command)
+{
+    std::vector<std::string> const words = QuestUseWords(command);
+    std::uint32_t quest = 0;
+    if (words.size() != 2 || words[0] != FLY_EYE_VERB || !QuestUseKeyed(words[1], "quest", quest))
+        return 0;
+    return quest;
+}
+
+namespace
+{
+
+// The ending these facts call for, or null while the flight goes on.
+char const* EyeEnding(EyeFlightFacts const& facts)
+{
+    namespace R = EyeRefusal;
+    if (facts.buildingsLeft == 0)
+        return "";
+    if (!facts.alive)
+        return R::Died;
+    if (!facts.eyeHeld && facts.eyeSeen)
+        return R::EyeLost;
+    if (!facts.eyeHeld && facts.waitedMs >= EYE_COME_MS)
+        return R::NoEye;
+    if (facts.waitedMs >= EYE_FLIGHT_CEILING_MS)
+        return R::TimedOut;
+    if (facts.siphonsHere >= EYE_SIPHON_TRIES && !facts.eyeChanneling)
+        return R::NoCredit;
+    return nullptr;
+}
+
+}  // namespace
+
+EyeVerdict NextEyeStep(EyeFlightFacts const& facts, char const* endedWith)
+{
+    if (char const* const ending = endedWith ? endedWith : EyeEnding(facts))
+    {
+        if (!facts.eyeHeld || facts.cuts >= EYE_CUT_TRIES)
+            return {EyeStep::End, ending};
+        // The Eye casts one spell at a time, so a recall under its own siphon
+        // would be refused; and a recall that left the Eye out is not repeated.
+        return {facts.recalls || facts.eyeChanneling ? EyeStep::Cut : EyeStep::Recall, ending};
+    }
+    // An unread distance never counts as there, and never sends the Eye off.
+    if (!facts.eyeHeld || !facts.eyeFree || facts.eyeMoving || facts.eyeChanneling ||
+        !(facts.yardsToHover >= 0.0f))
+        return {EyeStep::Wait, ""};
+    return {facts.yardsToHover > EYE_ARRIVE_YARDS ? EyeStep::Fly : EyeStep::Siphon, ""};
+}
+
+TownRetry EyeRetry(std::string const& detail)
+{
+    namespace R = EyeRefusal;
+    if (detail == R::Malformed || detail == R::NoErrand || detail == R::NotInLog ||
+        detail == R::NoMarker)
+        return TownRetry::Never;
+    return QuestUseRefusalRetry(detail);
+}
+
 std::uint32_t ChestOpeningSpell(std::vector<ChestLockCase> const& lock,
                                 std::vector<LockOpener> const& known)
 {
@@ -30912,6 +30987,15 @@ bool SettlesOnTheDeck(DeckSettleFacts const& facts)
     return facts.mapId == DEATH_KNIGHT_START_MAP_ID && facts.deathKnight &&
            facts.onAPaddedLevel && facts.alive && !facts.inCombat && !facts.inFlight &&
            !facts.heldByAnother;
+}
+
+GryphonRider GryphonRiderNow(DeckSettleFacts const& facts, uint32_t waitedMs)
+{
+    if (!facts.alive || facts.mapId != DEATH_KNIGHT_START_MAP_ID)
+        return GryphonRider::Lost;
+    if (!facts.inFlight && facts.onAPaddedLevel)
+        return GryphonRider::Landed;
+    return waitedMs >= GRYPHON_RIDE_CEILING_MS ? GryphonRider::Lost : GryphonRider::Riding;
 }
 
 bool RowLiftsDeckSettle(std::string const& kind)

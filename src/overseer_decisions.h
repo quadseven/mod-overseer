@@ -7463,6 +7463,8 @@ bool IsEnchantForRow(std::string const& command);
 // First word is `use-portal`. A malformed row still reaches the parser.
 bool IsPortalUseRow(std::string const& command);
 bool IsQuestTalkRow(std::string const& command);
+// First word is `fly-eye`. A malformed row still reaches the parser.
+bool IsFlyEyeRow(std::string const& command);
 // First word is one of the two verbs. A malformed row still reaches the
 // parser and is refused in its words.
 bool IsQuestUseRow(std::string const& command);
@@ -9421,6 +9423,10 @@ constexpr char DESTROY_STARTER_CAPABILITY[] = "starter";
 // (#2032 / #2039).
 constexpr char STONE_STANDER_CAPABILITY[] = "stone";
 
+// The value of the `fly_eye` build fact when this binary carries `fly-eye
+// quest:<id>` (wow-overseer#3666).
+constexpr char FLY_EYE_CAPABILITY[] = "quest";
+
 DestroySpec ParseDestroySpec(std::string const& command);
 
 // The world's facts about the named item, as the executor read them.
@@ -9919,6 +9925,116 @@ QuestUseOutcome JudgeQuestUse(QuestUseReadBack const& read);
 
 // "unreadable", "progressed", "spent", "nothing".
 char const* QuestUseOutcomeWord(QuestUseOutcome outcome);
+
+// ------------------------------------------- the Eye of Acherus (kind='quest') --
+//
+// `fly-eye quest:12641` (wow-overseer#3666). "Death Comes From On High" asks a
+// death knight to look at four buildings of New Avalon through the Eye of
+// Acherus. A player clicks the control mechanism, which starts a channel (51852)
+// that summons the Eye and hands it over; flies the Eye to each building; and
+// casts Siphon of Acherus (51859) there. No other order steers a creature the
+// character possesses, so no death knight of the roster ever passed the quest.
+//
+// WHAT IS THE CORE'S. The mechanism's own click, the summon, the Eye's flight
+// down to New Avalon (its SmartAI path), and the credit: 51859 channels for six
+// seconds on the nearest marker creature, then triggers 51858, whose script casts
+// that building's credit. This order only does what the player does: click, move
+// the Eye, press siphon, press recall. No credit is given and nothing is moved
+// by a teleport.
+//
+// THE EYE LIVES AS LONG AS THE CHANNEL, so the character stands still for the
+// whole flight, and every ending takes the Eye back.
+constexpr char const* FLY_EYE_VERB = "fly-eye";
+
+struct EyeErrand
+{
+    std::uint32_t quest;
+    std::uint32_t mechanism;      // the gameobject that starts the channel
+    std::uint32_t eye;            // the creature it hands over
+    std::uint32_t controlSpell;   // the character's channel; without it, no Eye
+    std::uint32_t flightAura;     // on the Eye once its own flight down has ended
+    std::uint32_t siphonSpell;    // cast by the Eye at a building
+    std::uint32_t recallSpell;    // cast by the Eye: ends the channel
+};
+
+// The errand of a quest, or null when no eye serves that quest.
+EyeErrand const* EyeErrandFor(std::uint32_t quest);
+
+// The quest of `fly-eye quest:<id>`; 0 when it does not parse.
+std::uint32_t ParseFlyEye(std::string const& command);
+
+// 51859 reaches 45 yards, needs no line of sight and takes the nearest marker,
+// and the markers stand 170 yards and more from one another. Thirty yards over
+// one, the Eye reaches it and no other, above the roofs and out of the
+// soldiers' sight.
+constexpr float EYE_HOVER_YARDS = 30.0f;
+constexpr float EYE_ARRIVE_YARDS = 5.0f;
+// The Eye comes at once; this is the wait before saying it did not.
+constexpr std::uint32_t EYE_COME_MS = 15000;
+// Its own flight down takes about 30 seconds, then four times a flight of 10
+// and a channel of 6: a good flight ends within two minutes.
+constexpr std::uint32_t EYE_FLIGHT_CEILING_MS = 240000;
+constexpr unsigned EYE_SIPHON_TRIES = 3;
+// After so many cuts the row ends whether the Eye went or not: a row that never
+// ends would hold the character for ever.
+constexpr unsigned EYE_CUT_TRIES = 3;
+
+namespace EyeRefusal
+{
+constexpr char const* Malformed = "malformed fly-eye command";
+constexpr char const* NoErrand = "no eye serves that quest";
+constexpr char const* NotInLog = "quest missing from log or no longer incomplete";
+constexpr char const* NoMarker = "a building of the quest has no marker on this map";
+// Endings.
+constexpr char const* NoEye = "the mechanism gave the character no eye";
+constexpr char const* EyeLost = "the eye was lost before the last building";
+constexpr char const* Died = "the character died while the eye was out";
+constexpr char const* NoCredit = "the siphon earned no credit at a building";
+constexpr char const* TimedOut = "the eye did not finish in time";
+constexpr char const* LeftWorld = "left the world while the eye was out";
+}  // namespace EyeRefusal
+
+struct EyeFlightFacts
+{
+    bool alive{true};
+    bool eyeHeld{false};       // the character's charm is the Eye
+    bool eyeSeen{false};       // it was, at some poll of this flight
+    bool eyeFree{false};       // its own flight down is over and it is not rooted
+    bool eyeMoving{false};
+    bool eyeChanneling{false};
+    unsigned buildingsLeft{0};
+    float yardsToHover{-1.0f};  // from the Eye to its next place; negative is unread
+    unsigned siphonsHere{0};    // siphons begun at the building that is next
+    unsigned recalls{0};        // recalls already cast
+    unsigned cuts{0};           // times the channel's aura was dropped
+    std::uint32_t waitedMs{0};
+};
+
+enum class EyeStep
+{
+    Wait,
+    Fly,     // send the Eye over the next building
+    Siphon,  // it is there and still: cast
+    Recall,  // the flight is over: the Eye casts its own recall
+    Cut,     // the recall did not take it: drop the channel's aura, as it does
+    End,     // no Eye is out, or nothing takes it back: write the row
+};
+
+struct EyeVerdict
+{
+    EyeStep step{EyeStep::Wait};
+    // For Recall, Cut and End: "" when every building was seen, otherwise the
+    // EyeRefusal the flight ends with.
+    char const* ending{""};
+};
+
+// `endedWith` is the ending an earlier poll decided on, or null: once a flight
+// is ending it stays so, and only the taking back of the Eye is left.
+EyeVerdict NextEyeStep(EyeFlightFacts const& facts, char const* endedWith);
+
+// Never: a malformed row, a quest with no eye or not in the log, a map without
+// the markers. Everything else is worth another flight.
+TownRetry EyeRetry(std::string const& detail);
 
 // ------------------------------------------------------------ repair (#18) --
 //
@@ -34018,6 +34134,21 @@ struct DeckSettleFacts
 
 // Is the character held to settle where its row left it?
 bool SettlesOnTheDeck(DeckSettleFacts const& facts);
+
+// A KNIGHT THE GRYPHON BROUGHT UP SETTLES TOO (wow-overseer#3666). The class walk
+// ends at the click, before the flight, so nothing held the rider where it landed
+// and it wandered off the deck before its next order. So the click is remembered,
+// and each poll asks this until the rider stands on a deck or the wait is over.
+constexpr uint32_t GRYPHON_RIDE_CEILING_MS = 180000;
+
+enum class GryphonRider
+{
+    Riding,  // still in the air, or not yet on a deck: ask again
+    Landed,  // settle it
+    Lost,    // it never came to a deck, died, or left the map
+};
+
+GryphonRider GryphonRiderNow(DeckSettleFacts const& facts, uint32_t waitedMs);
 
 // Does the next row of this kind for the character lift its settle? Every kind
 // that acts does. A `probe` reads and a `chat` line speaks; neither moves it.
