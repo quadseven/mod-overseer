@@ -107,34 +107,35 @@ void AMarkTheRunDidNotGiveStays()
     Check("an assistant somebody else named is left alone", marks.take.empty());
 }
 
+// Reads the adapter's source for its calls; the core is not here to run them.
 void TheAdapterMarksThem()
 {
     std::string const text = Read("src/mod_overseer.cpp");
     Check("mod_overseer.cpp is readable", !text.empty());
 
     std::string const load = Body(text, "    std::set<std::string> LoadRaidOffTanks(");
-    Check("the names come from this raid's own rows",
+    Check("the source reads this raid's own rows",
           Has(load, "WHERE family = '{}' AND keyword = '{}' AND duty = '{}'"));
-    Check("a realm without the duty column is not asked for it",
+    Check("the source asks whether the duty column is there",
           Has(load, "RaidSeatDutyPresent()"));
 
     std::string const mark = Body(text, "    static void MarkRaidOffTanks(");
-    Check("the mark is the raid assistant's",
+    Check("the source has the call that sets the raid assistant flag",
           Has(mark, "SetGroupMemberFlag(guids[name], true, MEMBER_FLAG_ASSISTANT)"));
-    Check("and is taken back the same way",
+    Check("the source has the call that clears the raid assistant flag",
           Has(mark, "SetGroupMemberFlag(guids[name], false, MEMBER_FLAG_ASSISTANT)"));
-    Check("the unique main assist is not used", !Has(text, "MEMBER_FLAG_MAINASSIST"));
+    Check("the source never names the unique main assist flag", !Has(text, "MEMBER_FLAG_MAINASSIST"));
 
     std::string const drive = Body(text, "    void DriveRaidRun()");
     std::size_t const prepare = drive.find("if (step.prepare && group");
     std::size_t const mainTank = drive.find("MarkRaidMainTank(group, head)", prepare);
     std::size_t const offTanks = drive.find("MarkRaidOffTanks(roster.family, group, head,", prepare);
-    Check("HOLD marks them after the main tank",
+    Check("in the source HOLD calls the marking after the main tank's",
           prepare != std::string::npos && mainTank != std::string::npos &&
               offTanks != std::string::npos && mainTank < offTanks);
 
     // Group::Disband drops the member slots the marks live in.
-    Check("the release disbands the raid that carries the marks",
+    Check("the source of the release disbands the raid group",
           Has(Body(text, "    bool ReleaseRaidRun("), "group->Disband();"));
 }
 } // namespace
