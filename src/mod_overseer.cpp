@@ -28823,12 +28823,18 @@ private:
                 auto const& path = flight->GetPath();
                 facts.node = flight->GetCurrentNode();
                 facts.nodes = path.size();
-                // A node of another map is no place to fly on to from here.
-                facts.flightDrives =
+                // On a node of another map there is nothing to tell from here.
+                bool const nodeHere =
                     facts.node < facts.nodes && path[facts.node]->mapid == bot->GetMapId();
                 facts.lastNodeOnThisMap =
-                    facts.node + 1 < facts.nodes &&
+                    nodeHere && facts.node + 1 < facts.nodes &&
                     path[facts.node + 1]->mapid != path[facts.node]->mapid;
+                // The core's own test for a crossing. Without it the same answer
+                // means a landing, and here that is one in the air.
+                TaxiNodesEntry const* const next =
+                    sTaxiNodesStore.LookupEntry(bot->m_taxi.GetTaxiDestination());
+                bool const coreCrosses = next && next->map_id != bot->GetMapId();
+                facts.flightDrives = nodeHere && (!facts.lastNodeOnThisMap || coreCrosses);
             }
 
             std::string const& name = bot->GetName();
@@ -28866,16 +28872,14 @@ private:
                          name, bot->GetMapId(), now - clock.since, facts.node, facts.nodes);
                 clock.since = now;
                 ++clock.tries;
-                // WorldSession::HandleMoveSplineDoneOpcode, far teleport case.
-                flight->SetCurrentNodeAfterTeleport();
-                TaxiPathNodeEntry const* const node =
-                    flight->GetPath()[flight->GetCurrentNode()];
-                flight->SkipCurrentNode();
-                // natural-only: the next node of the taxi path it paid for and is flying, in the
-                // step the core takes there for every player; it stays in flight and lands
-                // where that path ends.
-                bot->TeleportTo(node->mapid, node->x, node->y, node->z,
-                                bot->GetOrientation(), TELE_TO_NOT_LEAVE_TAXI);
+                // What its client would say, written by the core's own writer: the
+                // path is done. The core judges it and goes on as for every player.
+                WorldPacket done(CMSG_MOVE_SPLINE_DONE);
+                MovementInfo movement = bot->m_movementInfo;
+                movement.guid = bot->GetGUID();
+                bot->GetSession()->WriteMovementInfo(&done, &movement);
+                done << bot->movespline->GetId();
+                bot->GetSession()->HandleMoveSplineDoneOpcode(done);
             }
             standing[name] = clock;
         }

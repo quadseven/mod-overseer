@@ -10736,7 +10736,7 @@ struct StandingFlightFacts
     bool inFlight = false;
     bool teleporting = false;
     bool splineEnded = false;       // its movement is over and it still flies
-    bool flightDrives = false;      // it is the movement on top, at a node of this map
+    bool flightDrives = false;      // on top, at a node of this map, and the core agrees
     std::uint32_t node = 0;         // of its taxi path, and how many there are
     std::uint32_t nodes = 0;
     bool lastNodeOnThisMap = false; // the next node lies on another map
@@ -10746,7 +10746,7 @@ enum class StandingFlightStep : std::uint8_t
 {
     Leave,  // it moves, it is no flight, or its next node is on this map
     Wait,   // it stands, not yet for long enough
-    Cross,  // over the border to the next node, as the core does for a client
+    Cross,  // tell the core that the path is done, as a client does
     GiveUp, // nothing of its own to go on with: said once
 };
 

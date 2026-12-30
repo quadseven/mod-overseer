@@ -92,12 +92,17 @@ int main()
     if (from != std::string::npos)
     {
         std::string const drive = source.substr(from, source.find("\n    }\n", from) - from);
-        auto const after = drive.find("flight->SetCurrentNodeAfterTeleport();");
-        auto const skip = drive.find("flight->SkipCurrentNode();");
-        auto const port = drive.find("TELE_TO_NOT_LEAVE_TAXI");
-        Check("it crosses in the core's own order",
-              after != std::string::npos && after < skip && skip < port &&
-                  port != std::string::npos);
+        auto const written = drive.find("WriteMovementInfo(&done, &movement);");
+        auto const counter = drive.find("done << bot->movespline->GetId();");
+        auto const told = drive.find("HandleMoveSplineDoneOpcode(done);");
+        Check("the core is told what a client tells it, in the order it reads",
+              written != std::string::npos && written < counter && counter < told &&
+                  told != std::string::npos);
+        Check("nothing here moves the character itself",
+              drive.find("TeleportTo(") == std::string::npos);
+        Check("the core's own test for a crossing stands in front",
+              drive.find("next && next->map_id != bot->GetMapId()") != std::string::npos &&
+                  drive.find("(!facts.lastNodeOnThisMap || coreCrosses)") != std::string::npos);
         Check("a character with a client is not touched",
               drive.find("SteerableAI(entry.second)") != std::string::npos);
         Check("the roster poll calls it",
