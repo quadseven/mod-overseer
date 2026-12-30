@@ -25915,14 +25915,15 @@ GuildFinderRequest ParseGuildFinderRequest(std::string const& command, std::stri
         return out;
     }
     std::size_t const five = 2 + (GUILD_FINDER_GROUP_SIZE - 1);
-    // Optional pug and carry name pairs follow the five seats.
+    // Optional pug, carry and stay name pairs follow the five seats.
     if (words.size() < five || (words.size() - five) % 2 != 0)
     {
         out.error = GuildFinderRefusal::Malformed;
         return out;
     }
     for (std::size_t i = five; i < words.size(); i += 2)
-        if (words[i] != GUILD_FINDER_PUG_WORD && words[i] != "carry")
+        if (words[i] != GUILD_FINDER_PUG_WORD && words[i] != "carry" &&
+            words[i] != GUILD_FINDER_STAY_WORD)
         {
             out.error = GuildFinderRefusal::Malformed;
             return out;
@@ -25963,6 +25964,7 @@ GuildFinderRequest ParseGuildFinderRequest(std::string const& command, std::stri
         seen.push_back(lower);
     }
     std::vector<std::string> pugsSeen;
+    std::vector<std::string> staySeen;
     for (std::size_t i = five + 1; i < words.size(); i += 2)
     {
         if (!IsCharacterName(words[i]))
@@ -25973,8 +25975,10 @@ GuildFinderRequest ParseGuildFinderRequest(std::string const& command, std::stri
         std::string const lower = LowerName(words[i]);
         if (std::find(seen.begin(), seen.end(), lower) == seen.end())
         {
-            out.error = words[i - 1] == "carry" ? GuildFinderRefusal::Malformed
-                                                : GuildFinderRefusal::PugNotInGroup;
+            // A pug outside the five is named as that. A carry or a stay of
+            // somebody the row does not seat is not a row.
+            out.error = words[i - 1] == GUILD_FINDER_PUG_WORD ? GuildFinderRefusal::PugNotInGroup
+                                                             : GuildFinderRefusal::Malformed;
             return out;
         }
         if (words[i - 1] == "carry")
@@ -25985,6 +25989,17 @@ GuildFinderRequest ParseGuildFinderRequest(std::string const& command, std::stri
                 return out;
             }
             out.carried = words[i];
+            continue;
+        }
+        if (words[i - 1] == GUILD_FINDER_STAY_WORD)
+        {
+            if (std::find(staySeen.begin(), staySeen.end(), lower) != staySeen.end())
+            {
+                out.error = GuildFinderRefusal::SameNameTwice;
+                return out;
+            }
+            staySeen.push_back(lower);
+            out.stay.push_back(words[i]);
             continue;
         }
         if (std::find(pugsSeen.begin(), pugsSeen.end(), lower) != pugsSeen.end())
@@ -25999,6 +26014,13 @@ GuildFinderRequest ParseGuildFinderRequest(std::string const& command, std::stri
     out.healer = words[2];
     out.damage.assign(words.begin() + 3, words.begin() + five);
     return out;
+}
+
+GuildRunDeparture GuildRunDepartureOf(GuildRunDepartureFacts const& facts)
+{
+    if (facts.cleared && facts.namesStay)
+        return GuildRunDeparture::DisbandInPlace;
+    return GuildRunDeparture::TeleportOut;
 }
 
 bool GuildFinderIsPug(GuildFinderRequest const& request, std::string const& name)
@@ -26041,7 +26063,7 @@ char const* GuildFinderRefusalWord(GuildFinderRefusal refusal)
         case GuildFinderRefusal::NotThisVerb:   return "not a finder-run row";
         case GuildFinderRefusal::Malformed:
             return "a finder-run row is: finder-run <keyword> <healer> <dps> <dps> <dps> "
-                   "[pug <name>] [carry <member>]";
+                   "[pug <name>] [carry <member>] [stay <member>]";
         case GuildFinderRefusal::BadName:       return "a name in the row is not a character name";
         case GuildFinderRefusal::SameNameTwice: return "the row names one character twice";
         case GuildFinderRefusal::PugNotInGroup: return "a pug the row names is not one of the five";

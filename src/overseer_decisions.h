@@ -29733,6 +29733,7 @@ bool ArmingHeldForKeyHolder(bool outside, std::time_t heldSeconds);
 // and role, and a `guild` row carries its pick here:
 //
 //   finder-run <keyword> <healer> <dps> <dps> <dps>
+//              [pug <name>] [carry <member>] [stay <member>]
 //
 // with the row's target as the tank, who leads. The keyword is a portal row's
 // (FindDungeonPortal), so the finder's own entry for that door is the one the
@@ -29741,7 +29742,8 @@ bool ArmingHeldForKeyHolder(bool outside, std::time_t heldSeconds);
 // other four follow it and mod-dungeon-clear takes its `dc on`, joins the
 // finder with each member's seat as its role, accepts the proposal, and reads
 // the run back until it is over. Nothing is granted and nobody is moved by
-// this module: the finder's own teleport takes the group in and out.
+// this module: the finder's own teleport takes the group in and, except a
+// cleared run that names a member to stay, out.
 constexpr char GUILD_FINDER_VERB[] = "finder-run";
 constexpr unsigned GUILD_FINDER_GROUP_SIZE = 5;
 // A run nobody ends is ended here. A careful group rests between every pull,
@@ -29837,6 +29839,10 @@ GuildRunRecoveryStep GuildRunRecoveryNext(GuildRunRecoveryFacts const& facts);
 // only member who need not be in the guild; it must be on the guild's side.
 constexpr char GUILD_FINDER_PUG_WORD[] = "pug";
 constexpr unsigned GUILD_FINDER_MAX_PUGS = 4;
+// A member the row names to stay, after the six-word head, the way a pug or
+// a carry is named. A cleared run that names one disbands in place
+// (GuildRunDepartureOf). A row without the word names nobody.
+constexpr char GUILD_FINDER_STAY_WORD[] = "stay";
 
 enum class GuildFinderRefusal : std::uint8_t
 {
@@ -29861,7 +29867,33 @@ struct GuildFinderRequest
     std::vector<std::string> pugs;
     // Optional non-tank passenger; names are compared without case.
     std::string carried;
+    // Members the row names to stay when a cleared run ends. Empty when the
+    // row has no stay pair. Names are compared without case, as the pugs are.
+    std::vector<std::string> stay;
 };
+
+// HOW A FINISHED GUILD FINDER RUN LEAVES. The finder's teleport out puts each
+// member back where it queued. A cleared run whose row names a member to stay
+// disbands the group instead, and nobody is teleported out: the core then
+// gives the members its usual minute and puts them at the graveyard nearest
+// the dungeon. A run that names nobody, a wipe and a run that is given up
+// still leave by the teleport. Any end that is not a clear does too.
+enum class GuildRunDeparture : std::uint8_t
+{
+    TeleportOut,
+    DisbandInPlace,
+};
+
+struct GuildRunDepartureFacts
+{
+    // The run is ending cleared: every boss is down, or the finder says the
+    // dungeon is finished. A wipe, an abandon, a stall and a timeout are not.
+    bool cleared{false};
+    // The row named at least one member to stay.
+    bool namesStay{false};
+};
+
+GuildRunDeparture GuildRunDepartureOf(GuildRunDepartureFacts const& facts);
 
 // Is `name` one of the request's pugs (names compare without case, as the
 // core's own lookups do).
