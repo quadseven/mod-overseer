@@ -6556,9 +6556,10 @@ struct DoorWalkFacts
     uint32_t restarts{0};     // times this target has been preempted
     // The leader is the head of a raid run in ASSEMBLE and `aim` is the run's
     // door aim, which the run writes to the column itself. That walk is long
-    // whenever the head is on another map (the travel drive makes the crossing
-    // on its own legs) or at least `longYards` off on the same map; the
-    // `sameMap` rule that guards an ordinary point aim does not apply to it.
+    // whenever the head is on another map or at least `longYards` off on the
+    // same map; the `sameMap` rule that guards an ordinary point aim does not
+    // apply to it. The travel drive walks no such aim across the sea: the run
+    // makes the family's crossing first (RaidCrossingFacts).
     bool runDoorWalk{false};
 };
 
@@ -22693,6 +22694,11 @@ struct RaidRunFacts
     // ASSEMBLE: `heldSeconds` as it stood when a guild seat was last on its way
     // to the door (RaidSeatIsComing); 0 when none was.
     long seatsComingAt{0};
+
+    // The head stands on a map the door cannot be walked to from (#1187), and
+    // the family's crossing has him (RaidCrossingOwnsHead).
+    bool headOffDoorMap{false};
+    bool headCrosses{false};
 };
 
 struct RaidRunStep
@@ -23051,6 +23057,40 @@ char const* RaidPullBossName(unsigned bossesDone);
 //     holds HOLD past that wait, but only until
 //     RAID_HOLD_COMBAT_CEILING_SECONDS from the start of HOLD (#1759).
 RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts);
+
+// A RAID WHOSE HEAD IS ON ANOTHER CONTINENT CROSSES FIRST (#1187). ASSEMBLE
+// gave the head nothing but a walk to a point on the door's map, and the travel
+// drive refuses such a point on any other map, so a head that started across
+// the sea stood where he was for the whole wait, rested, and was given the same
+// walk again. The dungeon run has a crossing for its leader and his family
+// (GatheringCrossing above). The raid run reads and drives the same one.
+struct RaidCrossingFacts
+{
+    RaidRunPhase phase{RaidRunPhase::Idle};
+    // A dungeon job, or a dungeon run under way: that run drives the crossing.
+    bool dungeonOwns{false};
+    // The head is in the world, alive, steered, and on no instance map.
+    bool headReady{false};
+    std::uint32_t headMap{0};
+    std::uint32_t doorMap{0};
+    std::uint32_t originMap{0};  // where the crossing under way began
+    bool underWay{false};        // the family has taken its first step toward the berth
+    bool passengers{false};      // somebody was aboard on the last poll
+    // The head stands on the door's map because the boat or zeppelin brought him.
+    // One whom the meeting stone summoned out of the crossing has no landing to
+    // be held at, and whoever is still aboard is a stranded member.
+    bool headCameByBoat{false};
+};
+
+// Is the raid's crossing read on this poll? ASSEMBLE starts one. A rest between
+// two assemblies does not call off a walk to the berth, and nothing leaves a
+// family on a deck.
+bool RaidReadsCrossing(RaidCrossingFacts const& facts);
+// The crossing decides where the head goes, so the raid aims him nowhere.
+bool RaidCrossingOwnsHead(GatheringCrossing answer);
+// The crossing moves the family, or has just landed it: ASSEMBLE's wait starts
+// over. Bounded by the budget GatheringCrossingStep is asked with.
+bool RaidCrossingHoldsClock(GatheringCrossing answer);
 
 // THE RAID HEAD'S ASSEMBLE DOOR WALK CAN STALL SILENTLY (#1788). The head's
 // travel aim is claimed once (the pinned once-per-errand "sent to" line) and
