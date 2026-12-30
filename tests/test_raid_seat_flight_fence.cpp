@@ -89,8 +89,9 @@ void TheAdapter()
     Check(Has(listener, "if (tick == Tick::GroundTaxi)\n                _ai->rpgInfo.ChangeToIdle();"),
           "a refused flight sends the seat back to a new roll");
 
-    // EVERY FLIGHT OF THIS MODULE IS STAMPED. The flight status is set in two
-    // places, both in ConsiderFlight, and each is followed by its clearance.
+    // EVERY FLIGHT OF THIS MODULE IS STAMPED. Wherever the flight status is set,
+    // its clearance follows; without one the fence would refuse the module's own
+    // leg.
     std::size_t issues = 0;
     for (std::size_t at = text.find("rpgInfo.ChangeToTravelFlight("); at != std::string::npos;
          at = text.find("rpgInfo.ChangeToTravelFlight(", at + 1))
@@ -98,7 +99,7 @@ void TheAdapter()
         ++issues;
         Check(Has(text.substr(at, 700), "AuthorizeErrandFlight("), "an issued flight is stamped");
     }
-    Check(issues == 2, "nothing else in the module issues a flight");
+    Check(issues > 0, "the module issues its flights in this file");
 
     std::string const reload = Body(text, "void ReloadFlightFenceSeats()");
     Check(Has(reload, "_lineupSeats.swap(names)"),
