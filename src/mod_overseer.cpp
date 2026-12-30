@@ -372,6 +372,9 @@
 #include "overseer_travel_refusal.h"
 // A combat flag with nothing behind it is released after ten minutes (#1390).
 #include "overseer_stale_combat.h"
+// A healer stranded alone in open-world combat switches to its damage strategy
+// and restores its exact heal strategy afterwards (#2042).
+#include "overseer_solo_healer.h"
 // The #1426 teleport probe says one line per character per ten seconds.
 #include "overseer_probe_rate.h"
 // The core and mod-playerbots APIs that differ between the pins build.yml
@@ -10074,6 +10077,10 @@ public:
             // Same clock: a character whose combat flag never clears is refused
             // every errand, so it is released here (#1390).
             DriveStaleCombat();
+            // Same clock: a healer stranded alone in open-world combat switches
+            // to its class damage strategy and restores its heal strategy
+            // afterwards (#2042).
+            DriveSoloHealerCombat();
             DriveBrdBar();
             DriveGuildGhostRecovery();
             DriveGuildTraining();
@@ -36264,6 +36271,197 @@ private:
             it = seen.count(it->first) ? std::next(it) : _staleCombatSelfHealth.erase(it);
         for (auto it = _staleCombatFoeHealth.begin(); it != _staleCombatFoeHealth.end();)
             it = seen.count(it->first) ? std::next(it) : _staleCombatFoeHealth.erase(it);
+    }
+
+    static std::string ActiveHealerCombatStrategy(PlayerbotAI* botAI, uint8 classId)
+    {
+        using OverseerDecisions::SOLO_HEALER_CLASS_DRUID;
+        using OverseerDecisions::SOLO_HEALER_CLASS_PALADIN;
+        using OverseerDecisions::SOLO_HEALER_CLASS_PRIEST;
+        using OverseerDecisions::SOLO_HEALER_CLASS_SHAMAN;
+        if (classId == SOLO_HEALER_CLASS_PALADIN)
+            return StrategyPresent(botAI, StrategyItem{"holy", true}) ? "holy" : "";
+        if (classId == SOLO_HEALER_CLASS_PRIEST)
+        {
+            if (StrategyPresent(botAI, StrategyItem{"disc", true}))
+                return "disc";
+            if (StrategyPresent(botAI, StrategyItem{"holy heal", true}))
+                return "holy heal";
+            return "";
+        }
+        if (classId == SOLO_HEALER_CLASS_SHAMAN || classId == SOLO_HEALER_CLASS_DRUID)
+            return StrategyPresent(botAI, StrategyItem{"resto", true}) ? "resto" : "";
+        return "";
+    }
+
+    static bool HasLivingGroupmateNear(Player* bot, Group* group, float yards)
+    {
+        if (!group)
+            return false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (member && member != bot && member->IsInWorld() && member->IsAlive() &&
+                member->GetMapId() == bot->GetMapId() && bot->GetDistance(member) <= yards)
+                return true;
+        }
+        return false;
+    }
+
+    static bool HasLiveAttackableHostile(Player* bot, float yards)
+    {
+        auto liveHostile = [&](Unit* other)
+        {
+            if (!other || other == bot || !other->IsInWorld() || !other->IsAlive() ||
+                other->GetMapId() != bot->GetMapId() || !bot->IsValidAttackTarget(other))
+                return false;
+            if (Creature* creature = other->ToCreature())
+                if (creature->IsInEvadeMode())
+                    return false;
+            return bot->GetDistance(other) <= yards;
+        };
+        for (Unit* attacker : bot->getAttackers())
+            if (liveHostile(attacker))
+                return true;
+        for (auto const& ref : bot->GetCombatManager().GetPvECombatRefs())
+            if (liveHostile(ref.second->GetOther(bot)))
+                return true;
+        for (auto const& ref : bot->GetCombatManager().GetPvPCombatRefs())
+            if (liveHostile(ref.second->GetOther(bot)))
+                return true;
+        return false;
+    }
+
+    void ApplySoloHealerStep(Player* bot, PlayerbotAI* botAI, uint32 key,
+                             OverseerDecisions::SoloHealerFacts const& facts,
+                             OverseerDecisions::SoloHealerStep const& step)
+    {
+        using OverseerDecisions::SOLO_HEALER_GROUPMATE_YARDS;
+        using OverseerDecisions::SoloHealerAction;
+
+        std::string const change = "+" + step.strategy;
+        botAI->ChangeStrategy(change.c_str(), BOT_STATE_COMBAT);
+        bool const took = StrategyPresent(botAI, StrategyItem{step.strategy, true});
+        if (!took)
+        {
+            LOG_WARN("module.overseer",
+                     "overseer: solo healer '{}' did not take '{}' in combat (#2042)",
+                     bot->GetName(), step.strategy);
+            return;
+        }
+        _soloHealerBooks[key] = step.next;
+        if (step.action == SoloHealerAction::SwitchToDamage)
+        {
+            LOG_INFO("module.overseer",
+                     "overseer: solo healer '{}' (class {}, {}% health) is alone in "
+                     "open-world combat with no groupmate within {:.0f} yards - switching "
+                     "from '{}' to '{}' so it fights back (#2042)",
+                     bot->GetName(), uint32(facts.classId), facts.healthPct,
+                     SOLO_HEALER_GROUPMATE_YARDS, step.next.savedHeal, step.strategy);
+            return;
+        }
+        LOG_INFO("module.overseer",
+                 "overseer: solo healer '{}' restored '{}' in combat ({}; {}% health, "
+                 "in_combat={}, groupmate_near={}) (#2042)",
+                 bot->GetName(), step.strategy,
+                 step.recoveredFromLostRecord ? "recovered from talent tree"
+                                              : "exact saved strategy",
+                 facts.healthPct, facts.inCombat ? "yes" : "no",
+                 facts.groupmateNear ? "yes" : "no");
+    }
+
+    // --------------------------------------------------- solo healer combat --
+    //
+    // A HEALER ALONE IN OPEN-WORLD COMBAT MUST FIGHT (#2042). See
+    // overseer_solo_healer.h for the upstream AiFactory::AddDefaultCombatStrategies
+    // gap (`!player->GetGroup()` is always false under KeepRosterGrouped) and the
+    // sibling-strategy restore rule. Runs on ENGAGEMENT_POLL_MS right after
+    // DriveStaleCombat; non-healers return on the first check with zero DB work.
+    void DriveSoloHealerCombat()
+    {
+        using OverseerDecisions::DecideSoloHealerCombat;
+        using OverseerDecisions::SOLO_HEALER_GROUPMATE_YARDS;
+        using OverseerDecisions::SoloHealerAction;
+        using OverseerDecisions::SoloHealerBook;
+        using OverseerDecisions::SoloHealerDamageStrategy;
+        using OverseerDecisions::SoloHealerFacts;
+        using OverseerDecisions::SoloHealerStep;
+        using OverseerDecisions::STALE_COMBAT_REACH_YARDS;
+
+        time_t const now = time(nullptr);
+        std::set<uint32> seen;
+        for (auto const& entry : ObjectAccessor::GetPlayers())
+        {
+            Player* bot = entry.second;
+            PlayerbotAI* botAI = SteerableAI(bot);
+            if (!botAI)
+                continue;
+            uint8 const classId = bot->getClass();
+            std::string const damageStrat = SoloHealerDamageStrategy(classId);
+            if (damageStrat.empty())
+                continue;
+
+            uint32 const key = bot->GetGUID().GetCounter();
+            seen.insert(key);
+
+            Group* group = bot->GetGroup();
+            std::string const activeHeal = ActiveHealerCombatStrategy(botAI, classId);
+            auto const existing = _soloHealerBooks.find(key);
+            SoloHealerBook const book =
+                existing == _soloHealerBooks.end() ? SoloHealerBook{} : existing->second;
+
+            // Ungrouped healers with no active heal and no saved strategy are
+            // owned by upstream AiFactory: skip before reading damage or talents.
+            if (!group && activeHeal.empty() && book.savedHeal.empty())
+                continue;
+
+            bool const hasDamage = StrategyPresent(botAI, StrategyItem{damageStrat, true});
+
+            // Idle healers out of combat with no saved state or active damage
+            // strategy skip the rest (zero DB queries).
+            if (!bot->IsInCombat() && book.savedHeal.empty() && book.soloCombatSince == 0 &&
+                !hasDamage)
+                continue;
+
+            SoloHealerFacts facts;
+            facts.classId = classId;
+            uint32 points[3] = {0, 0, 0};
+            TalentPointsByTree(bot, points);
+            facts.dominantTree = OverseerDecisions::DominantTree(points);
+            facts.alive = bot->IsAlive();
+            facts.inCombat = bot->IsInCombat();
+            Map* map = bot->GetMap();
+            facts.onInstanceMap = !map || map->Instanceable();
+            facts.inGroup = group != nullptr;
+            facts.inRaidGroup = group && group->isRaidGroup();
+            facts.inBattleground = bot->InBattleground() || bot->InArena() ||
+                                   (group && (group->isBGGroup() || group->isBFGroup()));
+            facts.inRaidOrDungeonRun = InDungeonRun(bot);
+            facts.groupmateNear = HasLivingGroupmateNear(bot, group, SOLO_HEALER_GROUPMATE_YARDS);
+            facts.hasAttackableHostile =
+                facts.inCombat && facts.alive && !facts.onInstanceMap &&
+                HasLiveAttackableHostile(bot, STALE_COMBAT_REACH_YARDS);
+            uint32 const maxHp = bot->GetMaxHealth();
+            facts.healthPct =
+                maxHp > 0 ? static_cast<unsigned>((uint64(bot->GetHealth()) * 100u) / maxHp) : 100u;
+            facts.activeHeal = activeHeal;
+            facts.hasDamageStrategy = hasDamage;
+            facts.now = now;
+
+            SoloHealerStep const step = DecideSoloHealerCombat(facts, book);
+            if (step.action != SoloHealerAction::None)
+                ApplySoloHealerStep(bot, botAI, key, facts, step);
+            else if (!step.next.savedHeal.empty() || step.next.soloCombatSince != 0 ||
+                     step.next.lastFlipAt != 0)
+                _soloHealerBooks[key] = step.next;
+            else if (existing != _soloHealerBooks.end())
+                _soloHealerBooks.erase(existing);
+        }
+
+        // Offline or logged out: prune so a relogged healer starts clean
+        // (AiFactory::AddDefaultCombatStrategies rebuilds from talents on login).
+        for (auto it = _soloHealerBooks.begin(); it != _soloHealerBooks.end();)
+            it = seen.count(it->first) ? std::next(it) : _soloHealerBooks.erase(it);
     }
 
     // ---------------------------------------------------------- stuck dead --
@@ -97925,6 +98123,10 @@ private:
     // anchor book.
     std::map<uint32, uint32> _staleCombatSelfHealth;
     std::map<uint32, std::map<ObjectGuid, uint32>> _staleCombatFoeHealth;
+    // Solo healer combat drive (#2042): exact replaced heal strategy, solo
+    // combat start time, and last flip time, keyed by GUID counter and pruned
+    // on logout/offline.
+    std::map<uint32, OverseerDecisions::SoloHealerBook> _soloHealerBooks;
     uint32 _terrainRecoveryTimer = 0;
     // GATHERING/BARRIER coordinator poll (mod-overseer#88). Its own timer,
     // not piggybacked on QUEST_POLL_MS or ENGAGEMENT_POLL_MS: this drive is
