@@ -1780,6 +1780,72 @@ unsigned ActiveWadeRepeats(bool hadLast, long long secondsSinceLast, long long w
     return lastRepeats;
 }
 
+std::string WadeMoverName(WadeMoverFacts const& facts)
+{
+    std::string const errand =
+        facts.errand.empty() ? std::string() : "the errand to '" + facts.errand + "'";
+    if (facts.flightLeg)
+        return errand.empty() ? "the walk to a flight master"
+                              : "the walk to a flight master for " + errand;
+    if (facts.generator == MoveGenerator::Follow)
+        return "follow";
+    return errand.empty() ? facts.controller : errand;
+}
+
+std::string WadeMoverLine(std::string const& name, unsigned repeats, WadeMoverFacts const& facts)
+{
+    char const* const generator = MoveGeneratorName(facts.generator);
+    std::string line = "'" + name + "' was walked back into lava (repeat " +
+                       std::to_string(repeats) + ") by " + WadeMoverName(facts) + ", " +
+                       (*generator ? generator : "unsampled") + " generator, ";
+    if (!facts.hasAim)
+        line += "with no aim it can name";
+    else
+    {
+        char aim[96];
+        std::snprintf(aim, sizeof aim, "aim (%.1f, %.1f, %.1f)", facts.aimX, facts.aimY,
+                      facts.aimZ);
+        line += aim;
+    }
+    if (!facts.lastOrder.empty())
+    {
+        line += ", last order '" + facts.lastOrder + "'";
+        if (facts.lastOrderAgeSeconds >= 0)
+            line += " (" + std::to_string(facts.lastOrderAgeSeconds) + "s ago)";
+    }
+    else
+        line += ", last order none";
+    return line + " (#1834)";
+}
+
+bool SayWadeMover(unsigned repeats, unsigned cap, std::string const& said,
+                  std::string const& mover)
+{
+    return cap > 0 && repeats >= cap && said != mover;
+}
+
+GuildLavaCapStep GuildLavaCapNext(GuildLavaCapFacts const& facts)
+{
+    if (facts.inLava)
+    {
+        if (facts.cap == 0 || facts.wadesInWindow < facts.cap)
+            return GuildLavaCapStep::Wade;
+        return GuildLavaCapStep::WadeQuietly;
+    }
+    if (facts.cap > 0 && facts.wadesInWindow >= facts.cap && !facts.hearthTriedInWindow &&
+        facts.hearthReady)
+        return GuildLavaCapStep::Hearth;
+    return GuildLavaCapStep::None;
+}
+
+void PruneGuildWadeWindow(std::vector<int64_t>& stamps, int64_t now, int64_t windowSeconds)
+{
+    stamps.erase(std::remove_if(stamps.begin(), stamps.end(),
+                                [now, windowSeconds](int64_t ts)
+                                { return ts > now || now - ts > windowSeconds; }),
+                 stamps.end());
+}
+
 bool LegCrossesLethalLiquid(std::vector<bool> const& lethalSamples)
 {
     for (bool const lethal : lethalSamples)
@@ -1968,6 +2034,14 @@ void FootingHeld(FootingRefusalState& state)
     state.anchored = false;
 }
 
+bool FootingRefusalHoldsTheWheel(FootingRefusalState const& footing, unsigned limit)
+{
+    // The same bound FootingRefused gives up at, read from the same count, so
+    // the poll that gives the errand up is the poll that lets go of the wheel.
+    bool const givenUp = limit != 0 && footing.consecutive >= limit;
+    return footing.anchored && !givenUp;
+}
+
 bool TravelEndpointWithinTolerance(float routedEndZ, float requestedZ,
                                    float toleranceYards)
 {
@@ -2112,6 +2186,17 @@ std::vector<BuildFact> BuildReport(std::string const& coreVersion,
     // those rows only while this fact reads "trade", so a world without the
     // verb is never sent a row it would answer as a malformed trade.
     facts.push_back(BuildFact{"enchant_for", ENCHANT_FOR_CAPABILITY, SOURCE_COMPILED});
+    // EXPLICIT QUEST-STARTER DESTROY (`destroy ... allow:starter`, #2034): the
+    // bridge writes `allow:starter` only while this fact reads "starter", so a
+    // world without it is never sent a row it would refuse as malformed.
+    facts.push_back(BuildFact{"destroy_starter", DESTROY_STARTER_CAPABILITY, SOURCE_COMPILED});
+    // MEETING-STONE STANDERS (#2032 / #2039): the bridge lets non-head family
+    // seats walk to the stone and click only while this fact reads "stone", so
+    // an older world never pulls them off the stone on the next ASSEMBLE poll.
+    facts.push_back(BuildFact{"stone_stander", STONE_STANDER_CAPABILITY, SOURCE_COMPILED});
+    // THE EYE OF ACHERUS (`fly-eye quest:`): the bridge writes the row only while
+    // this fact reads "quest".
+    facts.push_back(BuildFact{"fly_eye", FLY_EYE_CAPABILITY, SOURCE_COMPILED});
     return facts;
 }
 
@@ -4816,6 +4901,11 @@ bool ArrivalAnswersLearnAim(bool aimNamesTrainerRole, bool creatureTrains)
     return aimNamesTrainerRole || creatureTrains;
 }
 
+bool ArrivalBuysClassSpells(std::string const& aim, bool respecPending)
+{
+    return aim == RESPEC_AIM && !respecPending;
+}
+
 bool IsMaintenanceErrand(std::string const& aim)
 {
     // ASKED OF THE ONE VOCABULARY (#378). This used to carry its own copy of
@@ -7342,7 +7432,7 @@ char const* GearRoleName(GearRole role)
 
 GearRole GearRoleForSeat(int classId, std::string const& seatRole)
 {
-    if (seatRole == "tank" || seatRole == RAID_DUTY_MAIN_TANK || seatRole == "off tank")
+    if (seatRole == "tank" || seatRole == RAID_DUTY_MAIN_TANK || seatRole == RAID_DUTY_OFF_TANK)
         return GearRole::Tank;
     if (seatRole == "healer")
         return GearRole::Healer;
@@ -7382,6 +7472,22 @@ bool LootMainTank(bool inFamily, bool tank, bool isHead, std::string const& seat
     if (raidNamesMainTank)
         return seatWord == RAID_DUTY_MAIN_TANK;
     return inFamily && tank && isHead;
+}
+
+RaidOffTankMarks PlanRaidOffTankMarks(std::set<std::string> const& offTanks,
+                                      std::set<std::string> const& marked,
+                                      std::vector<RaidAssistantSlot> const& slots)
+{
+    RaidOffTankMarks marks;
+    for (RaidAssistantSlot const& slot : slots)
+    {
+        bool const wanted = !slot.mainTank && offTanks.count(slot.name) != 0;
+        if (wanted && !slot.assistant)
+            marks.give.push_back(slot.name);
+        else if (!wanted && slot.assistant && marked.count(slot.name) != 0)
+            marks.take.push_back(slot.name);
+    }
+    return marks;
 }
 
 std::string ClassWord(int classId)
@@ -8180,6 +8286,30 @@ QuestItemHold QuestItemStillNeeded(uint32_t entry, QuestItemHolderFacts const& f
     return QuestItemHold::Released;
 }
 
+bool StarterReleasableForDestroy(QuestItemHolderFacts const& facts)
+{
+    if (facts.startQuest == 0 || !facts.startQuestExists)
+        return false;
+
+    // Wrong race or wrong class: this holder can never take the quest.
+    // Fail closed when the holder's mask was not read (0).
+    if (facts.startQuestAllowableRaces != 0 && facts.holderRaceMask != 0 &&
+        (facts.startQuestAllowableRaces & facts.holderRaceMask) == 0)
+        return true;
+    if (facts.startQuestRequiredClasses != 0 && facts.holderClassMask != 0 &&
+        (facts.startQuestRequiredClasses & facts.holderClassMask) == 0)
+        return true;
+
+    // Grey for the holder: quest level > 0 (scaling quests carry -1 or 0 and
+    // are never grey), holder level read (> 0), not a class quest for a holder
+    // whose class can take it (#1996), and at or below the core's gray level.
+    if (facts.holderLevel == 0 || facts.startQuestLevel <= 0)
+        return false;
+    if (facts.startQuestRequiredClasses != 0)
+        return false;
+    return static_cast<uint32_t>(facts.startQuestLevel) <= GreyLevel(facts.holderLevel);
+}
+
 char const* QuestItemHoldWord(QuestItemHold hold)
 {
     switch (hold)
@@ -8284,7 +8414,7 @@ DestroySpec ParseDestroySpec(std::string const& command)
 {
     DestroySpec spec;
     std::vector<std::string> const words = DestroyWords(command);
-    if (words.size() < 3 || words.size() > 5 || words[0] != "destroy")
+    if (words.size() < 3 || words.size() > 7 || words[0] != "destroy")
         return spec;
 
     uint32_t guid = 0;
@@ -8297,6 +8427,7 @@ DestroySpec ParseDestroySpec(std::string const& command)
     bool allowBound = false;
     bool allowQuality = false;
     bool allowGrey = false;
+    bool allowStarter = false;
     for (size_t i = 3; i < words.size(); ++i)
     {
         if (words[i] == "allow:bound" && !allowBound)
@@ -8305,6 +8436,8 @@ DestroySpec ParseDestroySpec(std::string const& command)
             allowQuality = true;
         else if (words[i] == "allow:grey" && !allowGrey)
             allowGrey = true;
+        else if (words[i] == "allow:starter" && !allowStarter)
+            allowStarter = true;
         else
             return spec;
     }
@@ -8315,6 +8448,7 @@ DestroySpec ParseDestroySpec(std::string const& command)
     spec.allowBound = allowBound;
     spec.allowQuality = allowQuality;
     spec.allowGrey = allowGrey;
+    spec.allowStarter = allowStarter;
     return spec;
 }
 
@@ -8334,7 +8468,14 @@ char const* DestroyRefusal(DestroySpec const& spec, DestroyFacts const& facts)
     // walks out for bag room loses the run. The quest check does not block it
     // either: a Poor item is never a quest objective. Every other wall stands.
     bool const greyRoom = spec.allowGrey && facts.quality == 0;
-    if (!greyRoom && facts.questHold != QuestItemHold::Released)
+    // AN EXPLICIT STARTER RELEASE (`allow:starter`, #2034): lifts the quest
+    // wall for AvailableStarter only when the core says the starter quest is
+    // grey for the holder or unusable by their race or class. ActiveQuest
+    // stays a wall always, and price, quality, bound-gear and stack walls stay.
+    bool const starterRelease =
+        spec.allowStarter && facts.questHold == QuestItemHold::AvailableStarter &&
+        facts.starterReleasable;
+    if (!greyRoom && !starterRelease && facts.questHold != QuestItemHold::Released)
         return R::Quest;
     if (!greyRoom && facts.sellPrice > 0)
         return R::HasPrice;
@@ -10977,6 +11118,15 @@ bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ)
     if (zoneId == 141 && z > berthZ + 200.0f)
         return true;  // Teldrassil above the Rut'theran (sea) level.
     return false;
+}
+
+CanopyTriggerLeg CanopyTriggerLegFor(float yardsToTrigger, float knockYards)
+{
+    if (yardsToTrigger <= knockYards)
+        return CanopyTriggerLeg::Knock;
+    if (yardsToTrigger <= SPAWN_WALK_ARRIVE_YARDS + 5.f)
+        return CanopyTriggerLeg::Step;
+    return CanopyTriggerLeg::Walk;
 }
 
 char const* StrandedWayName(StrandedWay way)
@@ -15041,7 +15191,8 @@ RoutePlan PlanFootRoute(std::vector<RouteNode> const& nodes,
 }
 
 RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
-                      float x, float y, RouteLegLimits const& limits)
+                      float x, float y, RouteLegLimits const& limits,
+                      std::optional<float> z)
 {
     RouteAim aim;
     if (route.empty())
@@ -15051,12 +15202,32 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
     if (cursor.at >= route.size())
         cursor.at = static_cast<std::uint32_t>(route.size()) - 1;
 
+    // A surveyed road may pass over the walker, see RouteLegLimits::levelYards.
+    bool heights = z && !limits.advanceOnArrival && limits.levelYards > 0.f;
+    auto const level = [&](RoutePoint const& point) {
+        return !heights || std::fabs(point.z - *z) <= limits.levelYards;
+    };
+    // ...and for a while the height itself may be what is wrong.
+    if (heights && cursor.offLevelPolls >= limits.offLevelPolls)
+    {
+        bool anyLevel = level(route[cursor.at]);
+        for (std::uint32_t i = cursor.at + 1; i < route.size() && !anyLevel; ++i)
+        {
+            float const d = PlaneDistance(route[i].x, route[i].y, x, y);
+            anyLevel = d <= limits.arrivedYards && level(route[i]);
+        }
+        if (anyLevel)
+            cursor.offLevelPolls = 0;
+        else
+            heights = false;
+    }
+
     // THE ROUTE IS SPENT WHEN ITS LAST POINT IS REACHED, and that is asked
     // FIRST. A character standing on the end of the route has a nearest point
     // and a lookahead like any other, and answering those before this one would
     // hand it its own feet every poll for the rest of the errand.
     RoutePoint const& last = route[route.size() - 1];
-    if (PlaneDistance(last.x, last.y, x, y) <= limits.arrivedYards)
+    if (PlaneDistance(last.x, last.y, x, y) <= limits.arrivedYards && level(last))
     {
         cursor.at = static_cast<std::uint32_t>(route.size()) - 1;
         aim.arrived = true;
@@ -15087,14 +15258,19 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
     // behind it, so a route cannot be walked backwards however the stepper
     // wanders.
     std::uint32_t nearest = cursor.at;
+    bool atLevel = level(route[cursor.at]);
     float nearestDistance = PlaneDistance(route[cursor.at].x, route[cursor.at].y, x, y);
     for (std::uint32_t i = cursor.at + 1; i < route.size(); ++i)
     {
         float const d = PlaneDistance(route[i].x, route[i].y, x, y);
         if (d < nearestDistance)
         {
-            nearest = i;
-            nearestDistance = d;
+            if (level(route[i]))
+            {
+                nearest = i;
+                nearestDistance = d;
+                atLevel = true;
+            }
             continue;
         }
         // Running away by more than a lookahead means the rest of the route is
@@ -15104,6 +15280,30 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
             break;
     }
     cursor.at = nearest;
+    if (heights && !atLevel)
+    {
+        // The aim it had, or as much of the way there as this reach allows.
+        ++cursor.offLevelPolls;
+        // ...and one that has reached that aim is not left standing on it.
+        if (cursor.aimed < route.size() &&
+            PlaneDistance(route[cursor.aimed].x, route[cursor.aimed].y, x, y) <=
+                limits.arrivedYards)
+            cursor.offLevelPolls = std::max(cursor.offLevelPolls, limits.offLevelPolls);
+        std::uint32_t kept = nearest;
+        while (kept + 1 < route.size() && kept < cursor.aimed &&
+               PlaneDistance(route[kept + 1].x, route[kept + 1].y, x, y) <=
+                   limits.lookaheadYards &&
+               !(limits.maxPointsAhead && kept - nearest >= limits.maxPointsAhead))
+            ++kept;
+        aim.hasAim = true;
+        aim.index = kept;
+        aim.x = route[kept].x;
+        aim.y = route[kept].y;
+        aim.z = route[kept].z;
+        return aim;
+    }
+    if (heights)
+        cursor.offLevelPolls = 0;
 
     // ...and the aim is the furthest point still inside the lookahead, and no
     // further ahead than the caller allows. See RouteLegLimits::maxPointsAhead:
@@ -15111,19 +15311,49 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
     // them does not work, so its caller passes one and gets the next point
     // rather than the furthest one it could see.
     std::uint32_t ahead = nearest;
-    while (ahead + 1 < route.size() &&
-           PlaneDistance(route[ahead + 1].x, route[ahead + 1].y, x, y) <= limits.lookaheadYards)
+    float along = 0.f;
+    for (std::uint32_t i = nearest + 1; i < route.size(); ++i)
     {
-        // Counted from the cursor, and the test is on how far `ahead` has
+        float const d = PlaneDistance(route[i].x, route[i].y, x, y);
+        if (d > limits.lookaheadYards)
+            break;
+        // Counted from the cursor, and the test is on how far `i - 1` has
         // ALREADY come rather than on where it is about to go: a bound of one
         // has to permit the first step or it would aim at the point the
         // character is standing on, which is the deadlock this whole limit
         // exists to avoid.
-        if (limits.maxPointsAhead && ahead - nearest >= limits.maxPointsAhead)
+        if (limits.maxPointsAhead && i - 1 - nearest >= limits.maxPointsAhead)
             break;
-        ++ahead;
+        along += PlaneDistance(route[i - 1].x, route[i - 1].y, route[i].x, route[i].y);
+        // A road overhead is passed over and not aimed at. The next point is
+        // always good, and so is a plain climb, see RouteLegLimits::onRoadYards.
+        bool const plainClimb =
+            nearestDistance <= limits.onRoadYards &&
+            (along <= limits.levelFreeYards || along <= limits.foldRatio * d);
+        if (i == nearest + 1 || plainClimb || level(route[i]))
+            ahead = i;
     }
 
+    cursor.aimed = ahead;
+    // The point before may be at the walker's height and this one not, though
+    // the walker stands on it: the end of a road the survey has wrong. It is
+    // not held there, see RouteLegLimits::offLevelPolls. Only an aim at its
+    // height ends the count, or two wrong points would send it to and fro.
+    if (level(route[ahead]))
+        cursor.onAimPolls = 0;
+    else if (PlaneDistance(route[ahead].x, route[ahead].y, x, y) <= limits.arrivedYards)
+    {
+        if (++cursor.onAimPolls >= limits.offLevelPolls)
+        {
+            cursor.onAimPolls = 0;
+            cursor.at = ahead;
+            if (ahead + 1 == route.size())
+            {
+                aim.arrived = true;
+                return aim;
+            }
+        }
+    }
     aim.hasAim = true;
     aim.index = ahead;
     aim.x = route[ahead].x;
@@ -19525,6 +19755,21 @@ GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
     return byRoster;
 }
 
+RaidAtDoorCount CountRaidMemberAtDoor(bool alive, bool ghostGoingIn, bool atStaging,
+                                      GearRole duty, bool isHead)
+{
+    RaidAtDoorCount count;
+    if ((!alive && !ghostGoingIn) || !atStaging)
+        return count;
+    count.seats = 1;
+    count.head = isHead;
+    if (duty == GearRole::Tank)
+        count.tanks = 1;
+    else if (duty == GearRole::Healer)
+        count.healers = 1;
+    return count;
+}
+
 bool RaidReadsCrossing(RaidCrossingFacts const& facts)
 {
     if (facts.dungeonOwns || !facts.headReady ||
@@ -22516,12 +22761,25 @@ std::string FocusSpawnAim(FocusSpawn const& spawn)
 GhostRecovery RefusedHealerFallback(RefusedHealerFacts const& facts,
                                     GhostRecoveryLimits const& limits)
 {
+    // A corpse in lava is never reclaimed (#1573): magma has no living creature
+    // at the corpse (`liveThreatsNearCorpse == 0`), so without this guard the
+    // check below returned CorpseRun whenever the nearest graveyard was refused.
+    // Once a walk to that healer has failed, wait out holdSeconds and then try
+    // the healer walk again rather than looping immediately or waiting forever.
+    if (facts.corpseInLava)
+    {
+        if (!facts.healerKnown)
+            return GhostRecovery::Wait;
+        if (!facts.healerWalkFailed || facts.heldSeconds >= facts.holdSeconds)
+            return GhostRecovery::SpiritHealer;
+        return GhostRecovery::Wait;
+    }
     bool const repeat = limits.repeatDeaths && facts.deathsHere >= limits.repeatDeaths;
     bool const outlevelled = facts.strongestNearCorpse &&
                              facts.strongestNearCorpse >= facts.level + limits.levelGap;
     if ((!repeat && !outlevelled) || facts.liveThreatsNearCorpse == 0)
         return GhostRecovery::CorpseRun;
-    if (facts.healerWalkFailed && facts.healerKnown)
+    if ((facts.healerWalkUnderWay || facts.healerWalkFailed) && facts.healerKnown)
         return GhostRecovery::SpiritHealer;
     if (facts.heldSeconds < facts.holdSeconds || !facts.healerKnown)
         return GhostRecovery::Wait;
@@ -23037,7 +23295,14 @@ FarFlightLoanStep ReadFarFlightLoan(FarFlightLoanFacts const& facts)
 
 bool FollowerWallStands(bool groupedFollower, bool seatOfThisRaid, RaidRunPhase phase)
 {
-    return groupedFollower && !(seatOfThisRaid && phase == RaidRunPhase::Assemble);
+    bool const mayWalk = phase == RaidRunPhase::Assemble || phase == RaidRunPhase::Hold ||
+                         phase == RaidRunPhase::Clear || phase == RaidRunPhase::Recover;
+    return groupedFollower && !(seatOfThisRaid && mayWalk);
+}
+
+bool RaidLivingSeatMayBeWalked(long outsideSeconds)
+{
+    return outsideSeconds < RAID_RUNBACK_WAIT_SECONDS;
 }
 
 RaidSeatWayStep DecideRaidSeatWay(RaidSeatWayFacts const& facts, RaidSeatWalkMemo const& memo)
@@ -24071,7 +24336,7 @@ ExitEffects ExitStep(ExitReading const& reading)
     {
         ExitMemberReading const& member = reading.members[i];
         ExitMemberEffect& effect = effects.members[i];
-        if (effect.step == ExitHearthStep::Cast)
+        if (!reading.membersGoOnToDoor && effect.step == ExitHearthStep::Cast)
         {
             effect.facts.landingWithinLeaderWalkRange =
                 ExitHearthLandingWithinWalkRange(member.bind, leaderLanding, reading.maxWalkYards);
@@ -30200,6 +30465,78 @@ TownRetry QuestUseRefusalRetry(std::string const& detail)
     return TownRetry::Later;
 }
 
+EyeErrand const* EyeErrandFor(std::uint32_t quest)
+{
+    static constexpr EyeErrand DeathComesFromOnHigh{12641, 191609, 28511, 51852,
+                                                    51890, 51859,  52694};
+    return quest == DeathComesFromOnHigh.quest ? &DeathComesFromOnHigh : nullptr;
+}
+
+bool IsFlyEyeRow(std::string const& command)
+{
+    std::vector<std::string> const words = QuestUseWords(command);
+    return !words.empty() && words[0] == FLY_EYE_VERB;
+}
+
+std::uint32_t ParseFlyEye(std::string const& command)
+{
+    std::vector<std::string> const words = QuestUseWords(command);
+    std::uint32_t quest = 0;
+    if (words.size() != 2 || words[0] != FLY_EYE_VERB || !QuestUseKeyed(words[1], "quest", quest))
+        return 0;
+    return quest;
+}
+
+namespace
+{
+
+// The ending these facts call for, or null while the flight goes on.
+char const* EyeEnding(EyeFlightFacts const& facts)
+{
+    namespace R = EyeRefusal;
+    if (facts.buildingsLeft == 0)
+        return "";
+    if (!facts.alive)
+        return R::Died;
+    if (!facts.eyeHeld && facts.eyeSeen)
+        return R::EyeLost;
+    if (!facts.eyeHeld && facts.waitedMs >= EYE_COME_MS)
+        return R::NoEye;
+    if (facts.waitedMs >= EYE_FLIGHT_CEILING_MS)
+        return R::TimedOut;
+    if (facts.siphonsHere >= EYE_SIPHON_TRIES && !facts.eyeChanneling)
+        return R::NoCredit;
+    return nullptr;
+}
+
+}  // namespace
+
+EyeVerdict NextEyeStep(EyeFlightFacts const& facts, char const* endedWith)
+{
+    if (char const* const ending = endedWith ? endedWith : EyeEnding(facts))
+    {
+        if (!facts.eyeHeld || facts.cuts >= EYE_CUT_TRIES)
+            return {EyeStep::End, ending};
+        // The Eye casts one spell at a time, so a recall under its own siphon
+        // would be refused; and a recall that left the Eye out is not repeated.
+        return {facts.recalls || facts.eyeChanneling ? EyeStep::Cut : EyeStep::Recall, ending};
+    }
+    // An unread distance never counts as there, and never sends the Eye off.
+    if (!facts.eyeHeld || !facts.eyeFree || facts.eyeMoving || facts.eyeChanneling ||
+        !(facts.yardsToHover >= 0.0f))
+        return {EyeStep::Wait, ""};
+    return {facts.yardsToHover > EYE_ARRIVE_YARDS ? EyeStep::Fly : EyeStep::Siphon, ""};
+}
+
+TownRetry EyeRetry(std::string const& detail)
+{
+    namespace R = EyeRefusal;
+    if (detail == R::Malformed || detail == R::NoErrand || detail == R::NotInLog ||
+        detail == R::NoMarker)
+        return TownRetry::Never;
+    return QuestUseRefusalRetry(detail);
+}
+
 std::uint32_t ChestOpeningSpell(std::vector<ChestLockCase> const& lock,
                                 std::vector<LockOpener> const& known)
 {
@@ -30658,6 +30995,15 @@ bool SettlesOnTheDeck(DeckSettleFacts const& facts)
     return facts.mapId == DEATH_KNIGHT_START_MAP_ID && facts.deathKnight &&
            facts.onAPaddedLevel && facts.alive && !facts.inCombat && !facts.inFlight &&
            !facts.heldByAnother;
+}
+
+GryphonRider GryphonRiderNow(DeckSettleFacts const& facts, uint32_t waitedMs)
+{
+    if (!facts.alive || facts.mapId != DEATH_KNIGHT_START_MAP_ID)
+        return GryphonRider::Lost;
+    if (!facts.inFlight && facts.onAPaddedLevel)
+        return GryphonRider::Landed;
+    return waitedMs >= GRYPHON_RIDE_CEILING_MS ? GryphonRider::Lost : GryphonRider::Riding;
 }
 
 bool RowLiftsDeckSettle(std::string const& kind)
