@@ -94125,6 +94125,57 @@ private:
                          id, ev.character);
             }
         }
+        // A RAID MEMBER'S WALK TO A MEETING STONE WHILE ITS RAID GATHERS
+        // (wow-overseer#2571): only GAMEOBJECT_TYPE_MEETINGSTONE, never the
+        // raid leader, only under FORM/ASSEMBLE/RESTAGE, and at most 200 yards
+        // on the same map for a family member. Every other MailWalkGate wall
+        // (combat, instance, flight, dead) still applies; KeepRosterFollowing
+        // respects MAIL_WALK_HOLD_VERB while they stand and click.
+        if ((gate.onRoster || gate.groupedFollower) && goal == D::WalkGoal::Spawn
+            && ev.spawnIsObject)
+        {
+            bool isMeetingStone = false;
+            bool sameMap = false;
+            float stoneYards = -1.f;
+            if (GameObjectData const* data = sObjectMgr->GetGameObjectData(ev.spawnId))
+            {
+                if (GameObjectTemplate const* tmpl =
+                        sObjectMgr->GetGameObjectTemplate(data->id))
+                    isMeetingStone = tmpl->type == GAMEOBJECT_TYPE_MEETINGSTONE;
+                sameMap = data->mapid == ev.mapId;
+                if (sameMap)
+                {
+                    float const dx = data->posX - ev.fromX;
+                    float const dy = data->posY - ev.fromY;
+                    stoneYards = std::sqrt(dx * dx + dy * dy);
+                }
+            }
+            bool const isRaidLeader =
+                (group && group->GetLeaderGUID() == who->GetGUID()) ||
+                RaidPhaseHeadedBy(ev.character) != D::RaidRunPhase::Idle;
+            auto raidPhase = _raidRunPhaseByMember.find(ev.character);
+            if (raidPhase == _raidRunPhaseByMember.end() && group && group->isRaidGroup())
+            {
+                std::string const groupLeader = group->GetLeaderName();
+                if (!groupLeader.empty())
+                    raidPhase = _raidRunPhaseByMember.find(groupLeader);
+            }
+            bool const raidGathers =
+                raidPhase != _raidRunPhaseByMember.end() &&
+                OverseerDecisions::RaidPhaseGathersForStone(raidPhase->second);
+            if (OverseerDecisions::FollowerMeetingStoneWalkPasses(
+                    isMeetingStone, isRaidLeader, raidGathers, gate.onRoster,
+                    sameMap, stoneYards))
+            {
+                gate.onRoster = false;
+                gate.groupedFollower = false;
+                LOG_INFO("module.overseer",
+                         "overseer: spawn walk {} for '{}' goes to a meeting stone while its "
+                         "raid gathers - the roster and follower walls let it through "
+                         "(wow-overseer#2571)",
+                         id, ev.character);
+            }
+        }
         for (MailWalkCheck const& check : walking)
             if (check.targetName == ev.character)
                 gate.alreadyWalking = true;

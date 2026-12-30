@@ -22617,6 +22617,10 @@ bool RaidAssemblyIsAbandoned(RaidRunPhase phase, long unsteppedSeconds);
 // run's own pre-form bag gate deals with bag room, and IDLE is no run.
 bool RaidRunOwnsTheParty(RaidRunPhase phase);
 
+// Whether a raid run is still gathering its seats (FORM, ASSEMBLE or RESTAGE),
+// so non-leader raid members may walk to the door's meeting stone.
+bool RaidPhaseGathersForStone(RaidRunPhase phase);
+
 // DOES THE RAID LEAVE THIS MEMBER OUT OF ITS HEAD'S FLIGHT? A raid is formed
 // wherever its seats stand, so on the head's map there are guild seats this
 // module does not steer. PlanPartyFlight grounds a party for such a member, and
