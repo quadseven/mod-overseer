@@ -96,6 +96,7 @@ std::vector<TrainingStopMember> Warrior()
     member.name = "Warrior";
     member.classSpells = 3;
     member.onHeadMap = true;
+    member.headYards = 0.f;
     member.trainerYards = 900.f;
     return {member};
 }
