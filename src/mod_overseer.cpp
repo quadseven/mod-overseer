@@ -63825,42 +63825,6 @@ private:
             TRAVEL_FLIGHT_SAVING_YARDS);
     }
 
-    // The way a raid seat still has to its door, in yards: along the surveyed
-    // road it is on and from that road's end, or the core's own path. -1 when
-    // neither is known.
-    static float RaidWalkWayLeft(Player* member, MailWalkEvidence const& ev)
-    {
-        std::vector<OverseerDecisions::RoutePoint> const& road = ev.travel.route;
-        if (road.empty())
-            return NavmeshWayYards(member, ev.boxX, ev.boxY, ev.boxZ);
-        std::size_t const at = std::min<std::size_t>(ev.travel.routeCursor.at, road.size() - 1);
-        std::vector<OverseerDecisions::RoutePoint> const left(road.begin() + at, road.end());
-        return member->GetExactDist2d(road[at].x, road[at].y) +
-               OverseerDecisions::RouteLengthYards(left) +
-               std::hypot(road.back().x - ev.boxX, road.back().y - ev.boxY);
-    }
-
-    // A raid seat's walk whose clock ran out goes on while it still gets along
-    // its way (OverseerDecisions::RaidWalkMoreSeconds).
-    static void GiveRaidWalkMoreTime(Player* member, MailWalkCheck& check)
-    {
-        namespace D = OverseerDecisions;
-        MailWalkEvidence& ev = check.ev;
-        float const way = RaidWalkWayLeft(member, ev);
-        uint32 const seconds = D::RaidWalkMoreSeconds(ev.wayAtClock, way, ev.moreTimes);
-        if (!seconds)
-            return;
-        ++ev.moreTimes;
-        LOG_INFO("module.overseer",
-                 "overseer: raid walk - '{}' still gets along its way to '{}', {:.0f} yards of it "
-                 "left of {:.0f}, so it goes on for {}s more ({} of {})",
-                 check.targetName, ev.mailboxName, way, ev.wayAtClock, seconds, ev.moreTimes,
-                 D::RAID_WALK_MORE_TIMES);
-        ev.wayAtClock = way;
-        ev.timeoutMs = ev.waitedMs + seconds * 1000u;
-        ev.sinceProgressMs = 0;
-    }
-
     // The far walk of a guild seat to the raid's staging point: the walk
     // DriveCrossJobWalk starts for a berth, under the raid's own row id. "" when
     // it set off.
@@ -93471,6 +93435,42 @@ private:
     // the same way: at most COMMANDS_PER_POLL are added per poll, one per bot,
     // and each ends within MAIL_WALK_TIMEOUT_CEILING_SECONDS.
     std::vector<MailWalkCheck> _pendingMailWalks;
+
+    // The way a raid seat still has to its door, in yards: along the surveyed
+    // road it is on and from that road's end, or the core's own path. -1 when
+    // neither is known.
+    static float RaidWalkWayLeft(Player* member, MailWalkEvidence const& ev)
+    {
+        std::vector<OverseerDecisions::RoutePoint> const& road = ev.travel.route;
+        if (road.empty())
+            return NavmeshWayYards(member, ev.boxX, ev.boxY, ev.boxZ);
+        std::size_t const at = std::min<std::size_t>(ev.travel.routeCursor.at, road.size() - 1);
+        std::vector<OverseerDecisions::RoutePoint> const left(road.begin() + at, road.end());
+        return member->GetExactDist2d(road[at].x, road[at].y) +
+               OverseerDecisions::RouteLengthYards(left) +
+               std::hypot(road.back().x - ev.boxX, road.back().y - ev.boxY);
+    }
+
+    // A raid seat's walk whose clock ran out goes on while it still gets along
+    // its way (OverseerDecisions::RaidWalkMoreSeconds).
+    static void GiveRaidWalkMoreTime(Player* member, MailWalkCheck& check)
+    {
+        namespace D = OverseerDecisions;
+        MailWalkEvidence& ev = check.ev;
+        float const way = RaidWalkWayLeft(member, ev);
+        uint32 const seconds = D::RaidWalkMoreSeconds(ev.wayAtClock, way, ev.moreTimes);
+        if (!seconds)
+            return;
+        ++ev.moreTimes;
+        LOG_INFO("module.overseer",
+                 "overseer: raid walk - '{}' still gets along its way to '{}', {:.0f} yards of it "
+                 "left of {:.0f}, so it goes on for {}s more ({} of {})",
+                 check.targetName, ev.mailboxName, way, ev.wayAtClock, seconds, ev.moreTimes,
+                 D::RAID_WALK_MORE_TIMES);
+        ev.wayAtClock = way;
+        ev.timeoutMs = ev.waitedMs + seconds * 1000u;
+        ev.sinceProgressMs = 0;
+    }
 
     static void WalkIdList(std::ostringstream& o, std::vector<uint32> const& ids)
     {
