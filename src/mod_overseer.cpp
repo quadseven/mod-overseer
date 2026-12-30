@@ -2704,7 +2704,8 @@ constexpr time_t REGROUP_STANDDOWN_SECONDS = CATCH_UP_STANDDOWN_SECONDS;
 // does not shorten.
 constexpr time_t FETCH_CEILING_SECONDS = TRAVEL_BACKSTOP_SECONDS;
 
-// ...AND ONE FETCH PER MEMBER PER STAND-DOWN, however it ended. The regroup's
+// ...AND ONE FETCH PER MEMBER PER STAND-DOWN, however it ended, once it has had
+// the leader (OverseerDecisions::FetchEarnsARest). The regroup's
 // fifteen minutes, read from it: "this member has had the family's attention,
 // leave it for a while" is the question REGROUP_STANDDOWN_SECONDS already
 // answers. It is what stops the leader going back and forth between two
@@ -30802,6 +30803,8 @@ private:
         // line; reaching the foot limit cannot finish this recovery.
         bool needsGathering{false};
         bool deferredSaid{false};
+        // The leader was granted to this fetch at least once. See FetchEarnsARest.
+        bool heldLeader{false};
         time_t since{0};
         // Last family poll that confirmed this fetch is still wanted.
         time_t lastMarked{0};
@@ -30868,7 +30871,9 @@ private:
     // leader's catch-up escort is ended here and only here, so what it stood
     // down is handed back whichever way the fetch ended; and the member stands
     // down whichever way it ended, which is the bound that stops the leader
-    // going back and forth.
+    // going back and forth. Unless the fetch never had the leader and no run is
+    // under way: then nobody went anywhere, and the member may be picked at the
+    // next poll.
     void EndFetch(std::string const& leaderName, std::string const& why,
                   OverseerDecisions::LeaderIntentEnd how =
                       OverseerDecisions::LeaderIntentEnd::Abandoned)
@@ -30879,8 +30884,12 @@ private:
         EndForLeader(leaderName, OverseerDecisions::LeaderIntentKind::FetchMember, "fetch", how,
                      why);
         std::string const target = it->second.target;
+        std::string const family = FamilyOfCharacter(leaderName);
+        bool const rests = OverseerDecisions::FetchEarnsARest(
+            it->second.heldLeader, FamilyOnADungeonRun(family) || FamilyCrossing(family));
         _fetches.erase(it);
-        _fetchStandDown[target] = std::time(nullptr);
+        if (rests)
+            _fetchStandDown[target] = std::time(nullptr);
         auto const walk = _dungeonEscorts.find(leaderName);
         if (walk != _dungeonEscorts.end() && walk->second.catchUp)
         {
@@ -30896,10 +30905,13 @@ private:
             _dungeonEscorts.erase(walk);
         }
         LOG_INFO("module.overseer",
-                 "overseer: '{}' stops going back for '{}' - {}. '{}' is not gone back "
-                 "for again for {} minutes",
+                 "overseer: '{}' stops going back for '{}' - {}. '{}' {}",
                  leaderName, target, why, target,
-                 static_cast<uint32>(FETCH_STANDDOWN_SECONDS / 60));
+                 rests ? "is not gone back for again for " +
+                             std::to_string(static_cast<uint32>(FETCH_STANDDOWN_SECONDS / 60)) +
+                             " minutes"
+                       : std::string("may be picked again at the next poll, because this "
+                                     "fetch never had the leader"));
     }
 
     // Ends a fetch only after the party poll has stopped marking it beyond the
@@ -31090,6 +31102,7 @@ private:
                 return;
             }
             fetch.deferredSaid = false;
+            fetch.heldLeader = true;
             fetch.lastMarked = std::time(nullptr);
             if (!fetch.aimed || !hasAim)
             {
@@ -31221,6 +31234,7 @@ private:
             fetch.deferredSaid = true;
             return;
         }
+        fetch.heldLeader = true;
         bool const lethalLeg = HeldOffLethalLeg(pick);
         LOG_WARN("module.overseer",
                  "overseer: '{}' goes back for '{}', which is {} yards away because "

@@ -29,6 +29,7 @@
 
 using OverseerDecisions::FamilyRegroup;
 using OverseerDecisions::FetchCandidate;
+using OverseerDecisions::FetchEarnsARest;
 using OverseerDecisions::FetchFacts;
 using OverseerDecisions::FetchLimits;
 using OverseerDecisions::FetchRunAnswer;
@@ -177,6 +178,26 @@ void AMemberFetchedRecentlyIsNotFetchedAgain()
     Same("stood down", PickFetchTarget({oz}, LIMITS, false), "");
     Same("the next one instead", PickFetchTarget({oz, Held("Uzza", 1906.f)}, LIMITS, false),
          "Uzza");
+}
+
+// A FETCH THAT NEVER HAD THE LEADER EARNS NO REST (wow-overseer#3183). It waited
+// behind an errand until its ceiling, and the member was then left alone for
+// the whole stand-down, for attention it never had.
+void AFetchThatNeverHeldTheLeaderEarnsNoRest()
+{
+    FetchCandidate waited = Held("Oz", 1902.f);
+    Step("the clock runs while it waits", ReadFetch(Under(1902.f, 20 * 60), LIMITS),
+         FetchStep::GiveUp);
+    waited.stoodDown = FetchEarnsARest(false, false);
+    Same("never had the leader", PickFetchTarget({waited}, LIMITS, false), "Oz");
+    FetchCandidate walked = Held("Oz", 1902.f);
+    walked.stoodDown = FetchEarnsARest(true, false);
+    Same("had the leader", PickFetchTarget({walked}, LIMITS, false), "");
+    // A run counts on the rest: its staging clock restarts while a fetch is
+    // pending, so a fetch that followed itself would hold the run open.
+    FetchCandidate staging = Held("Oz", 1902.f);
+    staging.stoodDown = FetchEarnsARest(false, true);
+    Same("waited behind the family's own run", PickFetchTarget({staging}, LIMITS, false), "");
 }
 
 // A held member already inside the line is one whose hold lifts this poll.
@@ -340,6 +361,7 @@ int main()
     TheLeaderDoesNotLeaveBeforeTheFamilyIsGathered();
     UnmeasuredMembersNeitherBlockNorAreFetched();
     AMemberFetchedRecentlyIsNotFetchedAgain();
+    AFetchThatNeverHeldTheLeaderEarnsNoRest();
     AHeldMemberInsideTheLineIsNotFetched();
     TheFetchEndsWhereTheHoldLifts();
     TheFetchHasACeiling();

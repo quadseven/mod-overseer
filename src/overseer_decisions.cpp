@@ -9810,6 +9810,11 @@ char const* FetchStepWord(FetchStep step)
     return "unknown";
 }
 
+bool FetchEarnsARest(bool heldLeader, bool runUnderWay)
+{
+    return heldLeader || runUnderWay;
+}
+
 FetchSweepStep ReadFetchSweep(time_t secondsSinceLastMark, time_t graceSeconds)
 {
     return secondsSinceLastMark >= graceSeconds ? FetchSweepStep::End : FetchSweepStep::Keep;
