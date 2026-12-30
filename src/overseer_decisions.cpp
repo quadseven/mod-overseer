@@ -15224,6 +15224,25 @@ RouteAim RouteLegStep(RouteCursor& cursor, std::vector<RoutePoint> const& route,
     }
 
     cursor.aimed = ahead;
+    // The point before may be at the walker's height and this one not, though
+    // the walker stands on it: the end of a road the survey has wrong. It is
+    // not held there, see RouteLegLimits::offLevelPolls. Only an aim at its
+    // height ends the count, or two wrong points would send it to and fro.
+    if (level(route[ahead]))
+        cursor.onAimPolls = 0;
+    else if (PlaneDistance(route[ahead].x, route[ahead].y, x, y) <= limits.arrivedYards)
+    {
+        if (++cursor.onAimPolls >= limits.offLevelPolls)
+        {
+            cursor.onAimPolls = 0;
+            cursor.at = ahead;
+            if (ahead + 1 == route.size())
+            {
+                aim.arrived = true;
+                return aim;
+            }
+        }
+    }
     aim.hasAim = true;
     aim.index = ahead;
     aim.x = route[ahead].x;

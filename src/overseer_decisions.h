@@ -16567,6 +16567,9 @@ struct RouteCursor
     // been at the walker's height. See RouteLegLimits::levelYards.
     std::uint32_t aimed{0};
     unsigned offLevelPolls{0};
+    // For how many polls the walker has stood on an aim of another height, since
+    // it last had one at its own.
+    unsigned onAimPolls{0};
 };
 
 // HAS A CHARACTER GOT FURTHER ALONG ITS SURVEYED ROUTE SINCE IT WAS LAST READ?
@@ -16745,7 +16748,8 @@ struct RouteLegLimits
     // mount in the air. Then no point is at the walker's height, and it neither
     // turns back nor stands: it keeps the aim it had. After this many polls of
     // that the height is taken to be the survey's mistake, and the route is
-    // read on the map alone until a point is at the walker's height again.
+    // read on the map alone until a point is at the walker's height again. A
+    // walker that has stood as long on an aim of another height has reached it.
     unsigned offLevelPolls{30};
     // A PLAIN CLIMB IS NOT A FOLD. The next point of the road is always a good
     // aim, or a steep piece would aim a walker at its own feet. A walker within

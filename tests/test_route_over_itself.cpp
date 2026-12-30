@@ -231,6 +231,45 @@ void AReachedAimIsNotStoodOn()
           RouteLegStep(cursor, road, kept.x, kept.y, limits, 60.f).index > kept.index);
 }
 
+// The survey may have the end of a road wrong, one point of it or two, while
+// the point before is right. The walker stands on its aim and must arrive.
+void AWrongHeightAtTheEndStillArrives()
+{
+    RouteLegLimits const limits;
+    for (std::size_t wrong = 1; wrong <= 2; ++wrong)
+    {
+        std::vector<RoutePoint> road;
+        for (int i = 0; i < 20; ++i)
+            road.push_back(At(float(i) * 20.f, 0.f, 0.f));
+        for (std::size_t i = road.size() - wrong; i < road.size(); ++i)
+            road[i].z = 40.f;
+        RouteCursor cursor;
+        RoutePoint here = road.front();
+        bool arrived = false;
+        for (unsigned poll = 0; poll < 60 + 4 * limits.offLevelPolls && !arrived; ++poll)
+        {
+            RouteAim const aim = RouteLegStep(cursor, road, here.x, here.y, limits, 0.f);
+            arrived = aim.arrived;
+            if (aim.hasAim)
+                here.x += std::fmin(10.f, aim.x - here.x);
+        }
+        Check("a wrong height at the end of the road does not hold the walker", arrived);
+    }
+}
+
+void StandingUnderTheRoadNeverArrives()
+{
+    std::vector<RoutePoint> const road = Road();
+    RouteLegLimits const limits;
+    RouteCursor cursor;
+    for (unsigned poll = 0; poll < 5 * limits.offLevelPolls; ++poll)
+    {
+        RouteAim const aim = RouteLegStep(cursor, road, -7834.f, -1237.f, limits, 142.f);
+        Check("a walker under the road does not arrive by waiting", !aim.arrived);
+        Check("and is still sent to the ramp", aim.hasAim && aim.x < -7900.f);
+    }
+}
+
 void AMeasuredCorridorIsLeftAsItWas()
 {
     std::vector<RoutePoint> const line = {At(0.f, 0.f, 0.f), At(100.f, 0.f, 60.f),
@@ -271,6 +310,8 @@ int main()
     ASteepRoadIsWalkedOn();
     ALevelPointBehindARiseIsStillAnAim();
     AReachedAimIsNotStoodOn();
+    AWrongHeightAtTheEndStillArrives();
+    StandingUnderTheRoadNeverArrives();
     AMeasuredCorridorIsLeftAsItWas();
     EveryCallerNamesTheHeight();
     if (failures)
