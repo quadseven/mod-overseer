@@ -12122,6 +12122,11 @@ bool ErrandOverspent(ErrandSpend const& spend, ErrandBudgetLimits const& limits)
     return spend.seconds >= limits.spendSeconds;
 }
 
+int64_t ErrandPollSeconds(uint32_t sinceLastPollMs, uint32_t slowestPollMs)
+{
+    return std::min(sinceLastPollMs, slowestPollMs) / 1000;
+}
+
 bool MaintenanceBudgetApplies(std::string const& job)
 {
     // See the declaration in overseer_decisions.h for the whole argument.
@@ -12129,7 +12134,7 @@ bool MaintenanceBudgetApplies(std::string const& job)
     // default ('quest', which never reaches here because LoadJobs only
     // returns non-quest rows - see the loader's own comment) and every mode
     // that has not yet been given a reason of its own to stand outside it.
-    return job != "craft";
+    return job != "craft" && job != "town run";
 }
 
 // ----------------------------------------------------------------- auction --

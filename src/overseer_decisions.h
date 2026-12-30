@@ -11899,7 +11899,7 @@ bool AimedMoverGrants(AimedMover verdict);
 //
 //     Measured on the dev realm 2026-09-11: a bridge pass aimed all five at
 //     'vendor', four of them followers, and the four were charged
-//     ERRAND_BUDGET_POLL_SECONDS every poll for a walk that never started. A
+//     the time since the last poll, every poll, for a walk that never started. A
 //     follower's aim is additionally never RELEASED, because the arrival check
 //     that releases it sits below the refusal that skips it, so the bucket
 //     filled to the line in about nine minutes without fail and refused the
@@ -14400,6 +14400,15 @@ ErrandSpend ErrandSpendAfter(ErrandSpend const& before, time_t now, int64_t held
 // rule that waits to be sure spends the thing it is protecting.
 bool ErrandOverspent(ErrandSpend const& spend, ErrandBudgetLimits const& limits);
 
+// What one poll of an outstanding errand costs the budget: the time that passed
+// since the poll before it, and never more than the slowest poll takes.
+//
+// THE TRAVEL DRIVE HAS TWO PACES, 15 seconds and, while any family is escorted,
+// 5. A fixed 15 per poll charged a walk three times over at the faster one: on
+// the dev realm walks to a vendor were called off after 150 seconds of the 420
+// they may take, by an escort of another family.
+int64_t ErrandPollSeconds(uint32_t sinceLastPollMs, uint32_t slowestPollMs);
+
 // DOES THE BUDGET ABOVE EVEN APPLY TO THIS CHARACTER (infra#3613,
 // mod-overseer's own sibling of #435/#438)?
 //
@@ -14429,6 +14438,12 @@ bool ErrandOverspent(ErrandSpend const& spend, ErrandBudgetLimits const& limits)
 // LearnSkillPending fence: a standing errand this rule did not reason about
 // gets carved out of it by name, rather than the rule being loosened for
 // everybody.
+//
+// AND FOR JOB 'town run', by the same argument: the character was sent to the
+// counters, and the quest drive stands down for it. Such a walk keeps its other
+// limits here (the death breaker, and three minutes in which it gets no nearer),
+// and the pass that ordered the town run ends it: the walk after 20 minutes, the
+// whole errand after an hour, a wait for bag room after 45 minutes.
 bool MaintenanceBudgetApplies(std::string const& job);
 
 // ----------------------------------------------------------------- auction --
