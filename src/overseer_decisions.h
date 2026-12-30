@@ -10980,6 +10980,19 @@ bool CrossingAllowsRpgAction(bool crossing, CrossingRpgAction action, bool issue
 bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued,
                            bool onWalkway = false);
 
+// AN IDLE RAID SEAT STAYS OFF FLIGHTS NOBODY ORDERED (#2053). Upstream rolls
+// one from idle, lands the seat beside a flight master, and rolls again, and a
+// seat in the air refuses the next order. A fenced seat rolls and does
+// everything else it did; only a taxi this module did not issue does not leave
+// the ground.
+bool RaidSeatAllowsRpgAction(bool fenced, CrossingRpgAction action, bool issued);
+
+// Who is fenced: a seat of a raid lineup, at the level cap, that no family
+// roster names. A family member has KeepTownLeadersGrounded and
+// KeepRoamersGrounded, and a seat below the cap levels by travelling.
+constexpr std::uint32_t RAID_SEAT_FENCE_LEVEL = 60;
+bool RaidSeatIsFenced(bool inLineup, bool onRoster, std::uint32_t level);
+
 // Whether the flight status a character carries is the leg this module issued.
 // Both arguments are one plus the RPG status timestamp; zero is "none issued".
 // A second flight rolled at the landing has a timestamp of its own.

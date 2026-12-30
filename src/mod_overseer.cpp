@@ -9234,6 +9234,8 @@ void RestoreGuildRunFinderDungeons()
 // update that drains it, so it cannot climb while the timer stalls, and at
 // 64 bits it cannot wrap in any realm's lifetime even if it did.
 static std::atomic<uint64> g_characterOnlyLogouts{0};
+// Flights a raid seat rolled and was kept off, since the last summary (#2053).
+static std::atomic<uint64> g_raidSeatFlightsRefused{0};
 static constexpr uint32 PRESENCE_SUMMARY_MS = 10 * 60 * 1000;
 
 // A TAXI ROUTE THIS CHARACTER'S OWN TEAM CAN FLY (#501).
@@ -9859,6 +9861,7 @@ public:
             // And the seat targets, so the first level-up after a restart
             // follows its seat rather than playerbots' random pick.
             ReloadRaidSpecTargets();
+            ReloadFlightFenceSeats();
             // And the item story book (#567), for the roster's reason: a guild
             // member's equip is recorded only for an item the book knows, so
             // an empty book after a restart would drop the equip that finishes
@@ -9903,6 +9906,7 @@ public:
         {
             _raidSpecTimer = 0;
             ReloadRaidSpecTargets();
+            ReloadFlightFenceSeats();
         }
         // Said even at zero, so a quiet ten minutes reads as quiet rather
         // than as a hook that never ran.
@@ -9914,6 +9918,10 @@ public:
                      "overseer: presence flag: {} logout(s) on shared accounts marked only their "
                      "own character offline in the last 10 minutes",
                      g_characterOnlyLogouts.exchange(0));
+            LOG_INFO("module.overseer",
+                     "overseer: raid seat fence: {} seat(s) fenced, {} flight(s) this module did "
+                     "not issue refused in the last 10 minutes (#2053)",
+                     _fencedSeats.size(), g_raidSeatFlightsRefused.exchange(0));
         }
         if (_rosterTimer >= ROSTER_POLL_MS)
         {
@@ -9929,6 +9937,8 @@ public:
             KeepTownLeadersGrounded();
             // And a member roaming alone, for the same reason (#1518).
             KeepRoamersGrounded();
+            // And a guild's raid seat, which no errand holds (#2053).
+            KeepRaidSeatsOffUnissuedFlights();
             CarryStandingFlights();
         }
         if (_partyTimer >= PARTY_POLL_MS)
@@ -58553,6 +58563,8 @@ private:
         std::atomic<bool> errand{false};
         std::atomic<uint64> errandIssued{0};
         std::atomic<bool> errandOnWalkway{false};
+        // An idle raid seat (KeepRaidSeatsOffUnissuedFlights, #2053).
+        std::atomic<bool> seat{false};
     };
 
     // One plus the timestamp of the RPG status `ai` carries now.
@@ -58568,7 +58580,8 @@ private:
         {
             bool const crossing = _gate->active;
             bool const errand = _gate->errand;
-            if (!action || (!crossing && !errand))
+            bool const seat = _gate->seat;
+            if (!action || (!crossing && !errand && !seat))
                 return true;
             using Tick = OverseerDecisions::CrossingRpgAction;
             Tick tick = Tick::Other;
@@ -58580,10 +58593,14 @@ private:
             uint64 const stamp = FlightStamp(_ai);
             if (OverseerDecisions::CrossingAllowsRpgAction(crossing, tick,
                                                            _gate->issued == stamp) &&
+                OverseerDecisions::RaidSeatAllowsRpgAction(seat, tick,
+                                                           _gate->issued == stamp || _gate->errandIssued == stamp) &&
                 OverseerDecisions::ErrandAllowsRpgAction(errand, tick,
                                                          _gate->errandIssued == stamp,
                                                          _gate->errandOnWalkway))
                 return true;
+            if (seat && tick == Tick::GroundTaxi)
+                ++g_raidSeatFlightsRefused;
             if (crossing)
                 _gate->issued = 0;
             if (tick == Tick::GroundTaxi)
@@ -58651,6 +58668,75 @@ private:
                 gate->errand = false;
             it = gate ? std::next(it) : _crossingFlightGates.erase(it);
         }
+    }
+
+    // The names of every raid lineup, re-read each minute, and the seats whose
+    // fence is up. World thread only.
+    std::set<std::string> _lineupSeats;
+    std::set<std::string> _fencedSeats;
+
+    // A failed read keeps the names read last; the sentinel row tells it from an
+    // empty table, as in ReloadRaidSpecTargets.
+    void ReloadFlightFenceSeats()
+    {
+        if (!RaidSeatsPresent())
+            return;
+        QueryResult rows = CharacterDatabase.Query(
+            "SELECT DISTINCT s.name FROM (SELECT 1) AS _sentinel "
+            "LEFT JOIN overseer_raid_seat s ON 1=1");
+        if (!rows)
+            return;
+        std::set<std::string> names;
+        do
+        {
+            Field* const row = rows->Fetch();
+            if (!row[0].IsNull())
+                names.insert(row[0].Get<std::string>());
+        } while (rows->NextRow());
+        _lineupSeats.swap(names);
+    }
+
+    // AN IDLE RAID SEAT STAYS OFF FLIGHTS NOBODY ORDERED (#2053). It rolls,
+    // wanders and fights as before; the listener refuses only a taxi whose
+    // stamp is not a leg of this module's (ConsiderFlight clears each at issue).
+    // A seat already in the air lands where it was going.
+    void KeepRaidSeatsOffUnissuedFlights()
+    {
+        std::set<std::string> fenced;
+        for (std::string const& name : _lineupSeats)
+        {
+            Player* const bot = ObjectAccessor::FindPlayerByName(name);
+            // Not SteerableAI: a guild's seat is on no roster, so that answers
+            // null for it. A character a person plays is left alone.
+            if (!bot || !bot->IsInWorld() || !bot->GetSession() ||
+                !OverseerCompat::SessionIsHeadless(*bot->GetSession()))
+                continue;
+            PlayerbotAI* const ai = GET_PLAYERBOT_AI(bot);
+            if (!ai || !OverseerDecisions::RaidSeatIsFenced(true, OnRoster(name), bot->GetLevel()))
+                continue;
+            // A leg issued before the gate was made left no stamp on it, so a
+            // seat without a gate gets one only between two flights.
+            auto const slot = _crossingFlightGates.find(name);
+            bool const hasGate = slot != _crossingFlightGates.end() && !slot->second.expired();
+            if (!hasGate && ai->rpgInfo.GetStatus() == RPG_TRAVEL_FLIGHT)
+                continue;
+            if (auto const gate = FlightGateFor(name, ai))
+            {
+                gate->seat = true;
+                fenced.insert(name);
+            }
+        }
+        for (std::string const& name : _fencedSeats)
+        {
+            if (fenced.count(name))
+                continue;
+            auto const slot = _crossingFlightGates.find(name);
+            if (slot == _crossingFlightGates.end())
+                continue;
+            if (auto const gate = slot->second.lock())
+                gate->seat = false;
+        }
+        _fencedSeats.swap(fenced);
     }
 
     // Cleared at issue, not on the next poll: the flight master may be a step away.

@@ -9390,6 +9390,16 @@ bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued,
     return action != CrossingRpgAction::GroundTaxi || issued;
 }
 
+bool RaidSeatAllowsRpgAction(bool fenced, CrossingRpgAction action, bool issued)
+{
+    return !fenced || action != CrossingRpgAction::GroundTaxi || issued;
+}
+
+bool RaidSeatIsFenced(bool inLineup, bool onRoster, std::uint32_t level)
+{
+    return inLineup && !onRoster && level >= RAID_SEAT_FENCE_LEVEL;
+}
+
 bool FlightStatusIsIssuedLeg(bool statusIsTravelFlight, std::uint64_t issuedStamp,
                              std::uint64_t statusStamp)
 {
