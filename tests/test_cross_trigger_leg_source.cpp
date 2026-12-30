@@ -64,18 +64,23 @@ int main()
                            "teleport->target_X", "return true;"}))
         return Fail("same-map trigger completion must follow the handler and target readback");
 
-    // The job walk must reach and knock on the same-map trigger before testing
-    // whether it is near the berth.
+    // The job walk picks trigger 527 as its goal before testing whether it is
+    // near the berth: knock when on it, and otherwise send the same near step
+    // or far walk the berth gets at the goal chosen.
     std::string const job = Body(text, "void DriveCrossJobWalk(");
     if (job.empty())
         return Fail("cannot find DriveCrossJobWalk");
     if (!InOrder(job, {"if (memo.rideSameMap &&",
                        "RideFirstLegIsCanopyTrigger(p->GetZoneId()",
                        "GetAreaTrigger(527)",
+                       "CanopyTriggerLegFor(",
                        "StepThroughAreaTrigger(name, p, \"trigger:527\")",
-                       "StepTowardBerth(p, origin, trigger->x, trigger->y, trigger->z)",
-                       "if (nearBerth)"}))
-        return Fail("the job berth walk must take trigger 527 before approaching its berth");
+                       "goalX = trigger->x",
+                       "if (nearGoal)",
+                       "StepTowardBerth(p, origin, goalX, goalY, goalZ)",
+                       "ev.boxX = goalX",
+                       "IssueMailWalkLeg(p, ev, true)"}))
+        return Fail("the job walk must send trigger 527 through its near step or far walk");
 
     // The lone crossing first aim is trigger:527 only for a same-map canopy
     // ride. The ordinary at:<map>:... berth aim remains the non-canopy branch.

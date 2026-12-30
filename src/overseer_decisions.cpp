@@ -4824,6 +4824,11 @@ bool ArrivalAnswersLearnAim(bool aimNamesTrainerRole, bool creatureTrains)
     return aimNamesTrainerRole || creatureTrains;
 }
 
+bool ArrivalBuysClassSpells(std::string const& aim, bool respecPending)
+{
+    return aim == RESPEC_AIM && !respecPending;
+}
+
 bool IsMaintenanceErrand(std::string const& aim)
 {
     // ASKED OF THE ONE VOCABULARY (#378). This used to carry its own copy of
@@ -11036,6 +11041,15 @@ bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ)
     if (zoneId == 141 && z > berthZ + 200.0f)
         return true;  // Teldrassil above the Rut'theran (sea) level.
     return false;
+}
+
+CanopyTriggerLeg CanopyTriggerLegFor(float yardsToTrigger, float knockYards)
+{
+    if (yardsToTrigger <= knockYards)
+        return CanopyTriggerLeg::Knock;
+    if (yardsToTrigger <= SPAWN_WALK_ARRIVE_YARDS + 5.f)
+        return CanopyTriggerLeg::Step;
+    return CanopyTriggerLeg::Walk;
 }
 
 char const* StrandedWayName(StrandedWay way)
@@ -19664,6 +19678,21 @@ GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
     return byRoster;
 }
 
+RaidAtDoorCount CountRaidMemberAtDoor(bool alive, bool ghostGoingIn, bool atStaging,
+                                      GearRole duty, bool isHead)
+{
+    RaidAtDoorCount count;
+    if ((!alive && !ghostGoingIn) || !atStaging)
+        return count;
+    count.seats = 1;
+    count.head = isHead;
+    if (duty == GearRole::Tank)
+        count.tanks = 1;
+    else if (duty == GearRole::Healer)
+        count.healers = 1;
+    return count;
+}
+
 bool RaidReadsCrossing(RaidCrossingFacts const& facts)
 {
     if (facts.dungeonOwns || !facts.headReady ||
@@ -24217,7 +24246,7 @@ ExitEffects ExitStep(ExitReading const& reading)
     {
         ExitMemberReading const& member = reading.members[i];
         ExitMemberEffect& effect = effects.members[i];
-        if (effect.step == ExitHearthStep::Cast)
+        if (!reading.membersGoOnToDoor && effect.step == ExitHearthStep::Cast)
         {
             effect.facts.landingWithinLeaderWalkRange =
                 ExitHearthLandingWithinWalkRange(member.bind, leaderLanding, reading.maxWalkYards);

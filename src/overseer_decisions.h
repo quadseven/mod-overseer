@@ -12909,6 +12909,17 @@ bool SameMapTriggerLanded(float nowX, float nowY, float targetX, float targetY);
 // 141) counts when the member stands well above the stop's own level.
 bool RideFirstLegIsCanopyTrigger(std::uint32_t zoneId, float z, float berthZ);
 
+// How a job's walk covers the ground to that trigger. StepTowardBerth is one
+// short proved step, so a member far out takes the far walk the berth gets
+// (mod-overseer#1787).
+enum class CanopyTriggerLeg
+{
+    Knock,  // within knockYards: step through it
+    Step,   // within the far walk's arrival: the short proved step
+    Walk    // further out: the far walk
+};
+CanopyTriggerLeg CanopyTriggerLegFor(float yardsToTrigger, float knockYards);
+
 // ------------------------ a member stranded on another continent (#274) --
 //
 // THE CROSSING ABOVE ONLY EVER MOVED A DUNGEON RUN'S LEADER, so a follower on
@@ -22801,7 +22812,8 @@ struct RaidRunFacts
     // Raid members in the world, the head included.
     unsigned inWorld{0};
     // Raid members on the outside map within RAID_ASSEMBLE_YARDS of the staging
-    // point, the head included.
+    // point, the head included, who are alive or whose corpse is inside. Any
+    // other dead member there is not one (CountRaidMemberAtDoor, #1950).
     unsigned assembled{0};
     // The same count without the head, taken in the same pass, so ENTER's
     // "everyone else has crossed" never subtracts a head that was not counted.
@@ -23012,6 +23024,27 @@ RaidQuorum RaidQuorumForOrder(RaidQuorum configured, RaidDoor const* door,
 // order gave the seat decides, and the roster's reading stands for a seat that
 // is neither tank nor healer, or a member with no seat.
 GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster);
+
+// A DEAD MEMBER AT THE DOOR IS NOT A SEAT THE RAID CAN ENTER WITH (#1950).
+// The census used to add whoever stood within RAID_ASSEMBLE_YARDS, and a dead
+// tank or healer filled that duty, so the quorum could be met by corpses.
+// `alive` is the member's own IsAlive (a ghost is not alive). `ghostGoingIn` is
+// a ghost whose corpse lies inside: the core lets it through and raises it on
+// arrival, and the run-back after a wipe waits for it at the door, so it counts
+// like the living. `atStaging` is
+// the distance test the census already made. A member that counts adds one
+// seat, and one tank or one healer when that is its duty. The head is named
+// only when it counts.
+struct RaidAtDoorCount
+{
+    unsigned seats{0};
+    unsigned tanks{0};
+    unsigned healers{0};
+    bool head{false};
+};
+
+RaidAtDoorCount CountRaidMemberAtDoor(bool alive, bool ghostGoingIn, bool atStaging,
+                                      GearRole duty, bool isHead);
 
 // Is the raid wiped, by RAID_WIPE_PCT? See that constant.
 bool RaidWiped(RaidRunFacts const& facts);
@@ -26645,6 +26678,14 @@ std::vector<RunTimelineEvent> RaidTimelineEvents(RaidTimelineSnapshot const& bef
 // Trainer::IsTrainerValidForPlayer, which for a class trainer is a class match.
 constexpr char const* RESPEC_AIM = "class trainer";
 
+// Does an arrival under `aim` buy the member its class spells? A family member
+// sent to its class trainer on an errand of its own used to stand there and
+// leave: only the family's training stop bought anything, and that stop walks
+// the leader, so a member far from him never came to a trainer. A talent reset
+// walks under the same words and needs the purse for itself, so while one is
+// pending nothing else is bought.
+bool ArrivalBuysClassSpells(std::string const& aim, bool respecPending);
+
 // Creature::CanResetTalents refuses anybody below level 10.
 constexpr uint32_t RESPEC_MIN_LEVEL = 10;
 
@@ -27394,6 +27435,10 @@ struct ExitReading
     // unknown for a leader who is not in the world.
     ExitHearthLanding leaderBind;
     ExitHearthLanding leaderStanding;
+    // The members stand OUTSIDE and go on to the door once the stone has landed
+    // them (#1472), so the landing is not measured to the leader: he is inside,
+    // on another map, and no inn is within a walk of him.
+    bool membersGoOnToDoor{false};
     bool doorMapKnown{false};
     uint32_t doorMapId{0};
     bool familyHearthedOut{false};

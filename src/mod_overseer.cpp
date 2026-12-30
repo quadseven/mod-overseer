@@ -21321,6 +21321,34 @@ private:
             "UPDATE overseer_roster SET learn_fishing = 0 WHERE name = '{}'", Esc(name));
     }
 
+    // A FAMILY MEMBER'S OWN VISIT TO ITS CLASS TRAINER. The purchase is the one
+    // the training stop and a guild member's visit make: the member's own gold,
+    // through the core's own trainer.
+    void BuyClassSpellsOnArrival(std::string const& name, Player* bot, uint32 entry)
+    {
+        Trainer::Trainer* trainer = entry ? sObjectMgr->GetTrainer(entry) : nullptr;
+        if (!trainer || trainer->GetTrainerType() != Trainer::Type::Class ||
+            !trainer->IsTrainerValidForPlayer(bot))
+            return;
+        Creature* npc = bot->FindNearestCreature(entry, TRAVEL_ARRIVED_YARDS);
+        if (!npc || !npc->IsAlive() || npc->IsHostileTo(bot))
+        {
+            LOG_INFO("module.overseer",
+                     "overseer: '{}' came to its class trainer {} and cannot use it - {}",
+                     name, entry,
+                     !npc ? "it is not within the arrival radius"
+                          : !npc->IsAlive() ? "it is dead" : "it is hostile");
+            return;
+        }
+        uint64 const before = bot->GetMoney();
+        std::size_t offered = 0;
+        unsigned const learned = BuyAffordableClassSpells(trainer, npc, bot, &offered);
+        LOG_INFO("module.overseer",
+                 "overseer: '{}' (level {}) learned {} of {} class spell(s) on its own visit "
+                 "to trainer {} for {} copper of its own",
+                 name, bot->GetLevel(), learned, offered, entry, before - bot->GetMoney());
+    }
+
     // Teach Fishing to `bot` if it is standing at a trainer (creature `entry`)
     // that offers it and `learn_fishing` asked for it. OPPORTUNISTIC, THE
     // SAME SHAPE AS DiscoverFlightPointOnArrival, AND FOR THE SAME REASON:
@@ -34617,6 +34645,12 @@ private:
                         // for it. See TrainFishingOnArrival.
                         TrainFishingOnArrival(name, bot, entry);
 
+                        // A member sent to its class trainer buys there what it
+                        // can pay for (wow-overseer#4483).
+                        if (OverseerDecisions::ArrivalBuysClassSpells(
+                                target, _respecErrands.count(name) != 0))
+                            BuyClassSpellsOnArrival(name, bot, entry);
+
                         // AND AN ARRIVAL IN TOWN IS NOT HANDED A RANDOM STATUS
                         // (wow-overseer#378): see TakesNewRpgOffOnArrival. Before
                         // the release, for the reason the counter hold above is.
@@ -44771,6 +44805,9 @@ private:
         // set, and then the old rule holds.
         bool doorMapKnown{false};
         uint32 doorMapId{0};
+        // The members are outside and walk back IN (#1472), so where the stone
+        // lands them is not measured to the leader. See ExitReading.
+        bool membersGoOnToDoor{false};
         // When the walk out began failing, for the off-continent bound (#1202).
         // Zero until a caller knows it, and then the stone stays withheld.
         std::time_t walkFailingSince{0};
@@ -45337,7 +45374,8 @@ private:
 
     // PREFLIGHT THE FAMILY BEFORE A HEARTH: every proposed landing is checked
     // against where the leader will be after this pass. The catch-up walk cannot
-    // reunite a member beyond its foot limit, so that stone is withheld. Returns
+    // reunite a member beyond its foot limit, so that stone is withheld. A member
+    // walking back in to a leader inside (#1472) is not measured. Returns
     // whether a hearth is in play, which is what holds adoption back.
     bool DriveExitHearths(std::string const& family, std::string const& leaderName,
                           std::vector<std::string> const& members, ExitHearthEpisode& episode,
@@ -45351,6 +45389,7 @@ private:
         reading.leaderName = leaderName;
         reading.doorMapKnown = episode.doorMapKnown;
         reading.doorMapId = episode.doorMapId;
+        reading.membersGoOnToDoor = episode.membersGoOnToDoor;
         reading.familyHearthedOut = EpisodeHearthedSomebodyOut(episode, members);
         reading.maxWalkYards = CATCH_UP_FOOT_LIMIT_YARDS;
         reading.episodeSeconds = static_cast<uint32>(std::time(nullptr) - episode.since);
@@ -48354,15 +48393,20 @@ private:
         // sooner when the ground gave the walk up, a member with a usable
         // stone is cast for through the existing hearth drive; one without
         // keeps its walk. The stone is withheld when it is bound off the door's
-        // continent (#1388), so this never strands a member across the sea.
+        // continent (#1388), so this never strands a member across the sea. How
+        // far the inn is from the leader does not count here (membersGoOnToDoor):
+        // the walk below takes the member from its inn to the door.
         std::string const family = FamilyOfCharacter(leaderName);
         ExitHearthEpisode& episode = _strandedHearths[family];
-        if (episode.mapId != door->map)
+        // An empty episode reads map 0, which is also the map of every door in the
+        // Eastern Kingdoms, so the map alone does not say whether it was set up.
+        if (!episode.doorMapKnown || episode.mapId != door->map)
         {
             episode = ExitHearthEpisode();
             episode.mapId = door->map;
             episode.doorMapKnown = true;
             episode.doorMapId = door->map;
+            episode.membersGoOnToDoor = true;
             episode.since = std::time(nullptr);
         }
         time_t const walkNow = std::time(nullptr);
@@ -58863,45 +58907,47 @@ private:
 
         // A SAME-MAP RIDE FROM THE CANOPY first goes through the area trigger
         // 527 that carries the member down to the sea-level stop: the navmesh
-        // has no route from the canopy to the berth, so the berth walk would
-        // stall. Walk to the trigger source, then step through it
-        // (mod-overseer#1787).
+        // has no route from the canopy to the berth. Until the member knocks on
+        // it, the trigger is this walk's goal in place of the berth, reached by
+        // the same far walk and last steps (mod-overseer#1787).
+        float goalX = route.berthX, goalY = route.berthY, goalZ = route.berthZ;
+        bool goalKnown = route.world.berthKnown;
+        std::string goal = boat + "'s berth";
         if (memo.rideSameMap &&
             OverseerDecisions::RideFirstLegIsCanopyTrigger(p->GetZoneId(),
                                                            p->GetPositionZ(),
                                                            route.berthZ))
         {
-            AreaTrigger const* const trigger = sObjectMgr->GetAreaTrigger(527);
-            if (trigger)
+            if (AreaTrigger const* const trigger = sObjectMgr->GetAreaTrigger(527))
             {
-                float const dist = p->GetExactDist2d(trigger->x, trigger->y);
-                if (dist <= TRAVEL_ARRIVED_POSITION_YARDS)
+                D::CanopyTriggerLeg const leg = D::CanopyTriggerLegFor(
+                    p->GetExactDist2d(trigger->x, trigger->y), TRAVEL_ARRIVED_POSITION_YARDS);
+                if (leg == D::CanopyTriggerLeg::Knock)
                 {
-                    // At the trigger source: step through it down to Rut'theran.
-                    if (StepThroughAreaTrigger(name, p, "trigger:527"))
-                    {
-                        // crossed: fall through to the berth walk below.
-                    }
-                    else
+                    if (!StepThroughAreaTrigger(name, p, "trigger:527"))
                     {
                         holdIt();
                         return;
                     }
+                    // Down at Rut'theran: the berth walk has its own tries.
+                    memo.jobWalks = 0;
+                    memo.jobFineSteps = 0;
                 }
                 else
                 {
-                    // Walk to the trigger source.
-                    holdIt();
-                    StepTowardBerth(p, origin, trigger->x, trigger->y, trigger->z);
-                    return;
+                    goalX = trigger->x;
+                    goalY = trigger->y;
+                    goalZ = trigger->z;
+                    goalKnown = true;
+                    goal = "area trigger 527 above " + boat + "'s berth";
                 }
             }
         }
 
-        bool const nearBerth =
-            route.world.berthKnown && p->GetMapId() == origin &&
-            p->GetExactDist2d(route.berthX, route.berthY) <= D::SPAWN_WALK_ARRIVE_YARDS + 5.f;
-        if (nearBerth)
+        bool const nearGoal =
+            goalKnown && p->GetMapId() == origin &&
+            p->GetExactDist2d(goalX, goalY) <= D::SPAWN_WALK_ARRIVE_YARDS + 5.f;
+        if (nearGoal)
         {
             if (++memo.jobFineSteps > D::CROSS_FINE_STEP_TRIES)
             {
@@ -58909,18 +58955,18 @@ private:
                 return;
             }
             holdIt();
-            StepTowardBerth(p, origin, route.berthX, route.berthY, route.berthZ);
+            StepTowardBerth(p, origin, goalX, goalY, goalZ);
             return;
         }
 
-        releaseIt("it is walking to the berth again");
+        releaseIt("it is walking toward the berth again");
         if (memo.jobWalks >= D::CROSS_BERTH_WALK_TRIES)
         {
             FinishCrossJob(name, D::CrossEnd::Refused, D::CrossRefusal::GroundGaveUp, true);
             return;
         }
         ++memo.jobWalks;
-        if (!route.world.berthKnown || p->GetMapId() != origin)
+        if (!goalKnown || p->GetMapId() != origin)
             return;
 
         MailWalkEvidence ev;
@@ -58932,15 +58978,15 @@ private:
         ev.fromY = p->GetPositionY();
         ev.fromZ = p->GetPositionZ();
         ev.haveMailbox = true;
-        ev.mailboxName = boat + "'s berth";
-        ev.boxX = route.berthX;
-        ev.boxY = route.berthY;
-        ev.boxZ = route.berthZ;
+        ev.mailboxName = goal;
+        ev.boxX = goalX;
+        ev.boxY = goalY;
+        ev.boxZ = goalZ;
         ev.startYards = ev.bestYards = ev.nowYards = p->GetExactDist(ev.boxX, ev.boxY, ev.boxZ);
         ev.far = D::FarWalkAllowedAt(origin, p->GetZoneId());
         if (ev.far)
         {
-            ev.travel.target = "the berth of '" + boat + "'";
+            ev.travel.target = goal;
             ev.travel.mapId = origin;
             ev.travel.x = ev.boxX;
             ev.travel.y = ev.boxY;
@@ -58965,9 +59011,9 @@ private:
         check.ev = ev;
         _pendingMailWalks.push_back(check);
         LOG_INFO("module.overseer",
-                 "overseer: cross-to-map {} - '{}' walks to the berth for '{}' at ({:.1f}, "
+                 "overseer: cross-to-map {} - '{}' walks to {} at ({:.1f}, "
                  "{:.1f}, {:.1f}) on map {}, {:.0f} yards away (walk {} of {}) - {}",
-                 memo.jobRow, name, boat, route.berthX, route.berthY, route.berthZ, origin,
+                 memo.jobRow, name, goal, goalX, goalY, goalZ, origin,
                  ev.startYards, memo.jobWalks, D::CROSS_BERTH_WALK_TRIES, why);
     }
 
@@ -64121,7 +64167,6 @@ private:
                              member->GetDistance(door->stageX, door->stageY, door->stageZ) <=
                                  OverseerDecisions::RAID_ASSEMBLE_YARDS)
                     {
-                        ++facts.assembled;
                         auto const specIt = quorumSpecs.find(member->GetName());
                         auto const roleIt = seatRoles.find(member->GetName());
                         OverseerDecisions::GearRole const duty = OverseerDecisions::RaidDutyAtDoor(
@@ -64129,16 +64174,22 @@ private:
                             GearRoleFor(member->getClass(),
                                         specIt == quorumSpecs.end() ? uint8(255)
                                                                     : specIt->second));
-                        if (duty == OverseerDecisions::GearRole::Tank)
-                            ++facts.assembledTanks;
-                        else if (duty == OverseerDecisions::GearRole::Healer)
-                            ++facts.assembledHealers;
+                        // A corpse at the staging point is not a seat, and does not
+                        // fill a tank or healer (#1950). A ghost whose corpse is
+                        // inside is one: stepping through raises it.
+                        OverseerDecisions::RaidAtDoorCount const counted =
+                            OverseerDecisions::CountRaidMemberAtDoor(
+                                member->IsAlive(), RaidGhostOf(member, door), true, duty,
+                                member == head);
+                        facts.assembled += counted.seats;
+                        facts.assembledTanks += counted.tanks;
+                        facts.assembledHealers += counted.healers;
                         // THE HEAD IS TOLD APART IN THE SAME LOOP that counts
                         // him, so "everyone else at the door" can never
                         // subtract a head this loop did not count.
-                        if (member == head)
+                        if (counted.head)
                             facts.headAssembled = true;
-                        else
+                        else if (counted.seats != 0)
                             ++facts.othersAssembled;
                     }
                     else if (member->GetMapId() != door->outsideMapId)
