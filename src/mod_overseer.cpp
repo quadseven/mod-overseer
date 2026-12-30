@@ -25823,15 +25823,22 @@ private:
         Refused
     };
 
+    // THE UPPER SPIRE DOOR HAS THE SAME SEARCH (`spireDoor`, #2058), see
+    // OverseerDecisions::SpireDoorSearch: over ground and water only, and aimed at
+    // the door itself. It gives the whole way in `spireDoor` and makes no step.
     static MoltenCoreWalkwayLegResult MoltenCoreWalkwayLeg(
-        Player* bot, WorldPosition const& want, WorldPosition& step)
+        Player* bot, WorldPosition const& want, WorldPosition& step,
+        std::vector<OverseerDecisions::MailWalkPoint>* spireDoor = nullptr)
     {
         namespace W = OverseerDecisions::MoltenCoreWalkway;
         float const ax = want.GetPositionX();
         float const ay = want.GetPositionY();
         float const az = want.GetPositionZ();
         if (want.GetMapId() != bot->GetMapId() ||
-            !OverseerDecisions::AimOnMoltenCoreWalkway(bot->GetMapId(), ax, ay, az))
+            !(spireDoor ? OverseerDecisions::SpireDoorSearchServes(
+                              bot->GetMapId(), ax, ay, az, bot->GetPositionX(),
+                              bot->GetPositionY())
+                        : OverseerDecisions::AimOnMoltenCoreWalkway(bot->GetMapId(), ax, ay, az)))
             return MoltenCoreWalkwayLegResult::NotApplicable;
         Map* const map = bot->GetMap();
         if (!map)
@@ -25863,16 +25870,24 @@ private:
         dtNavMeshQuery const* const query = ownQuery.get();
 
         dtQueryFilter filter;
-        filter.setIncludeFlags(W::INCLUDE_FLAGS);
+        filter.setIncludeFlags(spireDoor ? static_cast<uint16>(W::NAV_GROUND | W::NAV_WATER)
+                                         : W::INCLUDE_FLAGS);
         filter.setExcludeFlags(W::EXCLUDE_FLAGS);
 
         // FROM FAR AWAY THE SEARCH AIMS AT THE NEARER GATE (#1557, round 2):
         // past W::SEARCH_REACH_YARDS a search for Lothos runs out of nodes over
         // the open ground outside the mountain. Each gate routes to him, and a
         // walker at a gate is inside the reach, so it searches for him next.
-        OverseerDecisions::WalkwaySearchTarget const target =
+        OverseerDecisions::WalkwaySearchTarget target =
             OverseerDecisions::WalkwaySearchTargetFor(bot->GetPositionX(), bot->GetPositionY(),
                                                       ax, ay, az);
+        if (spireDoor)
+        {
+            target = {};
+            target.x = ax;
+            target.y = ay;
+            target.z = az;
+        }
         char const* const toward = target.gate ? W::GATE_NAME[target.gateIndex] : "Lothos";
 
         // Detour's axes are (y, z, x) of the world's.
@@ -25904,7 +25919,7 @@ private:
             thread_local std::map<std::string, std::time_t> saidRefused;
             std::time_t const now = std::time(nullptr);
             std::time_t& last = saidRefused[bot->GetName()];
-            if (now - last >= 60)
+            if (!spireDoor && now - last >= 60)
             {
                 last = now;
                 LOG_INFO("module.overseer",
@@ -25941,7 +25956,7 @@ private:
                                                     target.y, target.z))
             return MoltenCoreWalkwayLegResult::Refused;
 
-        static constexpr int MAX_CORNERS = 64;
+        static constexpr int MAX_CORNERS = W::MAX_CORRIDOR_POLYS + 1;
         float cornerAt[MAX_CORNERS * 3];
         int cornerCount = 0;
         if (dtStatusFailed(query->findStraightPath(startAt, endAt, corridor, corridorSize,
@@ -25952,6 +25967,11 @@ private:
         std::vector<OverseerDecisions::MailWalkPoint> points;
         for (int i = 0; i < cornerCount; ++i)
             points.push_back({cornerAt[i * 3 + 2], cornerAt[i * 3], cornerAt[i * 3 + 1]});
+        if (spireDoor)
+        {
+            *spireDoor = std::move(points);
+            return MoltenCoreWalkwayLegResult::Ready;
+        }
         // A STEP THAT LASTS THE POLL (#1557, round 2): see W::LONG_STEP_YARDS.
         // An eight-yard step is walked in a second, the aim at a place then ends
         // in an idle, and the bot's own wander walked the rest of every poll
@@ -25967,25 +25987,7 @@ private:
         float footing = 0.f;
         float stepYards = OverseerDecisions::WalkwayStepYards(points);
         OverseerDecisions::FirstLegPick pick;
-        bool held = false;
-        for (;;)
-        {
-            pick = OverseerDecisions::PickFirstLegWaypoint(
-                points, stepYards, TRAVEL_FIRST_LEG_STRIDE_YARDS, TRAVEL_GROUND_DROP_YARDS);
-            bool const longStep = stepYards > W::STEP_YARDS;
-            bool const moverReaches =
-                pick.found &&
-                (!longStep || StockPathWalks(bot, pick.point.x, pick.point.y, pick.point.z));
-            bool const groundHolds =
-                moverReaches && GroundHolds(bot, pick.point.x, pick.point.y, footing);
-            bool const clearPath = groundHolds &&
-                                   NothingInTheWay(bot, pick.point.x, pick.point.y, footing);
-            held = OverseerDecisions::WalkwayStepHasPhysicalSupport(
-                groundHolds, clearPath, pick.point.z, footing, TRAVEL_GROUND_SNAP_YARDS);
-            if (held || !longStep)
-                break;
-            stepYards = W::STEP_YARDS;
-        }
+        bool const held = WalkwayHeldStep(bot, points, stepYards, pick, footing);
         if (!held)
         {
             // SAID, like a search that found no route (#2000): the way is there
@@ -26021,6 +26023,74 @@ private:
                      pick.point.y, footing, stepYards);
         }
         return MoltenCoreWalkwayLegResult::Ready;
+    }
+
+    // The next step along a way's points: `stepYards` along it where the mover's own
+    // path reaches that far and ground and line hold, else W::STEP_YARDS asked the
+    // same of ground and line. False when neither holds.
+    static bool WalkwayHeldStep(Player* bot,
+                                std::vector<OverseerDecisions::MailWalkPoint> const& points,
+                                float& stepYards, OverseerDecisions::FirstLegPick& pick,
+                                float& footing)
+    {
+        namespace W = OverseerDecisions::MoltenCoreWalkway;
+        bool held = false;
+        for (;;)
+        {
+            pick = OverseerDecisions::PickFirstLegWaypoint(
+                points, stepYards, TRAVEL_FIRST_LEG_STRIDE_YARDS, TRAVEL_GROUND_DROP_YARDS);
+            bool const longStep = stepYards > W::STEP_YARDS;
+            bool const moverReaches =
+                pick.found &&
+                (!longStep || StockPathWalks(bot, pick.point.x, pick.point.y, pick.point.z));
+            bool const groundHolds =
+                moverReaches && GroundHolds(bot, pick.point.x, pick.point.y, footing);
+            bool const clearPath = groundHolds &&
+                                   NothingInTheWay(bot, pick.point.x, pick.point.y, footing);
+            held = OverseerDecisions::WalkwayStepHasPhysicalSupport(
+                groundHolds, clearPath, pick.point.z, footing, TRAVEL_GROUND_SNAP_YARDS);
+            if (held || !longStep)
+                break;
+            stepYards = W::STEP_YARDS;
+        }
+        return held;
+    }
+
+    // THE WAY TO THE UPPER SPIRE DOOR WHERE THE CORE HAS NO WHOLE PATH (#2058), from
+    // the character's own place; empty where the core has one, where the wide search
+    // does not serve, or while none is known. The book says when a search is due.
+    static std::vector<OverseerDecisions::MailWalkPoint> SpireDoorWay(Player* bot, float x,
+                                                                      float y, float z)
+    {
+        if (!OverseerDecisions::SpireDoorSearchServes(bot->GetMapId(), x, y, z,
+                                                      bot->GetPositionX(), bot->GetPositionY()))
+            return {};
+        thread_local OverseerDecisions::SpireDoorWayBook book;
+        return book.Ahead(
+            bot->GetName(), {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+            {x, y, z}, static_cast<std::int64_t>(std::time(nullptr)),
+            [bot, x, y, z]() {
+                std::vector<OverseerDecisions::MailWalkPoint> way;
+                if (StockPathWalks(bot, x, y, z))
+                    return way;
+                WorldPosition unused;
+                bool const found =
+                    MoltenCoreWalkwayLeg(bot, WorldPosition(bot->GetMapId(), x, y, z), unused,
+                                         &way) == MoltenCoreWalkwayLegResult::Ready;
+                thread_local std::map<std::string, std::time_t> said;
+                std::time_t const now = std::time(nullptr);
+                std::time_t& last = said[bot->GetName()];
+                if (now - last < 60)
+                    return way;
+                last = now;
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' at ({:.1f}, {:.1f}, {:.1f}) has no whole path of the "
+                         "core's to the Upper Spire door; the wide search {} ({:.0f} yards) (#2058)",
+                         bot->GetName(), bot->GetPositionX(), bot->GetPositionY(),
+                         bot->GetPositionZ(), found ? "has the way" : "has none either",
+                         OverseerDecisions::WayYards(way));
+                return way;
+            });
     }
 
     // ------------------------------------ THE WAY ROUND AN OBSTACLE (#316) --
@@ -28465,17 +28535,43 @@ private:
         if (walkway == MoltenCoreWalkwayLegResult::Refused)
             return false;
 
-        // 1. THE NAVMESH FIRST, AND USUALLY THE NAVMESH IS ENOUGH.
-        if (NavmeshRoutes(bot, wx, wy, wz))
+        // 0b. THE UPPER SPIRE DOOR, WHERE THE CORE HAS NO WHOLE PATH (#2058). The two
+        // rules after it take a path that is not finished when it ends at the aim's
+        // height, and from here that is a ledge beside the door with 500 yards still
+        // to walk. So they have no turn, and without a step along the way that was
+        // found the short step below has it.
+        bool halfPathOnly = false;
+        if (want.GetMapId() == bot->GetMapId() &&
+            OverseerDecisions::SpireDoorSearchServes(want.GetMapId(), wx, wy, wz,
+                                                     bot->GetPositionX(), bot->GetPositionY()))
         {
-            step = WorldPosition(want.GetMapId(), wx, wy, wz);
-            return by("a navmesh path that need not be finished");
+            std::vector<OverseerDecisions::MailWalkPoint> const way =
+                SpireDoorWay(bot, wx, wy, wz);
+            halfPathOnly = !way.empty() || !StockPathWalks(bot, wx, wy, wz);
+            float stepYards = OverseerDecisions::WalkwayStepYards(way);
+            float footing = 0.f;
+            OverseerDecisions::FirstLegPick pick;
+            if (!way.empty() && WalkwayHeldStep(bot, way, stepYards, pick, footing))
+            {
+                step = WorldPosition(want.GetMapId(), pick.point.x, pick.point.y, footing);
+                return by("the wide search to the Spire door");
+            }
         }
 
-        // A winding route can exceed the native smoothing buffer even when
-        // the destination is nearby. Walk a short, natively checked leg of it.
-        if (NavmeshWalkingLeg(bot, WorldPosition(want.GetMapId(), wx, wy, wz), step))
-            return by("the first leg of a longer navmesh path");
+        if (!halfPathOnly)
+        {
+            // 1. THE NAVMESH FIRST, AND USUALLY THE NAVMESH IS ENOUGH.
+            if (NavmeshRoutes(bot, wx, wy, wz))
+            {
+                step = WorldPosition(want.GetMapId(), wx, wy, wz);
+                return by("a navmesh path that need not be finished");
+            }
+
+            // A winding route can exceed the native smoothing buffer even when
+            // the destination is nearby. Walk a short, natively checked leg of it.
+            if (NavmeshWalkingLeg(bot, WorldPosition(want.GetMapId(), wx, wy, wz), step))
+                return by("the first leg of a longer navmesh path");
+        }
 
         // Standing on it already. Nothing to step toward and nothing to check;
         // the arrival branches in DriveTravel are what act on this.
@@ -93562,6 +93658,9 @@ private:
         // given more time.
         float wayAtClock{-1.f};
         unsigned moreTimes{0};
+        // It is on a way the wide search found (#2058): now, and ever.
+        bool onDoorWay{false};
+        bool doorWayClockSet{false};
         // THE ROAD THAT ROUTE TAKES, read once per route (2026-10-10): the
         // serial of the route last read, and whether it crosses ground far
         // above the walker. See FarWalkRoadLethal.
@@ -93726,12 +93825,46 @@ private:
     {
         std::vector<OverseerDecisions::RoutePoint> const& road = ev.travel.route;
         if (road.empty())
-            return NavmeshWayYards(member, ev.boxX, ev.boxY, ev.boxZ);
+        {
+            float const whole = NavmeshWayYards(member, ev.boxX, ev.boxY, ev.boxZ);
+            if (whole > 0.f)
+                return whole;
+            // Round the Spire door the core has none where there is a way (#2058).
+            float const wide = OverseerDecisions::WayYards(
+                SpireDoorWay(member, ev.boxX, ev.boxY, ev.boxZ));
+            return wide > 0.f ? wide : -1.f;
+        }
         std::size_t const at = std::min<std::size_t>(ev.travel.routeCursor.at, road.size() - 1);
         std::vector<OverseerDecisions::RoutePoint> const left(road.begin() + at, road.end());
         return member->GetExactDist2d(road[at].x, road[at].y) +
                OverseerDecisions::RouteLengthYards(left) +
                std::hypot(road.back().x - ev.boxX, road.back().y - ev.boxY);
+    }
+
+    // A RAID SEAT ON A WAY THE WIDE SEARCH FOUND IS READ ALONG IT (#2058). The way
+    // goes round the mountain, so by the straight line such a walker stands still or
+    // goes back. The first time the clock is cut from the way as well.
+    static void ReadDoorWay(Player* member, MailWalkEvidence& ev)
+    {
+        namespace D = OverseerDecisions;
+        float const way = D::WayYards(SpireDoorWay(member, ev.boxX, ev.boxY, ev.boxZ));
+        bool const on = way > 0.f;
+        if (on)
+        {
+            ev.nowYards = way;
+            if (!ev.onDoorWay)
+                ev.bestYards = way;
+            if (!ev.doorWayClockSet)
+            {
+                ev.doorWayClockSet = true;
+                ev.wayAtClock = way;
+                ev.timeoutMs = std::max<uint32>(
+                    ev.timeoutMs, ev.waitedMs + D::FarWalkRouteTimeoutSeconds(way) * 1000u);
+            }
+        }
+        else if (ev.onDoorWay)
+            ev.bestYards = ev.nowYards;
+        ev.onDoorWay = on;
     }
 
     // A raid seat's walk whose clock ran out goes on while it still gets along
@@ -96174,6 +96307,8 @@ private:
                 // By way of a pad when the destination is on another level of
                 // the map (2026-10-09).
                 ev.nowYards = WalkYardsLeft(bot, check);
+                if (check.id == D::RAID_SEAT_WALK_ROW && facts.alive && ev.travel.route.empty())
+                    ReadDoorWay(bot, ev);
                 // A far walk that goes round reads its progress along the route
                 // and its clock from the route's length (2026-10-08).
                 bool walkedOnRoute = false;

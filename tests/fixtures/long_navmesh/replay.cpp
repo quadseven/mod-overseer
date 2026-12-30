@@ -59,6 +59,8 @@ using PathType = unsigned;
 bool disconnected = false, shortcut = false, farEnd = false,
      shortLegRefused = false;
 bool remoteStart = false, steepFirstLeg = false;
+// The core's half path to the Upper Spire door: it ends on the ledge beside it.
+bool ledgeBesideDoor = false;
 int nativeLegChecks = 0;
 // Navigation readings are the fixture boundary. The pinned core's real
 // FindSmoothPath, queried on the captured route, exhausted all 148 points;
@@ -86,13 +88,19 @@ struct PathGenerator {
       return PATHFIND_NOT_USING_PATH;
     if (farEnd)
       return PATHFIND_FARFROMPOLY_END;
+    if (ledgeBesideDoor)
+      return 0;
     return !near && !straight ? PATHFIND_NOPATH : 0;
   }
   G3D::Vector3 GetActualEndPosition() const {
+    if (ledgeBesideDoor && !near)
+      return {-7522.f, -1214.f, 290.f};
     return near ? G3D::Vector3{x, y, z}
                 : G3D::Vector3{2575.47f, 1085.6f, 51.9772f};
   }
   std::vector<G3D::Vector3> GetPath() const {
+    if (ledgeBesideDoor && !near)
+      return {{bot->x, bot->y, bot->z}, {-7400, -1220, 288}, {-7522, -1214, 290}};
     if (!near && !straight)
       return {{bot->x, bot->y, bot->z}, {x, y, z}};
     if (near)
@@ -121,6 +129,23 @@ enum class MoltenCoreWalkwayLegResult { NotApplicable, Ready, Refused };
 MoltenCoreWalkwayLegResult MoltenCoreWalkwayLeg(Player *, WorldPosition const &,
                                                 WorldPosition &) {
   return MoltenCoreWalkwayLegResult::NotApplicable;
+}
+// The wide search to the Upper Spire door reads the same navmesh (#2058): its
+// answer, and whether the step along it held, are readings here.
+bool StockPathWalks(Player *, float, float, float) { return false; }
+std::vector<OverseerDecisions::MailWalkPoint> doorWay;
+bool doorStepHolds = true;
+std::vector<OverseerDecisions::MailWalkPoint> SpireDoorWay(Player *, float,
+                                                           float, float) {
+  return doorWay;
+}
+bool WalkwayHeldStep(Player *,
+                     std::vector<OverseerDecisions::MailWalkPoint> const &way,
+                     float &, OverseerDecisions::FirstLegPick &pick,
+                     float &footing) {
+  pick.point = way[1];
+  footing = way[1].z;
+  return doorStepHolds;
 }
 // RUNTIME_BODIES
 // This is the session/transport boundary. It models the core refusing any
@@ -175,6 +200,28 @@ int main() {
   steepFirstLeg = true;
   check("first-stride cliff stays refused", !GroundedStep(&bot, goal, step));
   steepFirstLeg = false;
+  // #2058: the ledge is at the Spire door's height and does not lead to it.
+  Player seat;
+  seat.map = 0;
+  seat.x = -7253;
+  seat.y = -1240;
+  seat.z = 287;
+  WorldPosition const spireDoor(0, -7524.7f, -1228.41f, 287.204f);
+  ledgeBesideDoor = true;
+  check("the ledge passes the rule that asks its height alone",
+        NavmeshRoutes(&seat, spireDoor.x, spireDoor.y, spireDoor.z));
+  check("the half path to the ledge is no road to the Spire door",
+        !GroundedStep(&seat, spireDoor, step));
+  doorWay = {{-7253, -1240, 287}, {-7240, -1230, 285}, {-7524.7f, -1228.4f, 287}};
+  check("the way that was found gives the step",
+        GroundedStep(&seat, spireDoor, step) && step.x == -7240);
+  doorStepHolds = false;
+  check("a step of it that does not hold hands out no half path either",
+        !GroundedStep(&seat, spireDoor, step));
+  seat.x = -8300;
+  check("farther out than the search serves, the older rule stands",
+        GroundedStep(&seat, spireDoor, step) && step.x == spireDoor.x);
+  ledgeBesideDoor = false;
   auto shape = TriggerShapeOf(door);
   bool const inside = OverseerDecisions::InsideAreaTrigger(
       shape, 2593.94f, 1119.2f, 50.6439f, 0.f);

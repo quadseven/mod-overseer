@@ -35418,6 +35418,67 @@ constexpr std::uint32_t BOGUS_LINK_FROM[BOGUS_LINK_COUNT] = {3380, 3380};
 constexpr std::uint32_t BOGUS_LINK_TO[BOGUS_LINK_COUNT] = {1485, 1486};
 }  // namespace MoltenCoreWalkway
 
+// THE SAME WIDE SEARCH FOR THE UPPER SPIRE DOOR (#2058). The way to it goes once
+// round inside the mountain and up a ramp, so a place 250 yards from the door is
+// 600 to 900 yards of walking from it. The core's path has 1024 search nodes and
+// 74 points of four yards: it finds no whole path there, and the half path it
+// gives can end on a ledge beside the door that does not lead to it. Replayed over
+// the shipped v20 tiles from 856 places within REACH_YARDS of the door, the
+// core's search reaches the door from 133 and the walkway's from 756. One such
+// search costs about 3 ms and at worst some tens, the core's own under 1 ms, so
+// the way it finds is kept (SpireDoorWayBook) and walked down.
+namespace SpireDoorSearch
+{
+// An aim this near the door's staging point is an aim at the door. It covers the
+// point on the trigger, 12.6 yards from it.
+constexpr float AIM_RADIUS_YARDS = 15.f;
+constexpr float AIM_HEIGHT_YARDS = 8.f;
+// In the plane, from the walker to the aim. Past it the search begins to run out
+// of nodes, and the survey carries the walk.
+constexpr float REACH_YARDS = 500.f;
+// A walker this near its kept way is still on it.
+constexpr float ON_WAY_YARDS = 6.f;
+// An aim that moved less than this is the same aim.
+constexpr float SAME_AIM_YARDS = 5.f;
+// The least time between two searches for one walker.
+constexpr std::int64_t AGAIN_SECONDS = 10;
+}  // namespace SpireDoorSearch
+
+// Is the wide search asked for a walk from (fromX, fromY) to this aim: the aim is
+// the Upper Spire door and the walker is within REACH_YARDS of it.
+bool SpireDoorSearchServes(std::uint32_t mapId, float aimX, float aimY, float aimZ, float fromX,
+                           float fromY);
+
+// What is left of a way for a walker at `at`: its own place first, then the
+// corners still ahead. Empty when it is off the way by more than ON_WAY_YARDS. A
+// way that winds round above itself is told apart by height.
+std::vector<MailWalkPoint> RestOfWay(std::vector<MailWalkPoint> const& way, MailWalkPoint at);
+
+// The length of a way along its corners, in yards.
+float WayYards(std::vector<MailWalkPoint> const& way);
+
+// THE WAYS TO THE SPIRE DOOR THAT WERE FOUND, one per walker. A walker on its kept
+// way is answered from it. `search` is asked only when there is none, at most once
+// in AGAIN_SECONDS for one walker and once a second for all of them together, so
+// one poll never pays for two. An empty answer means "none known now".
+class SpireDoorWayBook
+{
+public:
+    std::vector<MailWalkPoint> Ahead(std::string const& name, MailWalkPoint at, MailWalkPoint aim,
+                                     std::int64_t nowSeconds,
+                                     std::function<std::vector<MailWalkPoint>()> const& search);
+
+private:
+    struct Kept
+    {
+        std::vector<MailWalkPoint> way;
+        MailWalkPoint aim;
+        std::int64_t searchedAt{0};
+    };
+    std::map<std::string, Kept> _kept;
+    std::int64_t _lastSearch{0};
+};
+
 // Is this aim on the walkway Lothos stands on? False on any other map.
 bool AimOnMoltenCoreWalkway(std::uint32_t mapId, float x, float y, float z);
 

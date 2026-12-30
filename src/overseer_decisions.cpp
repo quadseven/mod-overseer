@@ -32213,6 +32213,79 @@ std::string ShareRetentionDeleteSql(std::vector<uint32_t> const& ids)
 
 // ------------------------------ the Molten Core entrance walkway (#1573) --
 
+bool SpireDoorSearchServes(std::uint32_t mapId, float aimX, float aimY, float aimZ, float fromX,
+                           float fromY)
+{
+    namespace S = SpireDoorSearch;
+    static RaidDoor const* const door = RaidDoorFor("ubrs");
+    if (!door || mapId != door->outsideMapId || !std::isfinite(aimX) || !std::isfinite(aimY) ||
+        !std::isfinite(aimZ) || !std::isfinite(fromX) || !std::isfinite(fromY))
+        return false;
+    return std::hypot(aimX - door->stageX, aimY - door->stageY) <= S::AIM_RADIUS_YARDS &&
+           std::fabs(aimZ - door->stageZ) <= S::AIM_HEIGHT_YARDS &&
+           std::hypot(fromX - aimX, fromY - aimY) <= S::REACH_YARDS;
+}
+
+std::vector<MailWalkPoint> RestOfWay(std::vector<MailWalkPoint> const& way, MailWalkPoint at)
+{
+    float nearest = SpireDoorSearch::ON_WAY_YARDS;
+    std::size_t next = 0;
+    for (std::size_t i = 1; i < way.size(); ++i)
+    {
+        MailWalkPoint const& a = way[i - 1];
+        float const lx = way[i].x - a.x, ly = way[i].y - a.y, lz = way[i].z - a.z;
+        float const length = lx * lx + ly * ly + lz * lz;
+        float const along =
+            length > 0.f
+                ? std::clamp(((at.x - a.x) * lx + (at.y - a.y) * ly + (at.z - a.z) * lz) / length,
+                             0.f, 1.f)
+                : 0.f;
+        float const off =
+            std::hypot(at.x - a.x - along * lx, at.y - a.y - along * ly, at.z - a.z - along * lz);
+        // At a corner both of its legs are as near: the later one goes on.
+        if (off <= nearest)
+        {
+            nearest = off;
+            next = i;
+        }
+    }
+    if (!next)
+        return {};
+    std::vector<MailWalkPoint> rest{at};
+    rest.insert(rest.end(), way.begin() + static_cast<std::ptrdiff_t>(next), way.end());
+    return rest;
+}
+
+float WayYards(std::vector<MailWalkPoint> const& way)
+{
+    float yards = 0.f;
+    for (std::size_t i = 1; i < way.size(); ++i)
+        yards += std::hypot(way[i].x - way[i - 1].x, way[i].y - way[i - 1].y,
+                            way[i].z - way[i - 1].z);
+    return yards;
+}
+
+std::vector<MailWalkPoint> SpireDoorWayBook::Ahead(
+    std::string const& name, MailWalkPoint at, MailWalkPoint aim, std::int64_t nowSeconds,
+    std::function<std::vector<MailWalkPoint>()> const& search)
+{
+    namespace S = SpireDoorSearch;
+    Kept& kept = _kept[name];
+    if (std::hypot(kept.aim.x - aim.x, kept.aim.y - aim.y, kept.aim.z - aim.z) <= S::SAME_AIM_YARDS)
+    {
+        std::vector<MailWalkPoint> rest = RestOfWay(kept.way, at);
+        if (!rest.empty())
+            return rest;
+    }
+    if (nowSeconds <= _lastSearch || nowSeconds - kept.searchedAt < S::AGAIN_SECONDS)
+        return {};
+    _lastSearch = nowSeconds;
+    kept.searchedAt = nowSeconds;
+    kept.aim = aim;
+    kept.way = search();
+    return kept.way;
+}
+
 bool AimOnMoltenCoreWalkway(std::uint32_t mapId, float x, float y, float z)
 {
     namespace W = MoltenCoreWalkway;
