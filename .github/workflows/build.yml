@@ -48,13 +48,13 @@ name: Build against the pinned core
 # caches are keyed on the two pinned SHAs, so a version bump correctly starts
 # cold rather than silently reusing a stale cache.
 #
-# PUBLISHES TO GHCR (2026-08-27, the operator's explicit ask). The compile-check build
-# above stays exactly as it was - proven, unchanged, --load into a local-only
-# tag. A SEPARATE step re-runs the identical build, now warm from that step's
-# cache, and pushes it to ghcr.io/quadseven/mod-overseer. That split is
-# deliberate: if the push step ever breaks (auth, registry-side outage,
-# whatever), the compile-check that every other PR here actually gates on is
-# untouched and keeps answering "does the code build" on its own.
+# PUBLISHES TO GHCR (2026-08-27, the operator's explicit ask). The compile-check
+# build loads the image once, under its local tag and, on a non-pull-request
+# event, under the GHCR tags too. A SEPARATE step pushes that same loaded image
+# with docker push and never builds it a second time. Keeping the push in its
+# own step means a registry-side outage (auth, 5xx, whatever) cannot change the
+# compile answer every pull request gates on; the push step retries only the
+# push, up to three times, and a failed compile still fails the job first.
 #
 # WHY THIS EXISTS: the whole point of moving this module public
 # was removing its dependency on quadseven/infra's self-hosted NAS-backed
@@ -251,13 +251,20 @@ jobs:
 
       - name: Build (compile only, no push)
         working-directory: acore
+        env:
+          BUILD_EVENT: ${{ github.event_name }}
+          GHCR_TAG: ${{ github.sha }}
         run: |
           set -euo pipefail
+          tags=(-t mod-overseer-buildcheck:local)
+          if [ "$BUILD_EVENT" != "pull_request" ]; then
+            tags+=(-t "${GHCR_IMAGE}:${GHCR_TAG}" -t "${GHCR_IMAGE}:latest")
+          fi
           docker buildx build \
             --cache-from type=local,src=/tmp/buildx-cache \
             --cache-to type=local,dest=/tmp/buildx-cache-new,mode=max \
             -f apps/docker/Dockerfile \
-            -t mod-overseer-buildcheck:local \
+            "${tags[@]}" \
             --load \
             .
 
@@ -286,22 +293,27 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Deliberately a SECOND buildx invocation rather than adding --push to
-      # the compile-check step above: buildx cannot --load and --push in the
-      # same call, and keeping the compile-check untouched means the gate
-      # every PR here actually depends on cannot be affected by anything
-      # below this line. Warm from the cache the compile-check just
-      # populated, so this is a re-tag-and-upload, not a second cold build -
-      # the Dockerfile's layers already exist locally.
+      # Pushes the image the Build step loaded, never a second build. buildx
+      # cannot --load and --push in one call, and replacing --push with this
+      # retryable docker push keeps the compile-check untouched. The three
+      # attempts retry only the push inside this step; a job restarted by hand
+      # compiles again first.
       - name: Push to GHCR
         if: github.event_name != 'pull_request'
-        working-directory: acore
+        env:
+          GHCR_TAG: ${{ github.sha }}
         run: |
           set -euo pipefail
-          docker buildx build \
-            --cache-from type=local,src=/tmp/buildx-cache \
-            -f apps/docker/Dockerfile \
-            -t "${GHCR_IMAGE}:${{ github.sha }}" \
-            -t "${GHCR_IMAGE}:latest" \
-            --push \
-            .
+          sha_tag="${GHCR_IMAGE}:${GHCR_TAG}"
+          latest_tag="${GHCR_IMAGE}:latest"
+          for attempt in 1 2 3; do
+            if docker push "$sha_tag" && docker push "$latest_tag"; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Push to GHCR: docker push failed after 3 attempts" >&2
+              exit 1
+            fi
+            echo "Push to GHCR: attempt $attempt failed, retrying..."
+            sleep 10
+          done
