@@ -86,6 +86,57 @@ void TheRaidKeepsItsHead()
           RunLetsTheLeaderFetch(FetchRunPhase::Committed) == FetchRunAnswer::Refuse);
 }
 
+void AFullBagDoesNotShutTheRaidsOwnDoor()
+{
+    for (RaidRunPhase const phase : {RaidRunPhase::Enter, RaidRunPhase::Hold,
+                                     RaidRunPhase::Clear, RaidRunPhase::Recover})
+        Check("the run knocks its raiders through", RaidSendsThroughItsDoor(phase));
+    for (RaidRunPhase const phase : {RaidRunPhase::Idle, RaidRunPhase::Form,
+                                     RaidRunPhase::Assemble, RaidRunPhase::Restage})
+        Check("and sends nobody through before", !RaidSendsThroughItsDoor(phase));
+}
+
+// Which raid's door the bag hold could shut at all: one whose map has a row in the
+// dungeon table. The Upper Spire shares the Lower Spire's map, Molten Core has none.
+bool HasADungeonRow(std::string const& table, unsigned insideMapId)
+{
+    // A row begins {"name", outside map, entry trigger, inside map, ...
+    std::string const wanted = std::to_string(insideMapId);
+    for (std::size_t at = table.find("\n            {\""); at != std::string::npos;
+         at = table.find("\n            {\"", at + 1))
+    {
+        std::size_t field = at;
+        for (int comma = 0; comma < 3; ++comma)
+            field = table.find(',', field + 1);
+        std::size_t const end = table.find(',', field + 1);
+        if (table.substr(field + 2, end - field - 2) == wanted)
+            return true;
+    }
+    return false;
+}
+
+void TheHookLetsTheRaidIn(std::string const& text)
+{
+    std::string const table =
+        Body(text, "    static std::vector<DungeonPortal> const& DungeonPortals()");
+    Check("the Upper Spire's map is in the dungeon table",
+          HasADungeonRow(table, RaidDoorFor("ubrs")->insideMapId));
+    Check("Molten Core's is not, so its door was never shut",
+          !HasADungeonRow(table, RaidDoorFor("moltencore")->insideMapId));
+    std::string const hook = Body(text, "    static bool DoorShutFor(");
+    std::size_t const open = hook.find("RaidDoorOpenOnto(player->GetName()) == targetMapId");
+    Check("the hook asks for the raid's own door first",
+          open != std::string::npos && open < hook.find("DungeonDoorShut("));
+    Check("and only a member of a raid group is let through",
+          hook.find("group->isRaidGroup()") < open);
+    std::string const drive = Body(text, "    void DriveRaidRun()");
+    std::size_t const fresh = drive.find("std::map<std::string, uint32> doorsOpen;");
+    std::size_t const loop = drive.find(": LoadFamilyRosters())");
+    std::size_t const set = drive.find("SetRaidDoorsOpen(std::move(doorsOpen));");
+    Check("every poll replaces the whole book, so a family that is gone holds no door open",
+          fresh < loop && loop < set && set != std::string::npos);
+}
+
 void WhoLeftTheRaidDoesNotWalkToIt()
 {
     Check("a member that was put out of the raid gets nothing for its walk",
@@ -179,6 +230,7 @@ void ThePlacesThatAsk()
                       "                member.onItsOwnErrand = true;") == 2);
     Check("a walk back under way ends for it",
           text.find("!WalksToItsRaid(fetch.target)") != std::string::npos);
+    TheHookLetsTheRaidIn(text);
     std::string const on = Body(text, "    bool OnARaidRunNow(std::string const& name) const");
     Check("a head that is not in the world is on no raid run",
           on.find("return player && InARaidRun(player, name);") != std::string::npos);
@@ -200,6 +252,7 @@ int main()
     OnlyOnTheRaidsOwnWalk();
     TheWayBackIsWalkedToo();
     TheRaidKeepsItsHead();
+    AFullBagDoesNotShutTheRaidsOwnDoor();
     WhoLeftTheRaidDoesNotWalkToIt();
     OnlyTheLoanIsTakenBack();
     TheHeadDoesNotStopForIt();

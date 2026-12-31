@@ -27781,6 +27781,12 @@ EvacuationStart DungeonEvacuationStart(bool coordinatorKnowsItsDoor, bool inside
 // crossing). A ghost is never refused: its corpse may be inside.
 bool DungeonDoorShut(bool familyBagHeld, bool enteringDungeonMap, bool alive, bool steered);
 
+// NOT AT A RAID'S OWN DOOR (wow-overseer ticket 4431). A raid does not go to town for
+// bag room, so there the refusal would only leave its people outside. True in each
+// phase in which the run knocks a raider through its door: ENTER, a straggler in HOLD
+// and CLEAR, and RECOVER.
+bool RaidSendsThroughItsDoor(RaidRunPhase phase);
+
 // A FAMILY ALREADY INSIDE IS NOT HELD AT THE DOOR. A run with a member inside
 // makes room rather than leaving (DungeonRunBagAnswer), so no town trip follows
 // and a shut door only strands whoever is outside. On the dev realm one member

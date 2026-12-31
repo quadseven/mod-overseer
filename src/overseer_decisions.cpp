@@ -24583,6 +24583,12 @@ bool DungeonDoorShut(bool familyBagHeld, bool enteringDungeonMap, bool alive, bo
     return familyBagHeld && enteringDungeonMap && alive && steered;
 }
 
+bool RaidSendsThroughItsDoor(RaidRunPhase phase)
+{
+    return phase == RaidRunPhase::Enter || phase == RaidRunPhase::Hold ||
+           phase == RaidRunPhase::Clear || phase == RaidRunPhase::Recover;
+}
+
 bool FamilyDoorHeldForBags(bool noBagRoom, bool runHasMembersInside)
 {
     return noBagRoom && !runHasMembersInside;
