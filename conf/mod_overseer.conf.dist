@@ -826,8 +826,9 @@
 #                     keep a family member lent to it through the family-seat
 #                     path, counted from the run's start. Past it the member
 #                     leaves the run's group and its family has it back; the
-#                     run goes on without it, or ends by its own verdict when
-#                     it was the tank or healer. 0 turns the bound off.
+#                     run goes on without it. A run without its tank or healer
+#                     ends, so a lent tank or healer is given back 30 minutes
+#                     later than this. 0 turns the bound off for every seat.
 #
 #        Default:     2700 (45 minutes)
 #
