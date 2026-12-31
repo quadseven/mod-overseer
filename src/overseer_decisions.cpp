@@ -14841,6 +14841,24 @@ std::string VoidStretchRefusal(std::uint32_t mapId, float fromX, float fromY, fl
     return std::string();
 }
 
+std::string VoidStretchRefusalOnWay(std::uint32_t mapId, float fromX, float fromY,
+                                    std::vector<RoutePoint> const& route, std::size_t at,
+                                    float toX, float toY, bool onFoot)
+{
+    float x = fromX;
+    float y = fromY;
+    for (std::size_t i = at; i < route.size(); ++i)
+    {
+        std::string const reason =
+            VoidStretchRefusal(mapId, x, y, route[i].x, route[i].y, onFoot);
+        if (!reason.empty())
+            return reason;
+        x = route[i].x;
+        y = route[i].y;
+    }
+    return VoidStretchRefusal(mapId, x, y, toX, toY, onFoot);
+}
+
 std::uint32_t DiedOnLegsOnRoute(std::vector<RouteLegSpan> const& legs,
                                 std::vector<DiedOnLeg> const& died, std::time_t now)
 {
@@ -17007,6 +17025,26 @@ HoldGroundVerdict HoldGroundStep(HoldGroundWait& wait, HoldGroundFacts const& fa
     if (now - wait.since < limits.maxWaitSeconds)
         return HoldGroundVerdict::Wait;
     wait = HoldGroundWait{};
+    return HoldGroundVerdict::PlaceOverdue;
+}
+
+HoldGroundVerdict RefusedWalkStep(RefusedWalk& walk, HoldGroundFacts const& facts, float x,
+                                  float y, float furthestYards,
+                                  HoldGroundLimits const& limits, int64_t now)
+{
+    int64_t const before = walk.wait.since;
+    HoldGroundVerdict const verdict = HoldGroundStep(walk.wait, facts, limits, now);
+    if (verdict != HoldGroundVerdict::Wait)
+        return verdict;
+    if (walk.wait.since != before)
+    {
+        walk.x = x;
+        walk.y = y;
+        return HoldGroundVerdict::Wait;
+    }
+    if (WithinRadius(walk.x, walk.y, x, y, furthestYards))
+        return HoldGroundVerdict::Wait;
+    walk = RefusedWalk{};
     return HoldGroundVerdict::PlaceOverdue;
 }
 

@@ -12,6 +12,11 @@
  * not held yet. One that stands still is held at once, and no walk puts a hold
  * off for longer than the limit.
  *
+ * THE SECOND STOP. The travel drive also stops a walk, when every bearing toward
+ * the aim is refused. It did so without the question, and the same leader fell
+ * out of the world five times in one hour on one errand. It asks the same rule
+ * now.
+ *
  * Compiled against src/overseer_decisions.cpp and nothing else. The second half
  * reads src/mod_overseer.cpp as text, because the adapter needs a core.
  */
@@ -32,6 +37,8 @@ using OverseerDecisions::HoldGroundLimits;
 using OverseerDecisions::HoldGroundStep;
 using OverseerDecisions::HoldGroundVerdict;
 using OverseerDecisions::HoldGroundWait;
+using OverseerDecisions::RefusedWalk;
+using OverseerDecisions::RefusedWalkStep;
 
 namespace
 {
@@ -50,6 +57,14 @@ void Check(char const* what, bool ok)
 // minutes.
 constexpr HoldGroundLimits LIMITS{10.f, 1800, 300};
 constexpr int64_t START = 1000000;
+
+// The text from `start` up to `end`, empty when either is missing.
+std::string Between(std::string const& text, std::string const& start, std::string const& end)
+{
+    std::size_t const from = text.find(start);
+    std::size_t const to = from == std::string::npos ? from : text.find(end, from);
+    return to == std::string::npos ? std::string() : text.substr(from, to - from + end.size());
+}
 
 // What the module read at 14:49:29: moving, no floor, no polygon.
 HoldGroundFacts InTheRock()
@@ -193,9 +208,102 @@ void TheAdapterAsksFirst()
     std::size_t const queue = text.find("if (FinderWaitsForGround(coord, leaderName, names, now))");
     Check("the finder asks for ground before it queues the family",
           queue != std::string::npos && queue < text.find("sLFGMgr->JoinLfg(leader,"));
+    std::string const reader = Between(text, "static OverseerDecisions::HoldGroundFacts WalkGround(", "\n    }\n");
     Check("a passenger and a flyer are not walking",
-          before.find("!who->GetTransport() && !who->GetVehicle() && !who->CanFly()") !=
+          reader.find("!who->GetTransport() && !who->GetVehicle() && !who->CanFly()") !=
               std::string::npos);
+    Check("the hold reads the ground by it",
+          before.find("WalkGround(who)") != std::string::npos);
+}
+
+// The travel drive refused the next step of a walk that runs over nothing.
+void ARefusedWalkIsShort()
+{
+    constexpr float FURTHEST = 60.f;
+    auto step = [](RefusedWalk& walk, HoldGroundFacts const& facts, float x, int64_t after)
+    { return RefusedWalkStep(walk, facts, x, 0.f, FURTHEST, LIMITS, START + after); };
+
+    RefusedWalk walk;
+    Check("in the rock: the walk runs on", step(walk, InTheRock(), 0.f, 0) == HoldGroundVerdict::Wait);
+    Check("and on, a second later", step(walk, InTheRock(), 7.f, 1) == HoldGroundVerdict::Wait);
+    HoldGroundFacts ground = InTheRock();
+    ground.floorFound = true;
+    Check("the first ground stops it, in the middle of the walk",
+          step(walk, ground, 14.f, 2) == HoldGroundVerdict::Place && walk.wait.since == 0);
+
+    RefusedWalk mesh;
+    step(mesh, InTheRock(), 0.f, 0);
+    HoldGroundFacts polygon = InTheRock();
+    polygon.onNavmesh = true;
+    Check("so does the first navmesh", step(mesh, polygon, 7.f, 1) == HoldGroundVerdict::Place);
+
+    RefusedWalk far;
+    int seconds = 0;
+    HoldGroundVerdict last = HoldGroundVerdict::Wait;
+    for (; seconds < 400 && last == HoldGroundVerdict::Wait; ++seconds)
+        last = step(far, InTheRock(), 7.f * seconds, seconds);
+    Check("sixty yards of nothing are the end, not 2,335",
+          last == HoldGroundVerdict::PlaceOverdue && 7.f * (seconds - 1) == 63.f);
+    Check("and the next walk is measured from its own start",
+          step(far, InTheRock(), 500.f, 500) == HoldGroundVerdict::Wait);
+
+    RefusedWalk old;
+    step(old, InTheRock(), 0.f, 0);
+    Check("an old refusal is forgotten and its start with it",
+          step(old, InTheRock(), 5000.f, 3600) == HoldGroundVerdict::Wait && old.x == 5000.f);
+
+    RefusedWalk slow;
+    step(slow, InTheRock(), 0.f, 0);
+    int64_t t = 0;
+    do
+        last = step(slow, InTheRock(), 1.f, t += 30);
+    while (last == HoldGroundVerdict::Wait && t < 4000);
+    Check("one that gets nowhere ends at the holds' limit",
+          last == HoldGroundVerdict::PlaceOverdue && t == 1800);
+
+    RefusedWalk still;
+    HoldGroundFacts standing = InTheRock();
+    standing.walking = false;
+    Check("nothing carries it: stopped as before", step(still, standing, 0.f, 0) == HoldGroundVerdict::Place);
+}
+
+// The travel drive's stop on a refused step.
+void TheRefusedStepAsksToo()
+{
+    std::ifstream source("src/mod_overseer.cpp");
+    std::string const text((std::istreambuf_iterator<char>(source)),
+                           std::istreambuf_iterator<char>());
+    std::string const stopper = Between(text, "static void StopRefusedWalk(", "\n    }\n");
+    std::size_t const asked = stopper.find("OverseerDecisions::RefusedWalkStep(");
+    std::size_t const guard =
+        stopper.find("if (onGround != OverseerDecisions::HoldGroundVerdict::Wait)", asked);
+    std::size_t const cleared = stopper.find("bot->GetMotionMaster()->Clear();", guard);
+    std::size_t const stopped = stopper.find("bot->StopMoving();", cleared);
+    std::size_t const closed = stopper.find("\n        }\n", stopped);
+    Check("a refused step asks for ground before it stops the walk",
+          asked != std::string::npos && guard != std::string::npos);
+    Check("and stops it only when the answer is not to wait",
+          cleared != std::string::npos && stopped != std::string::npos &&
+              closed != std::string::npos);
+    Check("nothing stops the walk before the question",
+          stopper.find("StopMoving()") == stopped + 5 && stopper.find("->Clear()") > guard);
+    Check("the rpg mover is taken off either way",
+          stopper.find("rpgInfo.ChangeToIdle()", closed) != std::string::npos &&
+              stopper.find("\"-new rpg\"", closed) != std::string::npos);
+    Check("it reads the ground the way the hold does",
+          stopper.find("WalkGround(bot)") != std::string::npos);
+
+    std::string const watch = Between(text, "static void WatchRefusedWalk(", "\n    }\n");
+    std::size_t const same = watch.find("bot->movespline->GetId() != walk->second.splineId");
+    std::size_t const again = watch.find("StopRefusedWalk(bot, botAI);");
+    Check("the watch asks again, and only about the refused walk",
+          same != std::string::npos && again != std::string::npos && same < again);
+    std::size_t const called = text.find("WatchRefusedWalk(bot);");
+    Check("once a second, beside the airborne guard",
+          called != std::string::npos && called < text.find("if (GuardAirborne(name, bot))") &&
+              text.find("if (GuardAirborne(name, bot))") - called < 600);
+    std::size_t const held = text.find("OverseerDecisions::FootingHeld(state.footing);\n            RefusedWalks().erase(bot->GetName());");
+    Check("a proved step ends the refusal", held != std::string::npos);
 }
 
 }  // namespace
@@ -207,6 +315,8 @@ int main()
     AnotherWalkIsAnotherWait();
     TheFinderWaitsToo();
     TheAdapterAsksFirst();
+    ARefusedWalkIsShort();
+    TheRefusedStepAsksToo();
     if (failures)
     {
         std::printf("%d failure(s)\n", failures);

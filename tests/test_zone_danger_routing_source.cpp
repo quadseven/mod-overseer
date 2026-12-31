@@ -118,8 +118,13 @@ int main()
         return Fail("a refused zone walk must be refused and released like the death breaker's");
 
     // #1534: a line across the recorded no-ground stretch takes the same refusal.
-    if (refusal.find("OverseerDecisions::VoidStretchRefusal(") == std::string::npos)
-        return Fail("the drive must ask the no-ground stretch rule");
+    // It is asked about the way that is walked: the planned route from where the
+    // walker has got to on it.
+    std::size_t const voidAt = refusal.find("OverseerDecisions::VoidStretchRefusalOnWay(");
+    if (voidAt == std::string::npos)
+        return Fail("the drive must ask the no-ground stretch rule about the way");
+    if (refusal.find("state.route, state.routeCursor.at,", voidAt) == std::string::npos)
+        return Fail("the way is the planned route from the walker's place on it");
 
     // #1573: a raid's far seats do not set the level a walker's road is judged
     // at. The party levels come from the pure rule, told whether the group is

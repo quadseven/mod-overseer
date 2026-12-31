@@ -18041,6 +18041,16 @@ bool LineCrossesVoidStretch(VoidStretch const& stretch, std::uint32_t mapId, flo
 std::string VoidStretchRefusal(std::uint32_t mapId, float fromX, float fromY, float toX,
                                float toY, bool onFoot);
 
+// THE SAME QUESTION ABOUT THE WAY THAT IS WALKED. A walk with a planned route goes
+// from the walker to the route's point `at`, along the points after it, and from
+// the last one to the aim. The straight line from the walker to the aim is walked by
+// nobody then, and judging it refused every walk from the Burning Steppes to
+// Stormwind although its route goes round by Redridge. With no route the straight
+// line is the way, and it is judged as above.
+std::string VoidStretchRefusalOnWay(std::uint32_t mapId, float fromX, float fromY,
+                                    std::vector<RoutePoint> const& route, std::size_t at,
+                                    float toX, float toY, bool onFoot);
+
 // ------------------ a staging walk that is measured rather than routed (#342) --
 //
 // THE ROUTE PLANNER ABOVE IS RIGHT ABOUT ITS GRAPH AND WRONG ABOUT THE WORLD,
@@ -19897,6 +19907,23 @@ bool HoldHasGround(HoldGroundFacts const& facts, float floorReachYards);
 
 HoldGroundVerdict HoldGroundStep(HoldGroundWait& wait, HoldGroundFacts const& facts,
                                  HoldGroundLimits const& limits, int64_t now);
+
+// A REFUSED TRAVEL STEP STOPS THE WALK UNDER THE SAME RULE (#1970), AND SOONER.
+//
+// The travel drive stops a walk when it can prove no ground toward the aim. A
+// leader inside a hillside was stopped that way and fell out of the world, five
+// times in one hour on one errand. So it waits as a hold does. But a refused
+// walk once ran on for 2,335 yards, so this wait also ends `furthestYards` from
+// where it began: Place on the first ground, PlaceOverdue at the distance.
+struct RefusedWalk
+{
+    HoldGroundWait wait;
+    float x{0.f};  // where the wait began
+    float y{0.f};
+};
+HoldGroundVerdict RefusedWalkStep(RefusedWalk& walk, HoldGroundFacts const& facts, float x,
+                                  float y, float furthestYards,
+                                  HoldGroundLimits const& limits, int64_t now);
 
 // THE DUNGEON FINDER TAKES NOBODY IN FROM A PLACE WITH NO GROUND.
 //
