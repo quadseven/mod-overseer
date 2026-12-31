@@ -181,7 +181,8 @@ void NothingWalksWhenTheRunBackWouldNot()
     facts.membersSick = true;
     RaidRunStep const sick = StepRaidRun(RaidRunPhase::Recover, facts);
     CheckPhase("the sickness hold is RECOVER", sick.phase, RaidRunPhase::Recover);
-    Check("and walks nobody in while it holds", !sick.seatsToDoor && !sick.runBack);
+    Check("and walks nobody in while it holds", !sick.seatsToDoor && !sick.knockMembers);
+    Check("while the ghosts walk to the door (#2079)", sick.runBack);
 
     // A second wipe at the same place inside 600 s ends the attempt.
     facts = TenRaisedOutside();

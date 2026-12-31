@@ -64001,6 +64001,31 @@ private:
         return released;
     }
 
+    // NAME THE GHOSTS THE HEALER LEAVES ALONE (RaidKeepsGhostFromHealer), every
+    // seat's and not only the family's: the stuck-revival drive reads the same
+    // list for all of them, and one seat it raises sick holds up the whole raid.
+    void KeepRaidGhosts(Group* group, OverseerDecisions::RaidDoor const* door,
+                        OverseerDecisions::RaidRunStep const& step, bool insideCombat)
+    {
+        bool const clearing = step.phase == OverseerDecisions::RaidRunPhase::Clear;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || !member->IsInWorld() || !RaidGhostOf(member, door))
+                continue;
+            auto const since = _raidGhostSince.find(member->GetName());
+            // A ghost without a clock is not kept: nothing would ever end it. This
+            // poll's facts gave every seat's ghost one; a corpse released after
+            // them has its own by the next poll, long before the healer's turn.
+            bool const goesOn =
+                since != _raidGhostSince.end() &&
+                OverseerDecisions::RaidGhostWalkGoesOn(since->second, std::time(nullptr));
+            if (OverseerDecisions::RaidKeepsGhostFromHealer(goesOn, step.runBack, clearing,
+                                                            insideCombat))
+                _raidRunBackGhosts.insert(member->GetName());
+        }
+    }
+
     // WALK EVERY GHOST OF THE RAID BACK TO THE DOOR (#640).
     //
     // A ghost has no travel drive: mod-playerbots runs a dead character on its
@@ -64020,11 +64045,9 @@ private:
     // (ReturnRaidStayLeases). `follow` is left: a ghost following a ghost head
     // walks the same way.
     //
-    // Roster ghosts are named in _raidRunBackGhosts so the stuck-revival drive
-    // stands down for them instead of raising them at the graveyard. Returns how
+    // KeepRaidGhosts holds the stuck-revival drive off them meanwhile. Returns how
     // many ghosts are being walked.
     unsigned WalkRaidGhostsBack(Group* group, OverseerDecisions::RaidDoor const* door,
-                                std::set<std::string> const& rosterNames,
                                 std::set<std::string>& walked)
     {
         AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(door->entryTriggerId);
@@ -64048,8 +64071,6 @@ private:
             }
             ++walking;
             walked.insert(name);
-            if (rosterNames.count(name))
-                _raidRunBackGhosts.insert(name);
             // In the door: the knock takes it from here.
             if (member->IsInAreaTriggerRadius(trigger))
                 continue;
@@ -65878,13 +65899,12 @@ private:
                 }
             }
 
+            if (group && group->isRaidGroup())
+                KeepRaidGhosts(group, door, step, facts.insideCombat);
+
             if (step.runBack && group && group->isRaidGroup() && facts.headStreaming)
             {
-                std::set<std::string> rosterNames;
-                for (OverseerDecisions::FamilyMember const& member : roster.members)
-                    rosterNames.insert(member.name);
-                unsigned const walking =
-                    WalkRaidGhostsBack(group, door, rosterNames, ghostsWalked);
+                unsigned const walking = WalkRaidGhostsBack(group, door, ghostsWalked);
                 if (walking != run.runBackWalking)
                 {
                     LOG_INFO("module.overseer",

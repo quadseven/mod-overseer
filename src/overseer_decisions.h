@@ -23159,6 +23159,15 @@ void RaidGhostWalkSeen(RaidGhostWalk& walk, float x, float y, float z, std::time
 void RaidGhostWalkBegins(RaidGhostWalk& walk, std::time_t now);
 bool RaidGhostWalkGoesOn(RaidGhostWalk const& walk, std::time_t now);
 
+// WHOSE GHOST IS KEPT FROM THE SPIRIT HEALER. The ordinary revival takes a ghost
+// to the healer 48 seconds after its release, which costs it Resurrection
+// Sickness and the walk to the door is longer than that. A raid keeps every
+// ghost of its own while the run walks it, not only the family's five, and
+// keeps one released while the others still fight, because a wipe a minute
+// later walks it too. Past the ghost's window, or once the fight inside is won,
+// the ordinary revival has it again.
+bool RaidKeepsGhostFromHealer(bool walkGoesOn, bool runBack, bool clearing, bool insideCombat);
+
 // CLEAR'S STALL LADDER. A raid that has credited no boss and not moved its head
 // for DUNGEON_CLEAR_STALL_SECONDS (the dungeon watchdog's own window and yards,
 // with the same bounded busy hold) is regrouped: back to HOLD with the brain
