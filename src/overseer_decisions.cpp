@@ -23537,6 +23537,18 @@ uint32_t RaidWalkMoreSeconds(float wayAtClock, float wayNow, unsigned given)
     return FarWalkRouteTimeoutSeconds(wayNow);
 }
 
+uint32_t FarWalkClockAfterFlight(uint32_t clockMs, uint32_t waitedMs, float yardsLeft,
+                                 float routeYards)
+{
+    uint32_t left = FarWalkTimeoutSeconds(yardsLeft);
+    if (routeYards > 0.f)
+        left = std::max(left, FarWalkRouteTimeoutSeconds(routeYards));
+    std::uint64_t const whole = std::min<std::uint64_t>(
+        std::uint64_t(waitedMs) + std::uint64_t(left) * 1000u,
+        std::uint64_t(FAR_WALK_ROUTE_TIMEOUT_CEILING_SECONDS) * 1000u);
+    return std::max(clockMs, static_cast<uint32_t>(whole));
+}
+
 float RouteLengthYards(std::vector<RoutePoint> const& route)
 {
     float yards = 0.f;
