@@ -10115,6 +10115,12 @@ char const* AimedMoverName(AimedMover verdict)
     return "refuse, in formation";
 }
 
+bool ErrandRefusedForTheGround(std::string const& reason)
+{
+    return reason == ErrandCarriedThroughAir || reason == ErrandOntoThePlane ||
+           reason == ErrandBelowTheWorld;
+}
+
 AimedMover ReadAimedMover(AimedMoverFacts const& facts)
 {
     // Asked first because it is the one input that makes every other one
@@ -10150,6 +10156,13 @@ bool AimedMoverGrants(AimedMover verdict)
 {
     return verdict == AimedMover::GrantToLeader ||
            verdict == AimedMover::GrantToSteerer;
+}
+
+DiverterStep TravelDiverterStep(bool recorded, bool present)
+{
+    if (!present)
+        return DiverterStep::Leave;
+    return recorded ? DiverterStep::TakeAgain : DiverterStep::TakeAndRecord;
 }
 
 bool AimedMoverTravels(AimedMover verdict)
@@ -14517,6 +14530,51 @@ std::uint32_t DiedOnLegsOnPlan(std::vector<std::uint32_t> const& nodes,
                 ++count;
                 break;
             }
+    return count;
+}
+
+RouteLeap ReadRouteLeap(std::vector<RoutePoint> const& points, RouteLeapLimits const& limits)
+{
+    RouteLeap leap;
+    for (std::size_t i = 1; i < points.size(); ++i)
+    {
+        RoutePoint const& a = points[i - 1];
+        RoutePoint const& b = points[i];
+        if (!(PlaneDistance(a.x, a.y, b.x, b.y) < limits.withinYards))
+            continue;
+        leap.up = leap.up || b.z - a.z > limits.riseYards;
+        leap.down = leap.down || a.z - b.z > limits.riseYards;
+    }
+    return leap;
+}
+
+bool PriceRouteLeap(std::vector<RouteLink>& links, RouteLeaps& known, std::uint32_t from,
+                    std::uint32_t to, RouteLeap leap, RouteLeapLimits const& limits)
+{
+    bool news = false;
+    auto const price = [&](std::uint32_t a, std::uint32_t b)
+    {
+        if (!known.emplace(a, b).second)
+            return;
+        for (RouteLink& link : links)
+            if (link.onFoot && link.yards >= 0.f && link.from == a && link.to == b)
+            {
+                link.yards += limits.priceYards;
+                news = true;
+            }
+    };
+    if (leap.up)
+        price(from, to);
+    if (leap.down)
+        price(to, from);
+    return news;
+}
+
+std::uint32_t RouteLeapsOnPlan(std::vector<std::uint32_t> const& nodes, RouteLeaps const& known)
+{
+    std::uint32_t count = 0;
+    for (std::size_t i = 0; i + 1 < nodes.size(); ++i)
+        count += known.count({nodes[i], nodes[i + 1]}) ? 1 : 0;
     return count;
 }
 

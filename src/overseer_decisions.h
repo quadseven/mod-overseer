@@ -12318,6 +12318,20 @@ AimedMover ReadAimedMover(AimedMoverFacts const& facts);
 // acts on them - the same discipline ErrandRunsAlone keeps above.
 bool AimedMoverGrants(AimedMover verdict);
 
+// WHAT THE TRAVEL FOCUS DOES ABOUT ONE DIVERTER ON ONE POLL (#1534). `recorded`:
+// this errand already took it off and owes it back. `present`: it is on the engine
+// now. Both at once is a strategy somebody put back mid-errand, which upstream does
+// to every follower when its leader logs out.
+enum class DiverterStep : std::uint8_t
+{
+    Leave,
+    TakeAndRecord,
+    // Taken off, and not owed twice.
+    TakeAgain,
+};
+
+DiverterStep TravelDiverterStep(bool recorded, bool present);
+
 // IS THIS CHARACTER ACTUALLY GOING ANYWHERE UNDER THIS AIM? The form the
 // ERRAND BUDGET asks, and the third reading of the same five facts rather than
 // a fourth rule about them.
@@ -17843,6 +17857,46 @@ std::uint32_t PriceDiedOnLegs(std::vector<RouteLink>& links, std::vector<DiedOnL
 // a plan that still walks one (there was no cheaper way round) can say so.
 std::uint32_t DiedOnLegsOnPlan(std::vector<std::uint32_t> const& nodes,
                                std::vector<DiedOnLeg> const& died, std::time_t now);
+
+// A LEG THAT LEAPS UP THROUGH THE ROCK (#1534). The shipped survey holds walking
+// legs whose recorded points climb tens of yards within a few yards of ground: one
+// leaves Undercity's royal quarter 90 yards up in four. Nobody walks that, and the
+// planner took it for the short way out. Some of these legs are the only recorded
+// road from a place, so they are priced and not left out: any way round wins, and
+// a journey with none is planned as before.
+struct RouteLeapLimits
+{
+    // Two recorded points less than `withinYards` apart on the ground and more
+    // than `riseYards` apart in height are a leap.
+    float riseYards{20.f};
+    float withinYards{10.f};
+    // More than any way round the survey holds, less than a zone that kills
+    // (ZoneDangerLimits::priceYards), so nobody is sent through one to avoid a leap.
+    float priceYards{20000.f};
+};
+
+// Read along the points in the order they were recorded.
+struct RouteLeap
+{
+    bool up{false};
+    bool down{false};
+};
+
+RouteLeap ReadRouteLeap(std::vector<RoutePoint> const& points, RouteLeapLimits const& limits);
+
+// Legs by (from, to), in the direction that climbs.
+using RouteLeaps = std::set<std::pair<std::uint32_t, std::uint32_t>>;
+
+// Price what the leg `from`-`to` was read to hold on the survey's own links: a
+// leap up on that leg, a leap down on the way back, which climbs it. Each leg once,
+// whatever is read again. True when a leg was priced that was not before, so the
+// caller plans again. A link the survey refused (negative cost) stays refused.
+bool PriceRouteLeap(std::vector<RouteLink>& links, RouteLeaps& known, std::uint32_t from,
+                    std::uint32_t to, RouteLeap leap, RouteLeapLimits const& limits);
+
+// How many legs of a planned node sequence are priced leaps, so the caller can take
+// the price out of the plan's yards and say that no way round was found.
+std::uint32_t RouteLeapsOnPlan(std::vector<std::uint32_t> const& nodes, RouteLeaps const& known);
 
 // WHETHER AN ERRAND'S ROUTE IS PLANNED AGAIN AFTER A DEATH ON IT (#502). A
 // route is planned once per errand and kept until the aim changes. A catch-up
@@ -27214,6 +27268,16 @@ char const* ErrandRoadWalkWord(ErrandRoadFacts const& facts);
 // The refusal recorded against the aim, and said to whoever wrote it.
 constexpr char const* ErrandLethalRoad =
     "the road to the errand crosses ground far above the family's level";
+
+// REFUSED FOR THE GROUND IT STOOD ON, NOT FOR THE ERRAND (#1534). Each of these
+// says what one walk did from one place. Once a hearthstone has set the character
+// down somewhere else they say nothing about the next walk, and keeping them left it
+// to `follow`, which took it back to the same edge.
+constexpr char const* ErrandCarriedThroughAir = "it carried the character through the air";
+constexpr char const* ErrandOntoThePlane =
+    "it walked the character onto the plane under the world";
+constexpr char const* ErrandBelowTheWorld = "the walk carried the character below the world";
+bool ErrandRefusedForTheGround(std::string const& reason);
 
 // ---------------------------------------------------------------------------
 // THE DUNGEON RUN TIMELINE (overseer_dungeon_run_event).
