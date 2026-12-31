@@ -19,8 +19,10 @@
 #include <iterator>
 #include <string>
 
+using OverseerDecisions::GuildSeat;
 using OverseerDecisions::LEND_BOUND_SECONDS;
 using OverseerDecisions::LendBoundDue;
+using OverseerDecisions::LendBoundFor;
 
 namespace
 {
@@ -59,6 +61,25 @@ void TheBoundIsStrict()
     Check("one second past is due", LendBoundDue(true, start, start + 2701, LEND_BOUND_SECONDS));
 }
 
+void ATankOrHealerIsDueLater()
+{
+    Check("a lent healer has 75 minutes",
+          LendBoundFor(GuildSeat::Healer, LEND_BOUND_SECONDS) == 4500);
+    Check("a lent tank has 75 minutes",
+          LendBoundFor(GuildSeat::Tank, LEND_BOUND_SECONDS) == 4500);
+    Check("a lent damage dealer keeps 45",
+          LendBoundFor(GuildSeat::Damage, LEND_BOUND_SECONDS) == 2700);
+    Check("a bound set by hand moves both", LendBoundFor(GuildSeat::Healer, 600) == 2400 &&
+                                                LendBoundFor(GuildSeat::Damage, 600) == 600);
+    Check("a bound of 0 is off for a healer too", LendBoundFor(GuildSeat::Healer, 0) == 0);
+
+    // The run that was lost: its healer was taken out 2703 seconds in.
+    std::int64_t const start = 1000000;
+    unsigned const healer = LendBoundFor(GuildSeat::Healer, LEND_BOUND_SECONDS);
+    Check("the healer stays at 2703 seconds", !LendBoundDue(true, start, start + 2703, healer));
+    Check("and is given back past 75 minutes", LendBoundDue(true, start, start + 4501, healer));
+}
+
 void BadInputsFailClosed()
 {
     Check("a bound of 0 turns the bound off", !LendBoundDue(true, 100, 999999, 0));
@@ -77,6 +98,15 @@ void TheGuildRunTickAsksIt()
     std::string const src = Slurp("src/mod_overseer.cpp");
     Check("the module source is readable", !src.empty());
     Check("the tick asks LendBoundDue", src.find("OverseerDecisions::LendBoundDue(") != std::string::npos);
+    std::size_t const release = src.find("void ReleaseLentGuildRunMembers(");
+    std::size_t const end = src.find("\n    }\n", release);
+    std::string const body = release == std::string::npos || end == std::string::npos
+                                 ? std::string()
+                                 : src.substr(release, end - release);
+    Check("the tick asks by the member's own seat",
+          body.find("seat = run.seats[i];") != std::string::npos &&
+              body.find("LendBoundFor(seat, GuildRunLendBoundSeconds())") != std::string::npos &&
+              body.find("LendBoundDue(true, run.queuedAt, now, bound)") != std::string::npos);
     Check("the bound is a conf option",
           src.find("Overseer.GuildRun.LendBoundSeconds") != std::string::npos);
     Check("the option is read silently, so an unset key logs nothing each poll",
@@ -95,6 +125,7 @@ int main()
     TheBoundIsFortyFiveMinutes();
     OnlyALentMemberIsDue();
     TheBoundIsStrict();
+    ATankOrHealerIsDueLater();
     BadInputsFailClosed();
     TheGuildRunTickAsksIt();
     if (failures)

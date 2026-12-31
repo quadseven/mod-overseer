@@ -54264,9 +54264,15 @@ private:
             return;
         for (std::string const& name : run.lent)
         {
+            // A tank or healer is due later: without it the run ends (LendBoundFor).
+            auto seat = OverseerDecisions::GuildSeat::Damage;
+            for (std::size_t i = 0; i < run.names.size() && i < run.seats.size(); ++i)
+                if (run.names[i] == name)
+                    seat = run.seats[i];
+            uint32 const bound =
+                OverseerDecisions::LendBoundFor(seat, GuildRunLendBoundSeconds());
             if (run.released.count(name) ||
-                !OverseerDecisions::LendBoundDue(true, run.queuedAt, now,
-                                                 GuildRunLendBoundSeconds()))
+                !OverseerDecisions::LendBoundDue(true, run.queuedAt, now, bound))
                 continue;
             Player* const p = ObjectAccessor::FindPlayerByName(name);
             if (p && p->IsInWorld())

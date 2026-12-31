@@ -33559,6 +33559,14 @@ bool MayOpenRunFor(bool sittingOut, bool lentToAGuildRun);
 // released from the run's group and its family has it back.
 constexpr unsigned LEND_BOUND_SECONDS = 45 * 60;
 
+// THE SEAT A RUN CANNOT DO WITHOUT. A run whose tank or healer is gone ends five
+// minutes later (the run's own role clock), so taking that member back at
+// the bound threw away the work of all five for the last part of it. A lent tank
+// or healer is due this much later than the other seats: 75 minutes by default.
+// A bound of 0 stays off for every seat.
+constexpr unsigned LEND_BOUND_ROLE_EXTRA_SECONDS = 30 * 60;
+unsigned LendBoundFor(GuildSeat seat, unsigned bound);
+
 // Is a lent member due back? Only a lent member; strictly more than `bound`
 // seconds after `startedAt`; a bound of 0, an unset start or a clock behind
 // the start never release (fail closed: the run keeps its member).

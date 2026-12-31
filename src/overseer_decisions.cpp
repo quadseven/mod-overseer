@@ -30013,6 +30013,13 @@ std::vector<DcArmingSubject> DcArmingSubjects(
     return subjects;
 }
 
+unsigned LendBoundFor(GuildSeat seat, unsigned bound)
+{
+    if (bound == 0 || (seat != GuildSeat::Tank && seat != GuildSeat::Healer))
+        return bound;
+    return bound + LEND_BOUND_ROLE_EXTRA_SECONDS;
+}
+
 bool LendBoundDue(bool lent, std::int64_t startedAt, std::int64_t now, unsigned bound)
 {
     if (!lent || bound == 0 || startedAt <= 0 || now < startedAt)
