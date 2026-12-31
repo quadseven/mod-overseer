@@ -233,6 +233,48 @@ bool HoldsAlong(std::vector<MailWalkPoint> const& way, std::vector<Edge> const& 
     return holds;
 }
 
+void AStepThatIsWalked()
+{
+    using OverseerDecisions::WalkwayWalkedStepYards;
+    auto const endOf = [](std::vector<MailWalkPoint> const& way, float yards)
+    {
+        auto const to = OverseerDecisions::PickFirstLegWaypoint(way, yards, 5.f, 10.f).point;
+        return Planar(way.front().x, way.front().y, to.x, to.y);
+    };
+    std::vector<MailWalkPoint> const straight = {{0.f, 0.f, 0.f}, {30.f, 0.f, 0.f}};
+    Check("a straight step keeps its length",
+          WalkwayWalkedStepYards(straight, 8.f, 5.f, 10.f) == 8.f &&
+              WalkwayWalkedStepYards(straight, 23.f, 5.f, 10.f) == 23.f);
+    // Four yards out, a sharp bend, and back beside the feet.
+    std::vector<MailWalkPoint> const bend = {
+        {0.f, 0.f, 0.f}, {4.f, 0.f, 0.f}, {2.f, 20.f, 0.f}};
+    float const yards = WalkwayWalkedStepYards(bend, 8.f, 5.f, 10.f);
+    Check("a step round a sharp bend would end within a living walker's reach",
+          endOf(bend, 8.f) < 7.f);
+    Check("so it goes further, no more than it must",
+          yards > 8.f && endOf(bend, yards) >= OverseerDecisions::WALKED_STEP_YARDS &&
+              endOf(bend, yards - 0.5f) < OverseerDecisions::WALKED_STEP_YARDS);
+    std::vector<MailWalkPoint> const home = {{0.f, 0.f, 0.f}, {3.f, 0.f, 0.f}};
+    Check("the end of the way is a step", WalkwayWalkedStepYards(home, 8.f, 5.f, 10.f) == 8.f);
+    Check("no way changes nothing", WalkwayWalkedStepYards({}, 8.f, 5.f, 10.f) == 8.f);
+
+    using OverseerDecisions::WalkwayStepIsWalked;
+    Check("a step eight yards off is walked, one of six is not",
+          WalkwayStepIsWalked(straight, {8.f, 0.f, 0.f}) &&
+              !WalkwayStepIsWalked(straight, {6.f, 0.f, 0.f}));
+    Check("the end of the way is, however near", WalkwayStepIsWalked(home, {3.f, 0.f, 0.f}));
+
+    // The same bend with a sliver of the walkway behind it: the step stays short.
+    float const sx = W::SEAM_X[0];
+    float const sy = W::SEAM_Y[0];
+    float const sz = W::SEAM_Z[0];
+    std::vector<MailWalkPoint> const beside = {
+        {sx + 2.f, sy - 16.f, sz}, {sx + 6.f, sy - 16.f, sz}, {sx + 2.f, sy, sz}};
+    Check("a further end near a sliver is not taken",
+          endOf(beside, 8.f) < OverseerDecisions::WALKED_STEP_YARDS &&
+              WalkwayWalkedStepYards(beside, 8.f, 5.f, 10.f) == 8.f);
+}
+
 void StepRoundAPost()
 {
     // The post on the ramp: its near edge runs along x -7610.55 from y -1022.6 on.
@@ -388,6 +430,7 @@ void UnderABeam()
 int main()
 {
     StepLength();
+    AStepThatIsWalked();
     StepRoundAPost();
     RefusalWords();
     UnderABeam();

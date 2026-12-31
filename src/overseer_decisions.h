@@ -35891,8 +35891,8 @@ bool WalkwayStepHasPhysicalSupport(bool groundHolds, bool clearPath, float navme
 // This asks the ground and the line in strides of STRIDE_YARDS at most, each from
 // where the last one ended: over the straight line to the step's end, or, with
 // `roundBends`, over the way's own corners up to there. A wall that stands in a
-// stride still refuses the step. The step itself does not get shorter: a living
-// walker counts a place within some seven yards as reached.
+// stride still refuses the step. The step itself does not get shorter, for a living
+// walker would not walk it (WalkwayWalkedStepYards).
 //
 // Replayed over the shipped navmesh and collision geometry, 67 walks to Lothos from
 // places all along the ways from both gates: asked over the straight line only, 53
@@ -35961,6 +35961,20 @@ bool WalkwayRouteArrives(float endX, float endY, float endZ, float aimX, float a
 // from the feet would pass a corner by more than STRAIGHT_CUT_YARDS, but never
 // below STEP_YARDS.
 float WalkwayStepYards(std::vector<MailWalkPoint> const& points);
+
+// THE SAME STEP, LONG ENOUGH TO BE WALKED (#2000). A living walker counts a place
+// within the game's interaction distance and its own reach, 5.5 and 1.5 yards, as
+// reached and stands. A step is measured along the way, so round a sharp bend its end
+// can lie that near to the feet. WalkwayStepIsWalked says whether a step to `end` is
+// walked: its end is WALKED_STEP_YARDS away or is the end of the way.
+// WalkwayWalkedStepYards is the least length from `stepYards` on that is, or
+// `stepYards` where none within MAX_WALKED_STEP_YARDS is or a further end would come
+// near a sliver, where a step stays short.
+constexpr float WALKED_STEP_YARDS = 7.5f;
+constexpr float MAX_WALKED_STEP_YARDS = 24.f;
+bool WalkwayStepIsWalked(std::vector<MailWalkPoint> const& points, MailWalkPoint const& end);
+float WalkwayWalkedStepYards(std::vector<MailWalkPoint> const& points, float stepYards,
+                             float strideYards, float maxStrideDrop);
 
 // May a long walkway step be handed (#1557)? True when the mover's stock path
 // to (askedX, askedY, askedZ) is a whole navmesh path (`wholePath`: the core's

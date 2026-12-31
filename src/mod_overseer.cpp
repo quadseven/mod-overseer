@@ -26563,6 +26563,11 @@ private:
     // OverseerDecisions::WalkwayStepHoldsAlong: over the straight line, then round the
     // way's bends. The second only where the mover's own path reaches the step's end,
     // for that path goes round the bend and a line drawn straight would not.
+    //
+    // A STEP WHOSE END LIES TOO NEAR THE FEET GOES FURTHER along the way
+    // (WalkwayWalkedStepYards), since a living walker would stand. The plain length is
+    // the last one asked, when that does not hold; a ghost walks it, a living walker may
+    // not, and the log says so once a minute.
     static bool WalkwayHeldStep(Player* bot,
                                 std::vector<OverseerDecisions::MailWalkPoint> const& points,
                                 float& stepYards, OverseerDecisions::FirstLegPick& pick,
@@ -26570,11 +26575,15 @@ private:
     {
         namespace W = OverseerDecisions::MoltenCoreWalkway;
         bool held = false;
-        for (;;)
+        for (bool walked = true;;)
         {
+            float const plainYards = stepYards;
+            if (walked)
+                stepYards = OverseerDecisions::WalkwayWalkedStepYards(
+                    points, plainYards, TRAVEL_FIRST_LEG_STRIDE_YARDS, TRAVEL_GROUND_DROP_YARDS);
             pick = OverseerDecisions::PickFirstLegWaypoint(
                 points, stepYards, TRAVEL_FIRST_LEG_STRIDE_YARDS, TRAVEL_GROUND_DROP_YARDS);
-            bool const longStep = stepYards > W::STEP_YARDS;
+            bool const longStep = plainYards > W::STEP_YARDS;
             bool const moverReaches =
                 pick.found &&
                 (!longStep || StockPathWalks(bot, pick.point.x, pick.point.y, pick.point.z));
@@ -26600,9 +26609,33 @@ private:
                         OverseerDecisions::WalkwayStepHoldsAlong(way, stepYards, pick.point, true,
                                                                  footing, stride));
             }
+            if (!held && !longStep && stepYards > plainYards)
+            {
+                stepYards = plainYards;
+                walked = false;
+                continue;
+            }
             if (held || !longStep)
                 break;
             stepYards = W::STEP_YARDS;
+            walked = true;
+        }
+        if (held && !OverseerDecisions::WalkwayStepIsWalked(points, pick.point))
+        {
+            thread_local std::map<std::string, std::time_t> saidShort;
+            std::time_t const shortAt = std::time(nullptr);
+            std::time_t& lastShort = saidShort[bot->GetName()];
+            if (shortAt - lastShort >= 60)
+            {
+                lastShort = shortAt;
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' at ({:.1f}, {:.1f}, {:.1f}) has only a step to ({:.1f}, "
+                         "{:.1f}, {:.1f}) along its way, {:.1f} yards off, and a living walker "
+                         "takes that for reached (#2000)",
+                         bot->GetName(), bot->GetPositionX(), bot->GetPositionY(),
+                         bot->GetPositionZ(), pick.point.x, pick.point.y, footing,
+                         bot->GetExactDist(pick.point.x, pick.point.y, footing));
+            }
         }
         if (!held && refused)
         {

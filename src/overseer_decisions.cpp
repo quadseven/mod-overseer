@@ -32722,21 +32722,53 @@ char const* WalkwayCorridorRefusal(bool failed, bool outOfNodes, bool bufferTooS
     return "no corridor on admitted ground reaches the target from here";
 }
 
+static bool NearAWalkwaySeam(float x, float y, float z)
+{
+    namespace W = MoltenCoreWalkway;
+    for (unsigned i = 0; i < W::SEAM_COUNT; ++i)
+    {
+        float const dx = x - W::SEAM_X[i];
+        float const dy = y - W::SEAM_Y[i];
+        if (dx * dx + dy * dy <= W::SEAM_GUARD_YARDS * W::SEAM_GUARD_YARDS &&
+            std::fabs(z - W::SEAM_Z[i]) <= W::SEAM_GUARD_HEIGHT_YARDS)
+            return true;
+    }
+    return false;
+}
+
+bool WalkwayStepIsWalked(std::vector<MailWalkPoint> const& points, MailWalkPoint const& end)
+{
+    if (points.empty())
+        return false;
+    auto const nearer = [&end](MailWalkPoint const& p, float yards)
+    {
+        float const dx = end.x - p.x;
+        float const dy = end.y - p.y;
+        float const dz = end.z - p.z;
+        return dx * dx + dy * dy + dz * dz < yards * yards;
+    };
+    return !nearer(points.front(), WALKED_STEP_YARDS) || nearer(points.back(), 0.1f);
+}
+
+float WalkwayWalkedStepYards(std::vector<MailWalkPoint> const& points, float stepYards,
+                             float strideYards, float maxStrideDrop)
+{
+    for (float yards = stepYards; yards <= MAX_WALKED_STEP_YARDS; yards += 0.5f)
+    {
+        FirstLegPick const pick = PickFirstLegWaypoint(points, yards, strideYards, maxStrideDrop);
+        if (!pick.found ||
+            (yards > stepYards && NearAWalkwaySeam(pick.point.x, pick.point.y, pick.point.z)))
+            break;
+        if (WalkwayStepIsWalked(points, pick.point))
+            return yards;
+    }
+    return stepYards;
+}
+
 float WalkwayStepYards(std::vector<MailWalkPoint> const& points)
 {
     namespace W = MoltenCoreWalkway;
-    auto const nearASeam = [](float x, float y, float z)
-    {
-        for (unsigned i = 0; i < W::SEAM_COUNT; ++i)
-        {
-            float const dx = x - W::SEAM_X[i];
-            float const dy = y - W::SEAM_Y[i];
-            if (dx * dx + dy * dy <= W::SEAM_GUARD_YARDS * W::SEAM_GUARD_YARDS &&
-                std::fabs(z - W::SEAM_Z[i]) <= W::SEAM_GUARD_HEIGHT_YARDS)
-                return true;
-        }
-        return false;
-    };
+    auto const nearASeam = [](float x, float y, float z) { return NearAWalkwaySeam(x, y, z); };
     if (points.empty())
         return W::STEP_YARDS;
     if (nearASeam(points.front().x, points.front().y, points.front().z))

@@ -89,6 +89,14 @@ int main()
     std::string::size_type const round = again.find("pick.point, true,");
     Check("the straight line first, then the mover's path, then the bends",
           straight < mover && mover < round && round != std::string::npos);
+    std::string::size_type const further = leg.find("WalkwayWalkedStepYards(");
+    std::string::size_type const plain = leg.find("if (!held && !longStep && stepYards > plainYards)");
+    Check("a step a living walker would not walk goes further, and the plain one is asked after it",
+          further < leg.find("pick = OverseerDecisions::PickFirstLegWaypoint(\n                points,") &&
+              plain != std::string::npos && plain < leg.find("if (held || !longStep)"));
+    Check("a step a living walker takes for reached is said",
+          Has(leg, "if (held && !OverseerDecisions::WalkwayStepIsWalked(points, pick.point))") &&
+              Has(leg, "has only a step to "));
     std::string const stride =
         Between(source, "static bool WalkwayStrideHolds(", "IS THERE ANY DIRECTION OUT");
     Check("a stride asks the ground and the line from where it starts",
