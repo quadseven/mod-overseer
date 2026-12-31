@@ -66,7 +66,7 @@ int main()
     Check("the corridor is sized by MAX_CORRIDOR_POLYS",
           Has(leg, "corridor[W::MAX_CORRIDOR_POLYS]") && !Has(leg, "MAX_POLYS = 256"));
     Check("the custom walkway step proves physical footing and a clear body-height path",
-          Has(leg, "GroundHolds(bot, pick.point.x, pick.point.y, footing)") &&
+          Has(leg, "GroundHolds(bot, pick.point.x, pick.point.y, footing, nullptr,") &&
               Has(leg, "NothingInTheWay(bot, pick.point.x, pick.point.y, footing)") &&
               Has(leg, "WalkwayStepHasPhysicalSupport"));
     Check("the custom walkway step uses its measured floor height",

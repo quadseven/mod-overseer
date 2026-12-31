@@ -2207,6 +2207,11 @@ constexpr float TRAVEL_GROUND_SNAP_YARDS = 5.0f;
 // ground and standing over a cliff are different answers.
 constexpr float TRAVEL_GROUND_UPHILL_YARDS = 50.0f;
 
+// How far over the navmesh's own floor the second look of a step along its way starts
+// (#2000). The core adds the character's height to it, so the look begins a little
+// over the head and under any beam a character can walk below.
+constexpr float TRAVEL_MESH_HEADROOM_YARDS = 1.0f;
+
 // How much of the remaining distance an ANGLED probe walks. Six tenths because
 // the widest bearing kept (sixty degrees) then lands
 // sqrt(1 + 0.36 - 0.6) = 0.87 of the way, comfortably inside the
@@ -25632,20 +25637,27 @@ private:
     // with the stride that was not (#312); see ProvenStepIsWorthTaking. On a
     // false, `footing` is left holding the surface at that proved prefix,
     // which is the Z that prefix should be aimed at.
+    //
+    // `meshZ`, for a step along a way over the navmesh, is that way's height at the
+    // far end: a stride whose look from above lands on something overhead is looked
+    // at again from there (#2000).
     static bool GroundHolds(Player* bot, float toX, float toY, float& footing,
-                            float* provedYards = nullptr)
+                            float* provedYards = nullptr, float const* meshZ = nullptr)
     {
         // The walk itself is OverseerDecisions::WalkFooting, so that the stride,
         // the follow step and the catch-up walk (all of which come through
         // here) can be driven in a test. What follows in the comments there
         // applies unchanged: the feet exemption (#1569), the uphill second
         // look (#312) and the symmetric drop and rise bound (#262).
+        OverseerDecisions::FootingWalkMesh const mesh{
+            meshZ ? *meshZ : 0.f, TRAVEL_MESH_HEADROOM_YARDS, TRAVEL_GROUND_SNAP_YARDS};
         OverseerDecisions::FootingWalkResult const walked = OverseerDecisions::WalkFooting(
             bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), toX, toY,
             {TRAVEL_GROUND_SAMPLE_YARDS, TRAVEL_GROUND_DROP_YARDS, TRAVEL_GROUND_UPHILL_YARDS,
              TRAVEL_GROUND_RISE_YARDS},
             [bot](float x, float y, float from, float& out, bool& lethal)
-            { return SurfaceAt(bot, x, y, from, out, &lethal); });
+            { return SurfaceAt(bot, x, y, from, out, &lethal); },
+            meshZ ? &mesh : nullptr);
         footing = walked.footing;
         if (provedYards)
             *provedYards = walked.provedYards;
@@ -26103,7 +26115,8 @@ private:
         float footing = 0.f;
         float stepYards = OverseerDecisions::WalkwayStepYards(points);
         OverseerDecisions::FirstLegPick pick;
-        bool const held = WalkwayHeldStep(bot, points, stepYards, pick, footing);
+        WalkwayRefusedStep refused;
+        bool const held = WalkwayHeldStep(bot, points, stepYards, pick, footing, &refused);
         if (!held)
         {
             // SAID, like a search that found no route (#2000): the way is there
@@ -26116,10 +26129,11 @@ private:
                 lastUnheld = unheldAt;
                 LOG_INFO("module.overseer",
                          "overseer: '{}' has a Molten Core walkway route from ({:.1f}, {:.1f}, "
-                         "{:.1f}) toward {} but its next step has no ground or no clear line "
+                         "{:.1f}) toward {} but its next step to ({:.1f}, {:.1f}, {:.1f}) {} "
                          "({} corners) (#2000)",
                          bot->GetName(), bot->GetPositionX(), bot->GetPositionY(),
-                         bot->GetPositionZ(), toward, cornerCount);
+                         bot->GetPositionZ(), toward, refused.at.x, refused.at.y, refused.at.z,
+                         refused.why, cornerCount);
             }
             return MoltenCoreWalkwayLegResult::Refused;
         }
@@ -26141,13 +26155,21 @@ private:
         return MoltenCoreWalkwayLegResult::Ready;
     }
 
+    // The short walkway step that was refused, and which question refused it (#2000).
+    struct WalkwayRefusedStep
+    {
+        std::string why;
+        OverseerDecisions::MailWalkPoint at;
+    };
+
     // The next step along a way's points: `stepYards` along it where the mover's own
     // path reaches that far and ground and line hold, else W::STEP_YARDS asked the
-    // same of ground and line. False when neither holds.
+    // same of ground and line. False when neither holds; `refused` comes back with the
+    // short step and the question that refused it (#2000).
     static bool WalkwayHeldStep(Player* bot,
                                 std::vector<OverseerDecisions::MailWalkPoint> const& points,
                                 float& stepYards, OverseerDecisions::FirstLegPick& pick,
-                                float& footing)
+                                float& footing, WalkwayRefusedStep* refused = nullptr)
     {
         namespace W = OverseerDecisions::MoltenCoreWalkway;
         bool held = false;
@@ -26160,7 +26182,8 @@ private:
                 pick.found &&
                 (!longStep || StockPathWalks(bot, pick.point.x, pick.point.y, pick.point.z));
             bool const groundHolds =
-                moverReaches && GroundHolds(bot, pick.point.x, pick.point.y, footing);
+                moverReaches && GroundHolds(bot, pick.point.x, pick.point.y, footing, nullptr,
+                                            &pick.point.z);
             bool const clearPath = groundHolds &&
                                    NothingInTheWay(bot, pick.point.x, pick.point.y, footing);
             held = OverseerDecisions::WalkwayStepHasPhysicalSupport(
@@ -26168,6 +26191,17 @@ private:
             if (held || !longStep)
                 break;
             stepYards = W::STEP_YARDS;
+        }
+        if (!held && refused)
+        {
+            float proved = 0.f;
+            bool const groundHolds = pick.found && GroundHolds(bot, pick.point.x, pick.point.y,
+                                                               footing, &proved, &pick.point.z);
+            refused->at = pick.point;
+            refused->why = OverseerDecisions::WalkwayStepRefusal(
+                pick.found, groundHolds, proved,
+                groundHolds && NothingInTheWay(bot, pick.point.x, pick.point.y, footing),
+                pick.point.z, footing, TRAVEL_GROUND_SNAP_YARDS);
         }
         return held;
     }
