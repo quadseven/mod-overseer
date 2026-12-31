@@ -32083,6 +32083,9 @@ private:
     // with no coordinator, or an idle one, has no run.
     OverseerDecisions::FetchRunPhase FetchRunPhaseFor(std::string const& leaderName)
     {
+        // A raid run keeps its head, in every phase, as a dungeon run inside does.
+        if (OnARaidRunNow(leaderName))
+            return OverseerDecisions::FetchRunPhase::Committed;
         auto const coord = _dungeonRunCoordinators.find(FamilyOfCharacter(leaderName));
         if (coord == _dungeonRunCoordinators.end())
             return OverseerDecisions::FetchRunPhase::NoRun;
@@ -33723,6 +33726,13 @@ private:
     bool InARaidRun(Player* bot, std::string const& name) const
     {
         return OverseerDecisions::RaidRunKeepsItsPeople(RaidPhaseOf(bot, name));
+    }
+
+    // The same by name alone, false for one that is not in the world.
+    bool OnARaidRunNow(std::string const& name) const
+    {
+        Player* const player = ObjectAccessor::FindPlayerByName(name);
+        return player && InARaidRun(player, name);
     }
 
     // WHICH FAMILIES ARE LINKED THIS POLL, for the roam grant (#1518): the
@@ -45714,6 +45724,16 @@ private:
         return members;
     }
 
+    // WHOM A RAID SENDS THROUGH ITS DOOR NOW, member -> the map behind the door
+    // (RaidSendsThroughItsDoor). Replaced whole by every DriveRaidRun, so a family
+    // that is gone from the roster leaves no door open. Read by the same teleport
+    // hook, so under the same lock.
+    static std::map<std::string, uint32>& RaidDoorsOpen()
+    {
+        static std::map<std::string, uint32> members;
+        return members;
+    }
+
 public:
     // The family `name` belongs to when that family is held for bag room, or
     // "" when it is not.
@@ -45722,6 +45742,14 @@ public:
         std::lock_guard<std::mutex> guard(BagHeldLock());
         auto const it = BagHeldMembers().find(name);
         return it == BagHeldMembers().end() ? std::string() : it->second;
+    }
+
+    // The inside map of the raid whose door stands open to `name` now, 0 for none.
+    static uint32 RaidDoorOpenOnto(std::string const& name)
+    {
+        std::lock_guard<std::mutex> guard(BagHeldLock());
+        auto const it = RaidDoorsOpen().find(name);
+        return it == RaidDoorsOpen().end() ? 0 : it->second;
     }
 
     // IS THIS TELEPORT A HELD FAMILY WALKING BACK INTO A DUNGEON (#631)? Asked
@@ -45733,6 +45761,11 @@ public:
         if (!player || player->GetMapId() == targetMapId)
             return false;
         if (BagHeldFamilyOf(player->GetName()).empty())
+            return false;
+        // A raid's own door is open to its raiders, bag room or not.
+        Group const* const group = player->GetGroup();
+        if (group && group->isRaidGroup() &&
+            RaidDoorOpenOnto(player->GetName()) == targetMapId)
             return false;
         return OverseerDecisions::DungeonDoorShut(
             true, FindDungeonPortalByInsideMap(targetMapId, std::string()) != nullptr,
@@ -45905,6 +45938,12 @@ private:
         }
     }
 
+    static void SetRaidDoorsOpen(std::map<std::string, uint32> open)
+    {
+        std::lock_guard<std::mutex> guard(BagHeldLock());
+        RaidDoorsOpen().swap(open);
+    }
+
     static void MarkFamilyBagHeld(std::string const& family,
                                   std::vector<std::string> const& members, bool held)
     {
@@ -45968,6 +46007,7 @@ private:
             else if (raid->second != OverseerDecisions::RaidRunPhase::Idle)
                 facts.runStaging = true;
         }
+        facts.raidRun = OnARaidRunNow(name);
         facts.bagBlocked = !BagHeldFamilyOf(name).empty();
         return facts;
     }
@@ -65641,6 +65681,7 @@ private:
         _raidDoorWalkers.clear();
         _raidCrossers.clear();
         std::set<std::string> ghostsWalked;
+        std::map<std::string, uint32> doorsOpen;
         for (OverseerDecisions::FamilyRoster const& roster : LoadFamilyRosters())
         {
             if (roster.leader.empty())
@@ -65657,6 +65698,7 @@ private:
                 std::map<std::string, OverseerDecisions::RaidRunPhase>& byMember;
                 std::map<std::string, OverseerDecisions::RaidRunPhase>& bySeat;
                 std::map<std::string, OverseerDecisions::RaidDoor const*>& doorByMember;
+                std::map<std::string, uint32>& doorsOpen;
                 OverseerDecisions::FamilyRoster const& roster;
                 RaidRunState const& run;
                 std::string const& ordered;
@@ -65675,9 +65717,16 @@ private:
                     if (inRun)
                         for (std::string const& name : run.lineUp)
                             bySeat[name] = run.phase;
+                    if (door && OverseerDecisions::RaidSendsThroughItsDoor(run.phase))
+                    {
+                        for (std::string const& name : run.lineUp)
+                            doorsOpen[name] = door->insideMapId;
+                        for (OverseerDecisions::FamilyMember const& member : roster.members)
+                            doorsOpen[member.name] = door->insideMapId;
+                    }
                 }
             } const mark{_raidRunPhaseByMember, _raidRunPhaseBySeat, _raidRunDoorByMember,
-                         roster, run, keyword};
+                         doorsOpen, roster, run, keyword};
             OverseerDecisions::RaidDoor const* door =
                 OverseerDecisions::RaidDoorFor(keyword.empty() ? run.keyword : keyword);
 
@@ -66684,6 +66733,7 @@ private:
 
             WriteRaidTimeline(roster, run, door);
         }
+        SetRaidDoorsOpen(std::move(doorsOpen));
         // WHATEVER ENDED ASSEMBLE, no seat walks on for it (wow-overseer ticket 765): a
         // poll that left the loop early never reached the seats' own drive.
         //

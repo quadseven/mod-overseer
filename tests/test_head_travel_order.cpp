@@ -96,8 +96,9 @@ void StagingIsNotInterruptedByAnythingLower()
 
 void NoBagRoomHandsTheFamilyToTown()
 {
-    // Staging and blocked cannot both hold in the module (the bag hold returns
-    // the coordinator to IDLE), and blocked must win if they ever did.
+    // A dungeon run never holds both (the bag hold returns the coordinator to
+    // IDLE), and blocked must win if one ever did. A raid does hold
+    // both: ARaidsHeadWaitsForNobody.
     for (bool staging : {false, true})
     {
         HeadTravelFacts const blocked = Facts(false, staging, true);
@@ -113,6 +114,31 @@ void NoBagRoomHandsTheFamilyToTown()
           std::string(HeadErrandWaitReason(HeadErrand::CampaignApproach, Facts(false, false, true)))
                   .find("bag room") != std::string::npos,
           true);
+}
+
+void ARaidsHeadWaitsForNobody()
+{
+    // The measured case: a raid's head stood still for a stand-in 1,104 yards from
+    // it and 260 from the door, because a full bag in the party put the regroup
+    // wait back in force.
+    for (bool bags : {false, true})
+    {
+        HeadTravelFacts march = Facts(false, true, bags);
+        march.raidRun = true;
+        Check("the regroup wait does not pin a raid's head",
+              HeadErrandMayTravel(HeadErrand::Other, march), false);
+        Check("and says the raid is why",
+              std::string(HeadErrandWaitReason(HeadErrand::Other, march)).find("raid") !=
+                  std::string::npos,
+              true);
+        // Every other claimant is answered as before.
+        HeadTravelFacts const before = Facts(false, true, bags);
+        for (HeadErrand who : {HeadErrand::ActiveRun, HeadErrand::CampaignApproach,
+                               HeadErrand::TownStop, HeadErrand::BagUpkeep,
+                               HeadErrand::TrainerTrip})
+            Check("the raid changes nothing for the others",
+                  HeadErrandMayTravel(who, march) == HeadErrandMayTravel(who, before), true);
+    }
 }
 
 void AnEvacuationFirstAsksWhoKnowsTheDoor()
@@ -172,6 +198,7 @@ int main()
     InsideTheRunNothingElseMovesTheHead();
     StagingIsNotInterruptedByAnythingLower();
     NoBagRoomHandsTheFamilyToTown();
+    ARaidsHeadWaitsForNobody();
     AnEvacuationFirstAsksWhoKnowsTheDoor();
     TheDoorStaysShutOnlyForAFamilyHeldForBags();
     ATalentResetWaitsForTheRun();

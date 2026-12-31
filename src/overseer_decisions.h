@@ -27631,6 +27631,11 @@ struct HeadTravelFacts
     bool familyMemberInsideInstance{false};
     bool runStaging{false};  // the coordinator is RESET, GATHERING, BARRIER or ENTER
     bool bagBlocked{false};  // a member is at or below the town trip's bag floor
+    // The head is on a raid run, in any phase (RaidRunKeepsItsPeople). The run walks
+    // each seat to the door by itself, so the head has nobody to gather: the regroup
+    // wait and the walk back for a member stand down. A raid does not yield to bag
+    // room as a dungeon campaign does, so `bagBlocked` can hold beside it.
+    bool raidRun{false};
     // How far the head stands from a town stop's counter, or below zero when
     // nobody has measured it. Read only for HeadErrand::TownStop (#639).
     float stopYards{-1.f};
@@ -27775,6 +27780,12 @@ EvacuationStart DungeonEvacuationStart(bool coordinatorKnowsItsDoor, bool inside
 // row, and only from another map (a teleport inside the instance is not a
 // crossing). A ghost is never refused: its corpse may be inside.
 bool DungeonDoorShut(bool familyBagHeld, bool enteringDungeonMap, bool alive, bool steered);
+
+// NOT AT A RAID'S OWN DOOR (wow-overseer ticket 4431). A raid does not go to town for
+// bag room, so there the refusal would only leave its people outside. True in each
+// phase in which the run knocks a raider through its door: ENTER, a straggler in HOLD
+// and CLEAR, and RECOVER.
+bool RaidSendsThroughItsDoor(RaidRunPhase phase);
 
 // A FAMILY ALREADY INSIDE IS NOT HELD AT THE DOOR. A run with a member inside
 // makes room rather than leaving (DungeonRunBagAnswer), so no town trip follows

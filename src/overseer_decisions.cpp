@@ -24502,6 +24502,10 @@ bool HeadErrandMayTravel(HeadErrand who, HeadTravelFacts const& facts)
     // locked out for fifteen minutes.
     if (facts.runInside || facts.familyMemberInsideInstance)
         return who == HeadErrand::ActiveRun;
+    // A raid's head waits for nobody of the family, bag room or not: each seat has
+    // its own walk to the door.
+    if (facts.raidRun && who == HeadErrand::Other)
+        return false;
     // No bag room outranks the approach: the campaign hands the family to town
     // and does not stage until there is room. Upkeep, a trainer trip and the
     // rest may all go; the column decides between them (see the header).
@@ -24534,6 +24538,9 @@ char const* HeadErrandWaitReason(HeadErrand who, HeadTravelFacts const& facts)
     if (facts.runInside || facts.familyMemberInsideInstance)
         return "the family still has a member inside its dungeon instance, and the run "
                "gathers them before anything else may move the head";
+    if (facts.raidRun && who == HeadErrand::Other)
+        return "the head is on a raid run, which walks every seat to the door by "
+               "itself, so the head waits for nobody";
     if (facts.bagBlocked)
         return "the family has no bag room, so the campaign waits for town upkeep to "
                "make some";
@@ -24574,6 +24581,12 @@ EvacuationStart DungeonEvacuationStart(bool coordinatorKnowsItsDoor, bool inside
 bool DungeonDoorShut(bool familyBagHeld, bool enteringDungeonMap, bool alive, bool steered)
 {
     return familyBagHeld && enteringDungeonMap && alive && steered;
+}
+
+bool RaidSendsThroughItsDoor(RaidRunPhase phase)
+{
+    return phase == RaidRunPhase::Enter || phase == RaidRunPhase::Hold ||
+           phase == RaidRunPhase::Clear || phase == RaidRunPhase::Recover;
 }
 
 bool FamilyDoorHeldForBags(bool noBagRoom, bool runHasMembersInside)
