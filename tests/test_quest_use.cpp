@@ -369,6 +369,10 @@ void TheJudge()
     read.lootOpened = true;
     Expect(JudgeQuestUse(read) == QuestUseOutcome::Spent, "an opened loot window is spent");
     read = QuestUseReadBack{};
+    read.lootTaken = true;
+    Expect(JudgeQuestUse(read) == QuestUseOutcome::Spent,
+           "loot in the opener's bags is spent, its window long shut");
+    read = QuestUseReadBack{};
     read.onCooldown = true;
     Expect(JudgeQuestUse(read) == QuestUseOutcome::Spent, "a started cooldown is spent");
     read.counterMoved = true;
