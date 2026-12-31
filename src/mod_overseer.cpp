@@ -74166,7 +74166,7 @@ private:
                 if (facts.inRaid)
                 {
                     if (seen.hasBuff)
-                        _rebuffAsks.Answered(spell.aura, seen.name);
+                        _rebuffAsks.Answered(spell.aura, seen.name, now);
                     seen.askedOfAnother =
                         _rebuffAsks.AskedOfAnother(spell.aura, seen.name, name, now);
                     seen.askRanOut = _rebuffAsks.RanOut(spell.aura, seen.name, now);
@@ -74209,7 +74209,7 @@ private:
                                                              normalizedCost, true))
                         continue;
                     member.hasBuffer = true;
-                    if (candidate != bot)
+                    if (candidate != bot && OverseerDecisions::RebuffCanTakeOver(member))
                         facts.anotherCaster = true;
                 }
                 for (OverseerDecisions::RebuffMember& member : facts.members)

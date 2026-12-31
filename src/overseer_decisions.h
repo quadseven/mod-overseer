@@ -34981,7 +34981,7 @@ struct RebuffFacts
     std::uint32_t mana{0};
     std::uint32_t maxMana{0};
     std::uint32_t cost{0};    // of the rank the caster would cast
-    bool anotherCaster{false};  // somebody else of the raid could cast it now
+    bool anotherCaster{false};  // somebody else could cast it now (RebuffCanTakeOver)
     std::vector<RebuffMember> members;
 };
 
@@ -35009,6 +35009,10 @@ constexpr std::uint32_t REBUFF_MANA_RESERVE_PERCENT = 30;
 // In a raid a caster under this much of its mana is not asked at all: the raid
 // waits for its healers before every pull, and a buff can wait for the next rest.
 constexpr std::uint32_t REBUFF_RAID_MANA_PERCENT = 50;
+
+// Whether a caster of the raid who could cast now is near enough to take over from the
+// one this member is seen by. One at the other end of the instance is not.
+bool RebuffCanTakeOver(RebuffMember const& candidate);
 
 // Whether a caster with this mana is asked for a cast of this cost.
 bool RebuffManaAllows(std::uint32_t mana, std::uint32_t maxMana, std::uint32_t cost, bool inRaid);
@@ -35046,8 +35050,9 @@ public:
     // ask repeated on every poll would never run out.
     void Asked(std::string const& aura, std::string const& member, std::string const& caster,
                std::time_t now);
-    // The member carries the buff, whoever cast it.
-    void Answered(std::string const& aura, std::string const& member);
+    // The member carries the buff, whoever cast it. The caster asked for it is at work,
+    // one member a poll, so its other asks for that buff begin their time anew.
+    void Answered(std::string const& aura, std::string const& member, std::time_t now);
     void DropOld(std::time_t now);
 
     bool AskedOfAnother(std::string const& aura, std::string const& member,

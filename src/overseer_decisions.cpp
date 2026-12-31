@@ -31741,6 +31741,12 @@ bool RebuffCrossAskCooling(std::time_t askedAt, std::time_t now, std::time_t coo
     return now - askedAt < cooldownSeconds;
 }
 
+bool RebuffCanTakeOver(RebuffMember const& candidate)
+{
+    return candidate.alive && candidate.sameMap && candidate.inSight &&
+           candidate.yards <= REBUFF_REACH_YARDS;
+}
+
 bool RebuffManaAllows(std::uint32_t mana, std::uint32_t maxMana, std::uint32_t cost, bool inRaid)
 {
     if (mana < cost)
@@ -31760,9 +31766,16 @@ void RebuffAskList::Asked(std::string const& aura, std::string const& member,
     _asks[{aura, member}] = {caster, now};
 }
 
-void RebuffAskList::Answered(std::string const& aura, std::string const& member)
+void RebuffAskList::Answered(std::string const& aura, std::string const& member, std::time_t now)
 {
-    _asks.erase({aura, member});
+    auto const answered = _asks.find({aura, member});
+    if (answered == _asks.end())
+        return;
+    std::string const caster = answered->second.caster;
+    _asks.erase(answered);
+    for (auto& [key, ask] : _asks)
+        if (key.first == aura && ask.caster == caster)
+            ask.askedAt = now;
 }
 
 void RebuffAskList::DropOld(std::time_t now)
