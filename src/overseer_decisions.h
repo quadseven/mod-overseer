@@ -23190,6 +23190,42 @@ enum class RaidRunPhase : std::uint8_t
     Recover,   // a wipe, or the head outside: release, run back, walk in (#640)
 };
 
+// A PARTY WAIT DOES NOT END A RAID'S CLEARING. The dungeon module switches
+// itself off when the party was not ready for 180 seconds, and a raid's `dc on`
+// is issued once per stay, so forty living members stood stopped until the
+// stall ladder regrouped them, twenty minutes later. In CLEAR the brain is armed
+// again a minute after the stop was first seen, as a family's run and a guild
+// run already are, and after every later stop too: arming starts the module's
+// wait afresh, and the stall ladder above goes on counting beside it. Asked of
+// the step this poll decided, so HOLD, RECOVER, a regroup and the end of the
+// raid are never overruled.
+constexpr std::time_t RAID_CLEAR_REARM_SECONDS = 60;
+
+struct RaidClearRearmFacts
+{
+    RaidRunPhase was{};      // before this poll's step
+    RaidRunPhase next{};     // after it
+    bool armClear{false};    // RaidRunStep::armClear
+    bool headAlive{false};
+    std::string stopReason;  // the module's own words, empty while it runs
+    std::time_t stopSeenAt{0};
+    std::time_t now{0};
+};
+
+enum class RaidClearRearmStep : std::uint8_t
+{
+    None,   // nothing to arm, or not ours to arm
+    Wait,   // stopped on a party wait, the minute is not over
+    Rearm,  // ask the raid's members for `dc ensure`
+};
+
+RaidClearRearmStep RaidClearRearmNext(RaidClearRearmFacts const& facts);
+
+// Whether a member's stop text is the party wait. Asked of every member, not of
+// the first one with any text: the head can carry the words of an older stop of
+// another kind while the tank the module elected carries the wait.
+bool RaidStopIsPartyWait(std::string const& stopReason);
+
 char const* RaidRunPhaseName(RaidRunPhase phase);
 
 // AN ASSEMBLY NOBODY STEPS ANY MORE ENDS TOO. A run is stepped through its family's

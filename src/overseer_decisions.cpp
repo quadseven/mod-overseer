@@ -19831,6 +19831,22 @@ RaidClearStallAction RaidClearStallDecision(bool stalled, unsigned regroupsSince
                                                    : RaidClearStallAction::Skip;
 }
 
+bool RaidStopIsPartyWait(std::string const& stopReason)
+{
+    return DungeonClearWaitStopRearms(stopReason, 0, 1);
+}
+
+RaidClearRearmStep RaidClearRearmNext(RaidClearRearmFacts const& facts)
+{
+    if (facts.was != RaidRunPhase::Clear || facts.next != RaidRunPhase::Clear ||
+        !facts.armClear || !facts.headAlive || !RaidStopIsPartyWait(facts.stopReason))
+        return RaidClearRearmStep::None;
+    if (facts.stopSeenAt == 0 || facts.now < facts.stopSeenAt ||
+        facts.now - facts.stopSeenAt < RAID_CLEAR_REARM_SECONDS)
+        return RaidClearRearmStep::Wait;
+    return RaidClearRearmStep::Rearm;
+}
+
 namespace
 {
 // Once the raid has been through the door, the run is one of these.

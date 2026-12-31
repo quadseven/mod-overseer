@@ -62938,6 +62938,11 @@ private:
         time_t clearAdvancedAt{0};
         unsigned regroupsSinceProgress{0};
         bool loggedBusyCeiling{false};
+        // When the dungeon module's party-wait stop was first seen, 0 while the
+        // brain runs (RaidClearRearmNext).
+        time_t clearStopSeenAt{0};
+        // An old stop text that an accepted arming left standing, said once.
+        bool clearOldStopSaid{false};
         // HOLD's preparation is said once per stay in HOLD.
         bool preparedSaid{false};
         // How many ghosts the run-back walked on the last poll, so the line is
@@ -64226,6 +64231,94 @@ private:
                  skipped ? "accepted" : "REFUSED or unavailable; the dungeon module's log "
                                         "says why under 'DC command refused'");
         return action;
+    }
+
+    // ARM A RAID'S STOPPED CLEARING AGAIN (RaidClearRearmNext). The stop text is
+    // on the context of whoever the dungeon module elected, which need not be
+    // the head nor one of the family, so every member inside is read, and
+    // whoever carries the party wait is asked beside the family.
+    //
+    // THE VERB IS THE IDEMPOTENT ONE. A member who led earlier can still carry
+    // the text of an old stop while the raid clears under another leader, and a
+    // plain `dc on` would reset that running clear once a minute. `dc ensure`
+    // touches nothing that is on. An accepted arming clears the leader's text,
+    // so a text that is still there afterwards was an old one, said once.
+    void RearmStoppedRaidClear(OverseerDecisions::FamilyRoster const& roster, RaidRunState& run,
+                               Group* group, Player* head,
+                               OverseerDecisions::RaidDoor const* door,
+                               OverseerDecisions::RaidRunPhase was,
+                               OverseerDecisions::RaidRunStep const& step)
+    {
+        OverseerDecisions::RaidClearRearmFacts facts;
+        facts.was = was;
+        facts.next = step.phase;
+        facts.armClear = step.armClear;
+        facts.headAlive = head && head->IsInWorld() && head->IsAlive();
+        std::vector<Player*> stopped;
+        for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref;
+             ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || !member->IsInWorld() || member->GetMapId() != door->insideMapId)
+                continue;
+            std::string const reason = DungeonBrainStopReason(member);
+            if (!OverseerDecisions::RaidStopIsPartyWait(reason))
+                continue;
+            if (stopped.empty())
+                facts.stopReason = reason;
+            stopped.push_back(member);
+        }
+        facts.stopSeenAt = run.clearStopSeenAt;
+        facts.now = std::time(nullptr);
+        OverseerDecisions::RaidClearRearmStep const next =
+            OverseerDecisions::RaidClearRearmNext(facts);
+        if (next == OverseerDecisions::RaidClearRearmStep::None)
+            run.clearOldStopSaid = false;
+        if (next == OverseerDecisions::RaidClearRearmStep::Wait && run.clearStopSeenAt)
+            return;
+        // The first sight of a stop starts the minute; anything else ends it.
+        run.clearStopSeenAt =
+            next == OverseerDecisions::RaidClearRearmStep::Wait ? facts.now : 0;
+        if (next != OverseerDecisions::RaidClearRearmStep::Rearm)
+            return;
+
+        std::set<Player*> asked(stopped.begin(), stopped.end());
+        for (OverseerDecisions::FamilyMember const& entry : roster.members)
+            if (Player* member = ObjectAccessor::FindPlayerByName(entry.name))
+                asked.insert(member);
+        bool refused = false;
+        for (Player* member : asked)
+        {
+            PlayerbotAI* ai = SteerableAI(member);
+            if (!ai || !member->IsAlive() || member->GetMapId() != door->insideMapId)
+                continue;
+            Player* issuer = AuthorizedDcIssuer(member);
+            if (!issuer || !ai->DoSpecificAction(OverseerDecisions::GUILD_RUN_REARM_VERB,
+                                                 Event("dc", door->clearWing, issuer), true))
+                refused = true;
+        }
+        bool armed = false;
+        for (Player* member : stopped)
+            armed = armed || DungeonBrainStopReason(member).empty();
+        if (!refused && !armed)
+        {
+            if (!run.clearOldStopSaid)
+                LOG_INFO("module.overseer",
+                         "overseer: raid run for family '{}' - '{}' still carries a party-wait "
+                         "stop after '{}' was accepted: an old text, or the dungeon module "
+                         "leads by somebody else; said once",
+                         roster.family, stopped.front()->GetName(),
+                         OverseerDecisions::GUILD_RUN_REARM_VERB);
+            run.clearOldStopSaid = true;
+            return;
+        }
+        LOG_WARN("module.overseer",
+                 "overseer: raid run for family '{}' stopped on a party wait, '{}' for the raid "
+                 "{}: {}",
+                 roster.family, OverseerDecisions::GUILD_RUN_REARM_VERB,
+                 refused ? "was REFUSED or unavailable and is asked again in a minute"
+                         : "arms the dungeon module again",
+                 OverseerDecisions::DungeonModuleStopWords(facts.stopReason));
     }
 
     // THE RAID TIMELINE (#640, in #617's table): what this run looks like to a
@@ -65745,6 +65838,8 @@ private:
 
             if (step.standDown && was == RaidRunPhase::Clear)
                 StandDownRaidBrain(roster, head, step.why);
+
+            RearmStoppedRaidClear(roster, run, group, head, door, was, step);
 
             if (step.releaseDead && group && group->isRaidGroup())
             {
