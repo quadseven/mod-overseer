@@ -22168,6 +22168,16 @@ std::vector<MailWalkPoint> MailWalkLineSamples(float fromX, float fromY, float t
     return points;
 }
 
+std::string WalkEndJson(uint32_t leg, bool placeKnown, MailWalkPoint place)
+{
+    if (!leg || !placeKnown)
+        return "";
+    std::ostringstream o;
+    o << ",\"ended_at\":{\"leg\":" << leg << ",\"x\":" << place.x << ",\"y\":" << place.y
+      << ",\"z\":" << place.z << "}";
+    return o.str();
+}
+
 uint32_t MailWalkTimeoutSeconds(float yards)
 {
     if (!(yards > 0.f))

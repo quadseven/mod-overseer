@@ -25398,6 +25398,10 @@ MailWalkPoint MailWalkLegAim(float fromX, float fromY, float fromZ, float toX, f
 std::vector<MailWalkPoint> MailWalkLineSamples(float fromX, float fromY, float toX, float toY,
                                                float spacing);
 
+// Where a walk ended, for its row: the leg it was on and the place it was last seen
+// at. "" for a walk that had no leg or was never seen on its map (#1961).
+std::string WalkEndJson(uint32_t leg, bool placeKnown, MailWalkPoint place);
+
 // The walk's timeout for a box this far away, between the floor and ceiling.
 uint32_t MailWalkTimeoutSeconds(float yards);
 
