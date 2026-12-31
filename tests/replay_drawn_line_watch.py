@@ -31,7 +31,8 @@ struct Spline {
     int _currentSplineIdx() const { return index; }
     Spline const& _Spline() const { return *this; }
     int first() const { return 0; }
-    int last() const { return 3; }
+    int end = 3;
+    int last() const { return end; }
     mutable bool outside = false;
     Point getPoint(int i) const
     {
@@ -82,6 +83,10 @@ int main()
         s.index = index;
         Check(!LongLeg(s, false, MINUTE, last) && !s.outside, "a leg outside the spline is never read");
     }
+    s.index = s.end = 0;
+    s.points[1] = {0, 900, 0};
+    Check(!LongLeg(s, false, MINUTE, last) && !s.outside, "nor is the leg a one-point spline does not have");
+    s.end = 3;
     s.index = 2;
     s.points[3] = {0, 900, 0};
     Check(LongLeg(s, false, MINUTE, last).has_value() && !s.outside, "the last leg is still seen");
