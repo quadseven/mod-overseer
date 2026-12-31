@@ -53148,8 +53148,9 @@ private:
     // (IsSelfBot: master == bot), exactly as each family's leader is. So the
     // tank leads, the other four take it as master on their next tick
     // (UpdateAIGroupMaster), and the tank may issue `dc on`. When the group is
-    // disbanded, UpdateAIGroupMaster clears the random bot's master on its own
-    // (no group + master + IsRandomBot), and it goes back to its own life.
+    // disbanded, UpdateAIGroupMaster frees the other four (no group + master +
+    // IsRandomBot). IsRandomBot answers no for a selfbot, so the tank is freed
+    // by the run itself (FreeGuildRunTank).
     //
     // NOTHING HERE MOVES ANYBODY. The finder's teleport takes the group in; the
     // finder's own "teleport out" (CMSG_LFG_TELEPORT, the button a player
@@ -54031,6 +54032,7 @@ private:
                                  : "the role check failed") +
                 ")";
             group->Disband();
+            FreeGuildRunTank(tankName, id);
             return refuse(why);
         }
 
@@ -54208,6 +54210,31 @@ private:
                      "load, so the family logs back in inside",
                      id, leader, dungeon->ID, mapId);
         } while (rows->NextRow());
+    }
+
+    // THE TANK GOES BACK TO ITS OWN LIFE, the way UpdateAIGroupMaster sends the
+    // other four: no master, then values and strategies as a random bot has
+    // them. The master goes first, because the strategies are chosen by it.
+    static void FreeGuildRunTank(std::string const& name, uint32 runId)
+    {
+        Player* const tank = ObjectAccessor::FindPlayerByName(name);
+        PlayerbotAI* const ai = tank && tank->IsInWorld() ? GET_PLAYERBOT_AI(tank) : nullptr;
+        if (!ai)
+            return;
+        OverseerDecisions::GuildRunTankFacts facts;
+        facts.ownMaster = ai->GetMaster() == tank;
+        facts.familyCharacter = OnRoster(name);
+        facts.playedByAPerson = OverseerDecisions::PlayedByAPerson(
+            true, ClientAttached(tank), facts.familyCharacter);
+        facts.inGroup = tank->GetGroup() != nullptr;
+        if (!OverseerDecisions::GuildRunTankGoesFree(facts))
+            return;
+        ai->SetMaster(nullptr);
+        ai->Reset(true);
+        ai->ResetStrategies();
+        LOG_INFO("module.overseer",
+                 "overseer: guild finder run {} - '{}' led it and is no longer its own master",
+                 runId, name);
     }
 
     // ONE POLL OF EVERY GUILD RUN, from DeliverPendingCommands.
@@ -55974,6 +56001,7 @@ private:
                      run.id, run.tank);
             group->Disband();
         }
+        FreeGuildRunTank(run.tank, run.id);
         GuildRunLootTally const loot = TakeGuildRunLoot(run.guids);
         bool const entered = run.enteredAt != 0;
         WriteGuildRunRow(run.id, entered ? "applied" : "error", run.outcome,
