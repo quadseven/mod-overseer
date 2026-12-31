@@ -11093,10 +11093,40 @@ bool ErrandAllowsRpgAction(bool onErrand, CrossingRpgAction action, bool issued,
 bool RaidSeatAllowsRpgAction(bool fenced, CrossingRpgAction action, bool issued);
 
 // Who is fenced: a seat of a raid lineup, at the level cap, that no family
-// roster names. A family member has KeepTownLeadersGrounded and
-// KeepRoamersGrounded, and a seat below the cap levels by travelling.
+// roster names. A family member has KeepTownLeadersGrounded, KeepRoamersGrounded
+// and, while its raid gathers, KeepRaidFamiliesWaiting; a seat below the cap
+// levels by travelling.
 constexpr std::uint32_t RAID_SEAT_FENCE_LEVEL = 60;
 bool RaidSeatIsFenced(bool inLineup, bool onRoster, std::uint32_t level);
+
+// A FAMILY WHOSE RAID GATHERS WAITS WHERE IT IS (wow-overseer#4874). Its head
+// carries `new rpg` by right, and a member in a group the core owns keeps it too,
+// because KeepRosterFollowing leaves such a group alone. Upstream then rolled
+// flights and far camps, and the raid could not form around people who left. The
+// strategy may stay on: from idle nothing is rolled, and only a taxi this module
+// issued leaves the ground. A walk under an aim (`onErrand`) rolls as before,
+// since the travel poll re-aims it.
+bool RaidWaitAllowsRpgAction(bool waits, bool onErrand, CrossingRpgAction action, bool issued);
+
+// Whether the status a waiting member carries is called off: a far aim of its own,
+// begun before the wait or left behind by an errand that ended.
+bool RaidWaitCallsOff(bool onErrand, bool farAimOfItsOwn);
+
+// THE WAIT ENDS BY TIME, for nothing else ends a FORM: a head whose group is no
+// raid yet is asked again for as long as the order stands. Counted from the first
+// hold of an order and kept through FORM, ASSEMBLE, RESTAGE and a new attempt, each
+// of which sets the phase's own clock back. A raid that stood inside, or another
+// order, begins anew. The number is the muster's own fallback, 90 minutes.
+constexpr std::int64_t RAID_WAIT_MAX_SECONDS = 90 * 60;
+struct RaidWaitClock
+{
+    std::string order;
+    std::int64_t since{0};
+};
+// `order` names what the member waits for now, empty for no order.
+RaidWaitClock RaidWaitNext(RaidWaitClock const& was, std::string const& order, bool gathers,
+                           bool inside, std::int64_t now);
+bool RaidWaitIsOver(RaidWaitClock const& clock, std::int64_t now);
 
 // Whether the flight status a character carries is the leg this module issued.
 // Both arguments are one plus the RPG status timestamp; zero is "none issued".
@@ -23365,6 +23395,9 @@ enum class RaidRunPhase : std::uint8_t
 // sick after a wipe is where it matters most: the seats stand outside then, in
 // zones whose band admits them, with no aim in their column.
 bool RaidRunKeepsItsPeople(RaidRunPhase phase);
+
+// The phases in which a raid gathers outside its door (wow-overseer#4874).
+bool RaidGathers(RaidRunPhase phase);
 
 // WHOSE RUN A MEMBER IS ON (#2079), as the phase of that run, Idle for none.
 // Its own family's run speaks first. A raider of another family is on the run of
