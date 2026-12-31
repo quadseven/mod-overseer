@@ -9365,6 +9365,12 @@ bool IsFarmJob(std::string const& job)
     return true;
 }
 
+bool RunInsideStepDue(RunInsideStepFacts const& facts)
+{
+    return !facts.partyFights && !facts.moving && !facts.heldStill &&
+           facts.yards > RUN_INSIDE_STEP_ARRIVED_YARDS;
+}
+
 bool LeaderCarriesNewRpg(std::string const& job, bool onAnErrand)
 {
     return onAnErrand || !HoldsInTown(job);
