@@ -26115,8 +26115,9 @@ private:
         float footing = 0.f;
         float stepYards = OverseerDecisions::WalkwayStepYards(points);
         OverseerDecisions::FirstLegPick pick;
-        WalkwayRefusedStep refused;
-        bool const held = WalkwayHeldStep(bot, points, stepYards, pick, footing, &refused);
+        WalkwayRefusedStep refusedStep;
+        bool const held =
+            WalkwayHeldStep(bot, points, stepYards, pick, footing, &refusedStep);
         if (!held)
         {
             // SAID, like a search that found no route (#2000): the way is there
@@ -26132,8 +26133,8 @@ private:
                          "{:.1f}) toward {} but its next step to ({:.1f}, {:.1f}, {:.1f}) {} "
                          "({} corners) (#2000)",
                          bot->GetName(), bot->GetPositionX(), bot->GetPositionY(),
-                         bot->GetPositionZ(), toward, refused.at.x, refused.at.y, refused.at.z,
-                         refused.why, cornerCount);
+                         bot->GetPositionZ(), toward, refusedStep.at.x, refusedStep.at.y,
+                         refusedStep.at.z, refusedStep.why, cornerCount);
             }
             return MoltenCoreWalkwayLegResult::Refused;
         }

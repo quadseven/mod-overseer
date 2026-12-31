@@ -128,8 +128,10 @@ int main()
           Has(source, "gate->errandOnWalkway = onWalkway;") &&
               Has(source, "_gate->errandOnWalkway))"));
     Check("a walkway step that does not hold is said, with the question that refused it",
-          Has(leg, "but its next step to ") && Has(leg, "refused.why, cornerCount);") &&
-              Has(leg, "WalkwayHeldStep(bot, points, stepYards, pick, footing, &refused);"));
+          Has(leg, "but its next step to ") && Has(leg, "refusedStep.why, cornerCount);") &&
+              Has(leg, "WalkwayHeldStep(bot, points, stepYards, pick, footing, &refusedStep);"));
+    Check("the refused search and the refused step have names of their own",
+          Has(leg, "char const* const refused =") && !Has(leg, "WalkwayRefusedStep refused;"));
 
     if (failures == 0)
         std::printf("test_walkway_long_step_source: all checks passed\n");
