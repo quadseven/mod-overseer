@@ -34263,6 +34263,15 @@ char const* CrossPhaseWord(CrossingLeg leg);
 std::string CrossTimeoutJson(std::string const& reason, bool retry, std::uint32_t map,
                              unsigned steps, CrossPlace const& place);
 
+// THE TIME OF ONE MORE SHIP. The limit of a crossing counts the walk to the berth
+// too, and a long walk left some a few minutes at the pier: one stepped aboard and
+// was ended five seconds later. A crossing that stands at the berth or on the deck
+// when its limit is over goes on for this long at most.
+constexpr std::int64_t CROSS_LAST_SHIP_SECONDS = 600;
+// Is a crossing that began `seconds` ago, with this limit and last read on this leg,
+// out of time?
+bool CrossClockEnds(std::int64_t seconds, std::int64_t limitSeconds, CrossingLeg leg);
+
 // ------------------------------------ a hunt at a spawn (class quest kills) --
 //
 // A WALK THAT ENDS AT THE CREATURE IS NOT A KILL. `walk-to-spawn` brings a bot

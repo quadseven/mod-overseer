@@ -30712,6 +30712,15 @@ char const* CrossPhaseWord(CrossingLeg leg)
     return "not known";
 }
 
+bool CrossClockEnds(std::int64_t seconds, std::int64_t limitSeconds, CrossingLeg leg)
+{
+    if (seconds <= limitSeconds)
+        return false;
+    bool const byTheShip = leg == CrossingLeg::WaitForTransport || leg == CrossingLeg::Aboard ||
+                           leg == CrossingLeg::Disembark;
+    return !byTheShip || seconds > limitSeconds + CROSS_LAST_SHIP_SECONDS;
+}
+
 std::string CrossTimeoutJson(std::string const& reason, bool retry, std::uint32_t map,
                              unsigned steps, CrossPlace const& place)
 {

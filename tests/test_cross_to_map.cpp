@@ -340,6 +340,29 @@ void EachTransportInTheCatalogueIsARouteForItsOwnFactionOnly()
     Check("no offers is no route", D::PriceCrossings({}, limits).pick < 0);
 }
 
+// The half hour of a crossing counts its walk too. One that is at the berth or on
+// the deck when it ends has the time of one more ship; one still walking has not.
+void TheClockLeavesTimeForOneMoreShip()
+{
+    using L = D::CrossingLeg;
+    constexpr std::int64_t limit = 1800;
+    constexpr std::int64_t last = limit + D::CROSS_LAST_SHIP_SECONDS;
+    for (L leg : {L::Unknown, L::OffRoute, L::WalkToBerth, L::WaitForTransport, L::Aboard,
+                  L::Disembark, L::Ashore})
+    {
+        Check("nobody is ended inside the limit", !D::CrossClockEnds(limit, limit, leg));
+        Check("nobody is left past the last ship", D::CrossClockEnds(last + 1, limit, leg));
+    }
+    for (L leg : {L::WaitForTransport, L::Aboard, L::Disembark})
+    {
+        Check("at the berth or on the deck the crossing goes on",
+              !D::CrossClockEnds(limit + 1, limit, leg));
+        Check("until the last ship's time is over", !D::CrossClockEnds(last, limit, leg));
+    }
+    for (L leg : {L::Unknown, L::OffRoute, L::WalkToBerth, L::Ashore})
+        Check("elsewhere the limit ends it", D::CrossClockEnds(limit + 1, limit, leg));
+}
+
 // THE TICKET'S CASE (#1813): an Alliance character crossing from Kalimdor to
 // map 530. The row is carried in two legs: the Rut'theran boat first, a
 // same-map ride to the Auberdine stop (test_crossing_island.cpp holds that
@@ -386,6 +409,7 @@ int main()
     ARefusalSaysWhetherAskingAgainCanHelp();
     TheResultCarriesFiveFields();
     ATimeoutSaysWhereItStood();
+    TheClockLeavesTimeForOneMoreShip();
     EachTransportInTheCatalogueIsARouteForItsOwnFactionOnly();
     AnAllianceCharacterCrossesFromKalimdorToMap530();
     if (failures)
