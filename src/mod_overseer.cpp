@@ -8069,6 +8069,12 @@ public:
                          fromMap);
     }
 
+    // See TravelRefusalBook::LiftGroundRefusal (#1534).
+    std::string LiftGroundRefusal(std::string const& name)
+    {
+        return _refusals.LiftGroundRefusal(name);
+    }
+
     // The planned walk's length over the straight line to its aim, refused or not
     // (#1498). Written to the character's row only when it changes, so a poll that
     // plans nothing new writes nothing.
@@ -38844,7 +38850,7 @@ private:
             botAI->rpgInfo.ChangeToIdle();  // NewRpgInfo.h:110
         if (!travelTarget.empty())
             _travelAims.Refuse(name, travelTarget,
-                               "it carried the character through the air");
+                               OverseerDecisions::ErrandCarriedThroughAir);
         _travelAims.Release(name, "the airborne guard (carried through the air)");
         // Remember where this landing was made (#1936): if the character
         // reads off the mesh here, its episode began with this module's own
@@ -39484,8 +39490,7 @@ private:
             {
                 if (!travelTarget.empty())
                     _travelAims.Refuse(name, travelTarget,
-                                       "it walked the character onto the plane under "
-                                       "the world");
+                                       OverseerDecisions::ErrandOntoThePlane);
                 OverseerDecisions::PlaneHearthVerdict const hearth =
                     HearthOffThePlane(bot, name, groundOnRecord);
                 if (hearth.action == OverseerDecisions::PlaneHearthAction::Hearth ||
@@ -39549,7 +39554,7 @@ private:
                 // again after the fall and death have ended its current lease.
                 if (!travelTarget.empty())
                     _travelAims.Refuse(name, travelTarget,
-                                       "the walk carried the character below the world");
+                                       OverseerDecisions::ErrandBelowTheWorld);
 
                 // THE FLOOR AS A NUMBER, beside the surface overhead (#188). The
                 // two readings together are what separate "under a roof" from
@@ -39623,8 +39628,7 @@ private:
             {
                 if (!travelTarget.empty())
                     _travelAims.Refuse(name, travelTarget,
-                                       "it walked the character onto the plane under "
-                                       "the world");
+                                       OverseerDecisions::ErrandOntoThePlane);
                 // ITS OWN HEARTHSTONE FIRST, ON ITS OWN MAP ONLY. After a
                 // restart there is no ground on record and this line used to
                 // be the whole answer, for ever (2026-10-05). The stone is
@@ -89058,6 +89062,16 @@ private:
                     EndFarHold(check.targetName,
                                "its hearthstone landed somewhere new, so the catch-up "
                                "leg is judged again from there (wow-overseer#3183)");
+                    // AND SO IS THE ERRAND CALLED OFF FOR THE GROUND IT STOOD ON
+                    // (#1534). A stone is a long cooldown, so this cannot go round.
+                    if (std::string const again =
+                            _travelAims.LiftGroundRefusal(check.targetName);
+                        !again.empty())
+                        LOG_INFO("module.overseer",
+                                 "overseer: '{}' may take its errand to '{}' again - it was "
+                                 "called off for the ground it stood on, and its hearthstone "
+                                 "has set it down elsewhere (#1534)",
+                                 check.targetName, again);
                     // Home on a deck of Acherus, a death knight settles at its
                     // bind point for its next row (2026-10-09).
                     SettleOnTheDeck(bot, "hearth");

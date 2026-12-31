@@ -179,6 +179,21 @@ public:
         Persist(name);
     }
 
+    // The character was set down somewhere else by its hearthstone: end a refusal
+    // that was about the ground it stood on, and answer the errand it held off, or
+    // nothing. Deaths and every other refusal are kept.
+    std::string LiftGroundRefusal(std::string const& name)
+    {
+        auto const it = _refused.find(name);
+        if (it == _refused.end() ||
+            !OverseerDecisions::ErrandRefusedForTheGround(it->second.reason))
+            return {};
+        std::string const target = it->second.target;
+        _refused.erase(it);
+        Persist(name);
+        return target;
+    }
+
     // Record the planned walk's length over the straight line to its aim,
     // persisting only when the target or ratio changes.
     void NoteRouteRatio(std::string const& name, std::string const& target, float ratio)

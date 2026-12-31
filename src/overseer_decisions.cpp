@@ -10102,6 +10102,12 @@ char const* AimedMoverName(AimedMover verdict)
     return "refuse, in formation";
 }
 
+bool ErrandRefusedForTheGround(std::string const& reason)
+{
+    return reason == ErrandCarriedThroughAir || reason == ErrandOntoThePlane ||
+           reason == ErrandBelowTheWorld;
+}
+
 AimedMover ReadAimedMover(AimedMoverFacts const& facts)
 {
     // Asked first because it is the one input that makes every other one

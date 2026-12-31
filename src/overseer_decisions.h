@@ -27204,6 +27204,16 @@ char const* ErrandRoadWalkWord(ErrandRoadFacts const& facts);
 constexpr char const* ErrandLethalRoad =
     "the road to the errand crosses ground far above the family's level";
 
+// REFUSED FOR THE GROUND IT STOOD ON, NOT FOR THE ERRAND (#1534). Each of these
+// says what one walk did from one place. Once a hearthstone has set the character
+// down somewhere else they say nothing about the next walk, and keeping them left it
+// to `follow`, which took it back to the same edge.
+constexpr char const* ErrandCarriedThroughAir = "it carried the character through the air";
+constexpr char const* ErrandOntoThePlane =
+    "it walked the character onto the plane under the world";
+constexpr char const* ErrandBelowTheWorld = "the walk carried the character below the world";
+bool ErrandRefusedForTheGround(std::string const& reason);
+
 // ---------------------------------------------------------------------------
 // THE DUNGEON RUN TIMELINE (overseer_dungeon_run_event).
 //
