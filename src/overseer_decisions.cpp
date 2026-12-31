@@ -20039,6 +20039,35 @@ RaidQuorum RaidQuorumForOrder(RaidQuorum configured, RaidDoor const* door,
     return quorum;
 }
 
+RaidQuorum RaidShortQuorumForOrder(RaidDoor const* door,
+                                   std::map<std::string, std::string> const& roleByName)
+{
+    RaidQuorum none;
+    none.seats = none.tanks = none.healers = 0;
+    if (!door || door->fullSeats >= RAID_SIZE || roleByName.size() <= RAID_SHORT_SEATS)
+        return none;
+    RaidQuorum floor;
+    floor.seats = RAID_SHORT_SEATS;
+    floor.tanks = RAID_SHORT_TANKS;
+    floor.healers = RAID_SHORT_HEALERS;
+    return floor;
+}
+
+bool RaidMayGoShort(RaidRunFacts const& facts)
+{
+    return facts.shortSeats != 0 && facts.assembled >= facts.shortSeats &&
+           facts.assembledTanks >= facts.shortTanks &&
+           facts.assembledHealers >= facts.shortHealers;
+}
+
+bool RaidLeavesOut(RaidDoor const* door,
+                   std::map<std::string, std::string> const& roleByName,
+                   std::string const& name, bool isHead)
+{
+    return door && door->fullSeats < RAID_SIZE && !isHead && !roleByName.empty() &&
+           !roleByName.count(name);
+}
+
 GearRole RaidDutyAtDoor(std::string const& seatRole, GearRole byRoster)
 {
     if (seatRole == "tank")
@@ -20263,6 +20292,18 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                     : allPresent ? "every raid member in the world is at the door"
                                  : "the wait for stragglers is over; the raid goes "
                                    "with whoever is at the door";
+                return step;
+            }
+            // The seats still on their way do not stretch this one: eight stand
+            // here, and the ordinary wait is what was given for the rest.
+            if (facts.headAssembled && !quorum && RaidMayGoShort(facts) &&
+                facts.heldSeconds >= RaidAssembleWaitSeconds(facts.awayOnOtherMap, 0))
+            {
+                step.phase = RaidRunPhase::Enter;
+                step.aimDoor = true;
+                step.knockMembers = true;
+                step.why = "the wait for stragglers is over; the raid goes in short of "
+                           "its ten";
                 return step;
             }
             if (facts.headAssembled && waitOver && !quorum)
@@ -24017,6 +24058,12 @@ std::vector<RunTimelineEvent> RaidTimelineEvents(RaidTimelineSnapshot const& bef
         if (before.phase == "ASSEMBLE" && after.phase == "ENTER" && after.inRaid > 0)
             detail += (after.why.empty() ? ": " : "; ") + std::to_string(after.atDoor) +
                       " of " + std::to_string(after.inRaid) + " raiders at the door";
+        if (before.phase == "ASSEMBLE" && after.phase == "ENTER" && !after.leftBehind.empty())
+        {
+            detail += "; left behind: ";
+            for (std::size_t i = 0; i < after.leftBehind.size(); ++i)
+                detail += (i ? ", " : "") + after.leftBehind[i];
+        }
         add("phase", detail);
         // THE DOOR'S SAVES (#1458): who is kept out of the count, and what the
         // copy already has credited. A partly cleared copy is entered as is.
