@@ -11296,6 +11296,12 @@ struct IndividualRoamFacts
     // FamilyReLinks (#1519): a dungeon or raid job, a run or a summon. An
     // unread job or an unknown family is read as linked.
     bool familyLinked{true};
+    // ITS RAID IS ON A RUN (#2079), its own family's or the one it is seated in
+    // (RaidRunKeepsItsPeople). A raider of another family than the head's is on
+    // no raid job of its own, so `familyLinked` reads it as free: after a wipe
+    // such raiders were let go at the graveyard while the raid waited for its
+    // sick, and one took a flight and was killed far from it.
+    bool inRaidRun{false};
     // The member's or its leader's job is the town run (HoldsInTown). The family
     // walks its counters together then, and a roamer is at none of them. An
     // unread job is `familyLinked` above.
@@ -11339,6 +11345,7 @@ enum class RoamRefusal
     None,
     SwitchOff,
     Leader,
+    RaidRun,
     FamilyLinked,
     OnTownRun,
     HasErrand,
@@ -23265,6 +23272,12 @@ enum class RaidRunPhase : std::uint8_t
     Clear,     // the dungeon brain is armed on the head and the raid clears (#640)
     Recover,   // a wipe, or the head outside: release, run back, walk in (#640)
 };
+
+// A RAID ON A RUN KEEPS ITS PEOPLE (#2079): nobody seated in it is let go to
+// roam, from the forming to the end of the order, sick or not. The wait for the
+// sick after a wipe is where it matters most: the seats stand outside then, in
+// zones whose band admits them, with no aim in their column.
+bool RaidRunKeepsItsPeople(RaidRunPhase phase);
 
 // A PARTY WAIT DOES NOT END A RAID'S CLEARING. The dungeon module switches
 // itself off when the party was not ready for 180 seconds, and a raid's `dc on`
