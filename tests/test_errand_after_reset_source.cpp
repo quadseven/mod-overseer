@@ -42,9 +42,15 @@ int main()
         return Fail("cannot find where the held leg ends the poll");
     std::string const held = text.substr(hold, waits - hold);
     std::size_t const asked = held.find("OverseerDecisions::AimedMoverGrants(mover)");
-    std::size_t const given = held.find("ChangeStrategy(\"+new rpg\", BOT_STATE_NON_COMBAT)");
+    std::size_t const given = held.find("LendTheWheel(name, botAI)");
     if (asked == std::string::npos || given == std::string::npos || given < asked)
         return Fail("a held flight leg must give a lost `new rpg` back by the shared rule");
+    std::size_t const lend = text.find("    bool LendTheWheel(");
+    std::string const lent = lend == std::string::npos ? "" : text.substr(lend, 500);
+    std::size_t const grant = lent.find("ChangeStrategy(\"+new rpg\", BOT_STATE_NON_COMBAT)");
+    std::size_t const readBack = lent.find("if (!CanBeSentToNpc(botAI))");
+    if (grant == std::string::npos || readBack == std::string::npos || readBack < grant)
+        return Fail("the shared grant must put `new rpg` on and read it back");
     if (held.find("LOG_WARN(") == std::string::npos)
         return Fail("giving the wheel back on a flight leg must be said");
 

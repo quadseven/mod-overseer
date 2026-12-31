@@ -30384,6 +30384,19 @@ private:
     // leader is out of the world. In memory: a restart leaves it to that poll.
     std::set<std::string> _raidWalkLoans;
 
+    // The travel drive's grant of `new rpg`, for a walk under its own aim and for a leg
+    // to a flight master (#1534), and the one place a raid's loan is written down.
+    // False when the strategy did not go on: read back, never assumed.
+    bool LendTheWheel(std::string const& name, PlayerbotAI* botAI)
+    {
+        botAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
+        if (!CanBeSentToNpc(botAI))
+            return false;
+        if (WalksToItsRaid(name))
+            _raidWalkLoans.insert(name);
+        return true;
+    }
+
     // Asked on every raid poll after the door's holds, which give the loan back.
     void SettleRaidWalkLoans()
     {
@@ -36052,10 +36065,7 @@ private:
                     // strategy goes on without a roll of its own.
                     if (OverseerDecisions::AimedMoverGrants(mover))
                     {
-                        botAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
-                        bool const wentOn = CanBeSentToNpc(botAI);
-                        if (wentOn && WalksToItsRaid(name))
-                            _raidWalkLoans.insert(name);
+                        bool const wentOn = LendTheWheel(name, botAI);
                         bool const said = state.wheelSaidForLeg == state.flightStamp;
                         state.wheelSaidForLeg = state.flightStamp;
                         if (said)
@@ -36929,8 +36939,7 @@ private:
                 ReadAimedMoverFor(name, bot, botAI, steersItself);
             if (OverseerDecisions::AimedMoverGrants(granting))
             {
-                botAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
-                if (!CanBeSentToNpc(botAI))
+                if (!LendTheWheel(name, botAI))
                 {
                     // Read back rather than assumed, and loudly: an escort that
                     // silently failed to take is a follower standing at a door
@@ -36942,8 +36951,6 @@ private:
                               name, target);
                     continue;
                 }
-                if (WalksToItsRaid(name))
-                    _raidWalkLoans.insert(name);
                 // AND A RE-GRANT IS NOT A GRANT (#293). Reaching here with
                 // this errand having already held the wheel means something
                 // outside this drive took the strategy off a character that was
