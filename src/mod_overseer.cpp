@@ -91030,6 +91030,16 @@ private:
     // code and never reaped by the claim sweep with nothing to say.
     static constexpr uint32 SUMMON_APPROACH_CEILING_MS = 20000;
 
+    // THE LAST STEPS OF THE SECOND CLICKER, FROM THE STONE TO THE PORTAL'S PLACE
+    // (#2062): how long they may take, how close to that place is close enough,
+    // and the spell a meeting stone casts on the one who clicks it
+    // (GameObject::Use), which is what opens the portal. The yard taken off the
+    // click's own distance is room for the place to be a little wrong. Inside
+    // SUMMON_APPROACH_CEILING_MS, so the arithmetic above still holds.
+    static constexpr uint32 SUMMON_BESIDE_CEILING_MS = 10000;
+    static constexpr float SUMMON_PORTAL_REACH_YARDS = INTERACTION_DISTANCE - 1.f;
+    static constexpr uint32 SUMMON_STONE_SPELL = 23598;
+
     // The id handed to MotionMaster::MovePoint for the approach.
     //
     // IT IS NOT READ BY ANYTHING, AND THAT IS WORTH WRITING DOWN RATHER THAN
@@ -91085,6 +91095,13 @@ private:
         // there and that SUMMON_PORTAL_ENTRY does not match. See AnyRitualCheck.
         int32 ritualSeenEntry{-1};
         float helperStoneYards{-1.f};
+        // From the second clicker to where the portal will open, how long it has
+        // been walked there, the channel this row's click started (0 for none),
+        // and whether the row ended that channel when it failed (#2062).
+        float helperPortalYards{-1.f};
+        uint32 besideMs{0};
+        uint32 clickSpell{0};
+        bool channelEnded{false};
         int32 channellingAfterClick{-1};  // -1 never asked, 0 no, 1 yes
         int32 requestSeen{-1};            // -1 never asked, 0 never pending, 1 pending
         int32 deadAtVerdict{-1};
@@ -91213,6 +91230,9 @@ private:
           << ",\"stone_yards\":" << ev.stoneYards
           << ",\"nearest_stone_yards\":" << ev.nearestStoneYards
           << ",\"helper_stone_yards\":" << ev.helperStoneYards
+          << ",\"helper_portal_yards\":" << ev.helperPortalYards
+          << ",\"beside_ms\":" << ev.besideMs
+          << ",\"channel_ended\":" << (ev.channelEnded ? "true" : "false")
           << ",\"walked_summoner\":" << (ev.walkedSummoner ? "true" : "false")
           << ",\"walked_helper\":" << (ev.walkedHelper ? "true" : "false")
           << ",\"approach_ms\":" << ev.approachMs << ",\"portal_ms\":" << ev.portalMs
@@ -91465,8 +91485,17 @@ private:
     {
         if (!who || !stone || !stone->IsInMap(who))
             return false;
-        WorldPosition const want(stone->GetMapId(), stone->GetPositionX(),
-                                 stone->GetPositionY(), stone->GetPositionZ());
+        return WalkClickerTo(who, WorldPosition(stone->GetMapId(), stone->GetPositionX(),
+                                                stone->GetPositionY(), stone->GetPositionZ()));
+    }
+
+    // The step itself, for the stone and for the portal's place alike (#2062).
+    static bool WalkClickerTo(Player* who, WorldPosition const& want)
+    {
+        // The place is read off the summoner, and the clicker may have left its
+        // map since: those coordinates mean another place there.
+        if (!who || want.GetMapId() != who->GetMapId())
+            return false;
         WorldPosition step;
         if (!GroundedStep(who, want, step))
             return false;
@@ -91489,6 +91518,57 @@ private:
         // still counting on.
         LetHeldCharacterWalk(who->GetName(), SUMMON_APPROACH_CEILING_MS / 1000);
         return true;
+    }
+
+    // WHERE THE PORTAL WILL OPEN IF THE SUMMONER CLICKS NOW (#2062). The same
+    // call with the same numbers Spell::EffectTransmitted makes for the stone's
+    // spell, so it is the core's answer and not a guess. A spell without a radius
+    // is put at a random distance in its range there; the summoner's own place is
+    // the middle of that.
+    static WorldPosition PortalPlace(Player* summoner)
+    {
+        float x = summoner->GetPositionX();
+        float y = summoner->GetPositionY();
+        float z = summoner->GetPositionZ();
+        if (SpellInfo const* const spell = sSpellMgr->GetSpellInfo(SUMMON_STONE_SPELL))
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                if (spell->Effects[i].Effect == SPELL_EFFECT_TRANS_DOOR
+                    && spell->Effects[i].HasRadius())
+                {
+                    summoner->GetClosePoint(x, y, z, DEFAULT_WORLD_OBJECT_SIZE,
+                                            spell->Effects[i].CalcRadius(summoner));
+                    break;
+                }
+        return WorldPosition(summoner->GetMapId(), x, y, z);
+    }
+
+    // Whether the second clicker could click that portal from where it stands.
+    // `yards` is its distance to the place, -1 on another map.
+    static bool ReachesThePortalPlace(Player* helper, Player* summoner, float& yards)
+    {
+        yards = -1.f;
+        if (!helper || !summoner || !helper->IsInMap(summoner))
+            return false;
+        WorldPosition const place = PortalPlace(summoner);
+        yards = helper->GetExactDist(place.GetPositionX(), place.GetPositionY(),
+                                     place.GetPositionZ());
+        return yards <= SUMMON_PORTAL_REACH_YARDS;
+    }
+
+    // A SUMMON THAT FAILED AFTER ITS CLICK ENDS THE CHANNEL THE CLICK STARTED
+    // (#2062). Left standing, it refused every next summon of this summoner with
+    // "summoner is already casting" until it ran out. Only the row's own spell is
+    // ended: whatever else the character casts by then is not this row's.
+    static void EndSummonChannel(Player* summoner, SummonEvidence& ev)
+    {
+        if (!summoner || !summoner->IsInWorld())
+            return;
+        Spell const* const current = summoner->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        if (!OverseerDecisions::MayEndSummonChannel(
+                ev.clickSpell, current ? current->GetSpellInfo()->Id : 0))
+            return;
+        summoner->InterruptSpell(CURRENT_CHANNELED_SPELL);
+        ev.channelEnded = summoner->GetCurrentSpell(CURRENT_CHANNELED_SPELL) == nullptr;
     }
 
     static GameObject* FindSummonPortal(Player* summoner)
@@ -91793,15 +91873,33 @@ private:
         HoldStillAndReport(helper, helper->GetName(), "summon", ev.helperHold);
         if (ev.helperHold.applied)
             ev.heldHelper = helper->GetName();
-        if (!AtTheStone(helper, stone))
+        // TO THE STONE FIRST, AND THEN TO WHERE THE PORTAL WILL OPEN (#2062). That
+        // place is beside the summoner, so it is only known once the summoner has
+        // arrived. The clock is not read here: the caller has already asked it.
+        bool const reaches = ReachesThePortalPlace(helper, who, ev.helperPortalYards);
+        switch (OverseerDecisions::ReadSecondClicker(AtTheStone(who, stone),
+                                                     AtTheStone(helper, stone), reaches, 0,
+                                                     SUMMON_BESIDE_CEILING_MS))
         {
-            if (!WalkTowardTheStone(helper, stone))
-            {
-                wall =
-                    "the ground between the second clicker and the meeting stone does not hold";
-                return false;
-            }
-            ev.walkedHelper = true;
+            case OverseerDecisions::SecondClicker::ToTheStone:
+                if (!WalkTowardTheStone(helper, stone))
+                {
+                    wall = "the ground between the second clicker and the meeting stone does "
+                           "not hold";
+                    return false;
+                }
+                ev.walkedHelper = true;
+                break;
+            case OverseerDecisions::SecondClicker::ToThePortal:
+                if (!WalkClickerTo(helper, PortalPlace(who)))
+                {
+                    wall = "the ground between the second clicker and the summoner does not hold";
+                    return false;
+                }
+                ev.walkedHelper = true;
+                break;
+            default:
+                break;
         }
         return true;
     }
@@ -91933,7 +92031,11 @@ private:
         // refused inside GameObject::Use for a reason it reports to a client
         // that is not there, and this module finds that out by reading the
         // world, not by trusting a void call.
-        ev.channellingAfterClick = who->GetCurrentSpell(CURRENT_CHANNELED_SPELL) ? 1 : 0;
+        Spell const* const started = who->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        ev.channellingAfterClick = started ? 1 : 0;
+        // Nothing was being cast when the click went out (asked above), so this
+        // channel is the click's.
+        ev.clickSpell = started ? started->GetSpellInfo()->Id : 0;
 
         // AND THIS IS WHERE THE RITUAL STOPS AND THE ROW WAITS (#365).
         //
@@ -92028,10 +92130,9 @@ private:
         //
         // THE WORLD HAS CHANGED BY THE TIME THIS REFUSAL IS WRITTEN, and the
         // row says so rather than pretending otherwise: the portal exists and
-        // the summoner is channelling it. Nothing is torn down here, because
-        // that is exactly the state a player is left in when the friend they
-        // were waiting for does not click - the channel ends on its own, or the
-        // moment the character moves. `channelling_after_click`,
+        // the summoner is channelling it. The caller ends that channel, because
+        // left standing it refused the next summons too (#2062).
+        // `channelling_after_click`, `channel_ended`,
         // `portal_entry`, `participants` and `required` are all in the JSON so
         // a reader can see which of those it is.
         if (ev.participants < ev.required)
@@ -92297,8 +92398,11 @@ private:
         // stone within reach of the second clicker" - a true sentence about a
         // problem nothing was going to solve, because the second clicker had
         // never been walked anywhere in its life.
+        // AND IN REACH OF THE STONE IS NOT ENOUGH FOR THE SECOND (#2062): its
+        // click is measured from the portal, so it has to reach that place.
         OverseerDecisions::SummonApproach const approach = OverseerDecisions::ReadSummonApproach(
-            AtTheStone(who, stone) && AtTheStone(helper, stone), ev.nearestStoneYards,
+            AtTheStone(who, stone) && ReachesThePortalPlace(helper, who, ev.helperPortalYards),
+            ev.nearestStoneYards,
             SUMMON_APPROACH_YARDS, ev.approachMs, SUMMON_APPROACH_CEILING_MS);
 
         if (approach != OverseerDecisions::SummonApproach::Click)
@@ -92452,7 +92556,20 @@ private:
             return giveUp("error", "no meeting stone within reach of the summoner");
         check.ev.helperStoneYards = YardsFromTheStone(helper, stone);
 
-        bool const bothInReach = AtTheStone(summoner, stone) && AtTheStone(helper, stone);
+        // The second clicker's last steps have a clock of their own, which runs
+        // from the summoner's arrival (#2062).
+        using OverseerDecisions::SecondClicker;
+        bool const summonerThere = AtTheStone(summoner, stone);
+        bool const reaches =
+            ReachesThePortalPlace(helper, summoner, check.ev.helperPortalYards);
+        if (summonerThere && !reaches)
+            check.ev.besideMs += elapsedMs;
+        SecondClicker const second = OverseerDecisions::ReadSecondClicker(
+            summonerThere, AtTheStone(helper, stone), reaches, check.ev.besideMs,
+            SUMMON_BESIDE_CEILING_MS);
+        if (second == SecondClicker::OutOfTime)
+            return giveUp("error", "the second clicker did not reach the summoner in time");
+        bool const bothInReach = second == SecondClicker::Ready;
         SummonApproach const approach = OverseerDecisions::ReadSummonApproach(
             bothInReach, check.ev.nearestStoneYards, SUMMON_APPROACH_YARDS, check.ev.approachMs,
             SUMMON_APPROACH_CEILING_MS);
@@ -92581,11 +92698,15 @@ private:
 
         check.ev.portalMs += elapsedMs;
 
+        Player* const summoner = ObjectAccessor::FindPlayerByName(check.summonerName, false);
+
         // Answered where it is given up on, exactly like the walk's own
         // resolver, so that every exit from this wait releases both holds and
-        // writes one row.
+        // writes one row. The channel ends first (#2062): the hold is what
+        // keeps the summoner from walking out of it.
         auto giveUp = [&](char const* status, char const* detail) -> bool
         {
+            EndSummonChannel(summoner, check.ev);
             ReleaseSummonRitualHold(check.ev, check.summonerName,
                                     "the wait for the summoning portal ended");
             WriteCommandRow(check.id,
@@ -92597,7 +92718,6 @@ private:
             return false;
         };
 
-        Player* const summoner = ObjectAccessor::FindPlayerByName(check.summonerName, false);
         if (!summoner || !summoner->IsInWorld() || !summoner->GetSession())
             return giveUp("error", "summoner is not in the world");
         if (!summoner->IsAlive())
@@ -92921,6 +93041,10 @@ private:
             // Both ends of the ritual walk again, before the verdict is
             // written and after every reading that goes into it has been taken
             // (#335). A no-op for the rows that never held anybody.
+            // A ritual that never fired leaves its summoner channelling (#2062).
+            if (check.ev.verdict == SummonOutcome::Stayed)
+                EndSummonChannel(ObjectAccessor::FindPlayerByName(check.summonerName, false),
+                                 check.ev);
             ReleaseSummonRitualHold(check.ev, check.summonerName, "the summon row ended");
 
             WriteCommandRow(check.id,

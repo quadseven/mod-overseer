@@ -16059,6 +16059,10 @@ TownRetry SummonRefusalRetry(std::string const& detail)
         // which is exactly what `Elsewhere` means here.
         "the ground between the summoner and the meeting stone does not hold",
         "the ground between the second clicker and the meeting stone does not hold",
+        // The same two for the place where the portal will open (#2062): another
+        // pair, or the same one from another side, is what answers them.
+        "the ground between the second clicker and the summoner does not hold",
+        "the second clicker did not reach the summoner in time",
         // Being on the other side of the ocean is the point of this verb, so
         // "already here" is not a failure of the character's state - it is a
         // statement about where it is standing, and it stops being true the
@@ -16194,6 +16198,23 @@ SummonApproach ReadSummonApproach(bool inReach, float nearestYards, float walkYa
         return SummonApproach::OutOfTime;
 
     return SummonApproach::Walk;
+}
+
+SecondClicker ReadSecondClicker(bool summonerAtStone, bool clickerAtStone,
+                                bool reachesPortalPlace, uint32_t walkedMs,
+                                uint32_t ceilingMs)
+{
+    if (!summonerAtStone)
+        return clickerAtStone ? SecondClicker::Waits : SecondClicker::ToTheStone;
+    // Arrival before the clock, as in ReadSummonApproach.
+    if (reachesPortalPlace)
+        return SecondClicker::Ready;
+    return walkedMs >= ceilingMs ? SecondClicker::OutOfTime : SecondClicker::ToThePortal;
+}
+
+bool MayEndSummonChannel(uint32_t startedSpell, uint32_t currentSpell)
+{
+    return startedSpell != 0 && startedSpell == currentSpell;
 }
 
 bool ClassRestoresManaByDrinking(uint32_t classId)
