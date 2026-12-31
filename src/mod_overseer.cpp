@@ -7019,6 +7019,8 @@ public:
         // under. A second flight upstream rolls where the first one landed
         // carries the same status and another stamp.
         uint64 flightStamp{0};
+        // The leg whose lost `new rpg` was said, so it is said once a leg (#1534).
+        uint64 wheelSaidForLeg{0};
         // How far the flight master was when the leg was issued, or -1 when it
         // was not recorded. A leg only ever gets nearer; one that is far past
         // this has been carried off (FlightLegStrayed).
@@ -32946,8 +32948,15 @@ private:
     // config it was going to be restored to, so the two are lost consistently.
     std::map<std::string, TravelFocus> _travelFocus;
 
-    // Take down every diverter that is on this character's non-combat engine and
-    // is not already recorded as taken, and record what actually came off.
+    // Whether this errand took the strategy off and owes it back.
+    static bool OnRecord(TravelFocus const& focus, std::string const& strategy)
+    {
+        return std::find(focus.stoodDown.begin(), focus.stoodDown.end(), strategy) !=
+               focus.stoodDown.end();
+    }
+
+    // Take down every diverter that is on this character's non-combat engine, and
+    // record what actually came off and is not on record yet.
     // Returns what it took THIS call, which is empty on every poll after the
     // first unless something put a strategy back.
     std::string TakeDownDiverters(std::string const& name, PlayerbotAI* botAI)
@@ -32958,16 +32967,17 @@ private:
         std::vector<std::string> taking;
         for (char const* strategy : ESCORT_DIVERT_STRATEGIES)
         {
-            // Already ours. Asked before the engine is, because a strategy this
-            // module took is one the engine will say is absent, and re-taking it
-            // would be a second entry in the restore list.
-            if (std::find(focus.stoodDown.begin(), focus.stoodDown.end(), strategy) !=
-                focus.stoodDown.end())
-                continue;
+            // THE ENGINE IS ASKED ABOUT ONE ALREADY OURS TOO (#1534): upstream
+            // rebuilds a follower's strategies when its leader logs out, and one
+            // that came back stayed on for the rest of the trip. Whether it joins
+            // the restore list is decided below, so it is never owed twice.
             // StrategyPresent, the same predicate the command surface reads its
             // verdicts with, so "is it on" can never mean two different things
             // in one file. `false` is the non-combat engine.
-            if (!StrategyPresent(botAI, StrategyItem{strategy, false}))
+            if (OverseerDecisions::TravelDiverterStep(
+                    OnRecord(focus, strategy),
+                    StrategyPresent(botAI, StrategyItem{strategy, false})) ==
+                OverseerDecisions::DiverterStep::Leave)
                 continue;
             if (!change.empty())
                 change += ',';
@@ -33000,7 +33010,11 @@ private:
                 refused += strategy;
                 continue;
             }
-            focus.stoodDown.push_back(strategy);
+            // It was on the engine when it was put in `taking`, so only the
+            // record is asked again.
+            if (OverseerDecisions::TravelDiverterStep(OnRecord(focus, strategy), true) ==
+                OverseerDecisions::DiverterStep::TakeAndRecord)
+                focus.stoodDown.push_back(strategy);
             if (!took.empty())
                 took += ", ";
             took += strategy;
@@ -35992,6 +36006,39 @@ private:
                 }
                 if (state.flightSince && ownLeg)
                 {
+                    // THE LEG NEEDS THE WHEEL TOO (#1534). This hold ends the poll
+                    // above the grant every other walk gets, and a leader's logout
+                    // makes upstream rebuild its followers' strategies: `new rpg`
+                    // goes, `follow` comes back, the flight order stays. The leg
+                    // then read as under way while `follow` walked the character
+                    // for its leader. The status is a flight and not idle, so the
+                    // strategy goes on without a roll of its own.
+                    if (OverseerDecisions::AimedMoverGrants(mover))
+                    {
+                        botAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
+                        bool const wentOn = CanBeSentToNpc(botAI);
+                        if (wentOn && WalksToItsRaid(name))
+                            _raidWalkLoans.insert(name);
+                        bool const said = state.wheelSaidForLeg == state.flightStamp;
+                        state.wheelSaidForLeg = state.flightStamp;
+                        if (said)
+                            LOG_DEBUG("module.overseer",
+                                      "overseer: '{}' lost `new rpg` again on the same flight "
+                                      "leg to '{}' (#1534)",
+                                      name, target);
+                        else if (wentOn)
+                            LOG_WARN("module.overseer",
+                                     "overseer: '{}' lost `new rpg` on its way to a flight "
+                                     "master for its errand to '{}' - given back, so it goes on "
+                                     "to the flight and does not follow (#1534)",
+                                     name, target);
+                        else
+                            LOG_ERROR("module.overseer",
+                                      "overseer: '{}' lost `new rpg` on its way to a flight "
+                                      "master for its errand to '{}' and it would not go back "
+                                      "on - nothing walks it to the flight (#1534)",
+                                      name, target);
+                    }
                     state.progress.since = std::time(nullptr);
                     if (std::time(nullptr) - state.flightSince <=
                         TRAVEL_FLIGHT_BACKSTOP_SECONDS)

@@ -10139,6 +10139,13 @@ bool AimedMoverGrants(AimedMover verdict)
            verdict == AimedMover::GrantToSteerer;
 }
 
+DiverterStep TravelDiverterStep(bool recorded, bool present)
+{
+    if (!present)
+        return DiverterStep::Leave;
+    return recorded ? DiverterStep::TakeAgain : DiverterStep::TakeAndRecord;
+}
+
 bool AimedMoverTravels(AimedMover verdict)
 {
     // Written over the GRANTS form rather than as a second list of enumerators,

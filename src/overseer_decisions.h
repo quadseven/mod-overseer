@@ -12310,6 +12310,20 @@ AimedMover ReadAimedMover(AimedMoverFacts const& facts);
 // acts on them - the same discipline ErrandRunsAlone keeps above.
 bool AimedMoverGrants(AimedMover verdict);
 
+// WHAT THE TRAVEL FOCUS DOES ABOUT ONE DIVERTER ON ONE POLL (#1534). `recorded`:
+// this errand already took it off and owes it back. `present`: it is on the engine
+// now. Both at once is a strategy somebody put back mid-errand, which upstream does
+// to every follower when its leader logs out.
+enum class DiverterStep : std::uint8_t
+{
+    Leave,
+    TakeAndRecord,
+    // Taken off, and not owed twice.
+    TakeAgain,
+};
+
+DiverterStep TravelDiverterStep(bool recorded, bool present);
+
 // IS THIS CHARACTER ACTUALLY GOING ANYWHERE UNDER THIS AIM? The form the
 // ERRAND BUDGET asks, and the third reading of the same five facts rather than
 // a fourth rule about them.
