@@ -507,6 +507,17 @@
 #
 #Overseer.FarWalk.StartsPerBot = 2
 
+#    Overseer.NearWalk.WideSearch
+#        Description: A walk within the near cap whose goal the core has no whole
+#                     path to asks a wider path search. A way that goes round
+#                     something is walked from the start, any other once the walk
+#                     gained nothing for ten seconds. 0 restores the older rule:
+#                     straight legs only.
+#
+#        Default:     1
+#
+#Overseer.NearWalk.WideSearch = 1
+
 #    Overseer.Route.NeutralElites
 #        Description: A planned foot route treats a leg as guarded ground when a
 #                     neutral hostile elite or rare elite (creature rank 1 or 2)
