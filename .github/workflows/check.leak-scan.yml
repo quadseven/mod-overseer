@@ -1,7 +1,7 @@
 name: check.leak-scan
 run-name: leak-scan
 
-# Thin caller for the shared public-repo leak scan (infra#2997). This repo is
+# Thin caller for the shared public-repo leak scan. This repo is
 # public: every PR's diff AND its title/body are scanned for private
 # infrastructure identifiers (hostnames, private-range IPs, device
 # identifiers, local user paths, refs that may name a private repo). The
@@ -38,7 +38,7 @@ jobs:
       # Mint the OIDC token for the deny-list read role.
       id-token: write
     with:
-      allowed-repo-refs: infra, infra-public, quadseven/wow-overseer, mod-playerbots
+      allowed-repo-refs: infra-public, quadseven/wow-overseer, mod-playerbots
       deny-list-ssm-param: /infra/leak-scan/deny-list
     secrets:
       aws-role-arn: ${{ secrets.LEAK_SCAN_ROLE_ARN }}

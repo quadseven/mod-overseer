@@ -144,7 +144,7 @@ name: The adapter compiles
 # TWO LEGS: THE PINS AND THE UPSTREAM HEADS (wow-overseer#826). The `pins` leg
 # is everything above, unchanged, and keeps the check name `adapter`. The
 # `heads` leg compiles the same file against the core and mod-playerbots heads
-# the next roll moves to (infra#5655), so the adapter is proved against both
+# the next roll moves to, so the adapter is proved against both
 # BEFORE the pins move, instead of the roll discovering the breakage. Its pins
 # are read out of realm-pins.env the same way, from the HEADS_* entries, and the two
 # patches that stopped applying at those heads are taken from patches-heads/,

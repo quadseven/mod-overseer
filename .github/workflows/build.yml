@@ -56,7 +56,7 @@ name: Build against the pinned core
 # whatever), the compile-check that every other PR here actually gates on is
 # untouched and keeps answering "does the code build" on its own.
 #
-# WHY THIS EXISTS: the whole point of moving this module public (infra#2930)
+# WHY THIS EXISTS: the whole point of moving this module public
 # was removing its dependency on quadseven/infra's self-hosted NAS-backed
 # registry - which spent 2026-08-26/27 throwing 504s and DNS failures under
 # the NAS's own RAID expansion. A public GHCR image is pullable by anyone,
