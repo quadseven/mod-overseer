@@ -205,9 +205,9 @@ void TheAdapterWiresIt()
     Expect(src.find("GetCreatureListWithEntryInGrid(found, D::BRD_FINEOUS_ENTRY", step) !=
                std::string::npos,
            "Fineous Darkvire is looked for across the instance");
-    Expect(src.find("EscortToward(member->GetName(), aim.str(), \"SHRINE OF THAURISSAN\"", step) !=
+    Expect(src.find("StepInsideOnFoot(member, spot->x, spot->y, spot->z, fights);", step) !=
                std::string::npos,
-           "the party is escorted to the Shrine");
+           "the party walks to the Shrine by direct steps");
     Expect(src.find("facts.fineousSeen = !found.empty();", step) != std::string::npos &&
                src.find("facts.partyInCombat = true;", step) != std::string::npos,
            "no Fineous found is not dead, and combat and health are read (#1470)");

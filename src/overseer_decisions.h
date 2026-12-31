@@ -10917,6 +10917,21 @@ bool IsCraftJob(std::string const& job);
 // here: DoJob lowercases the mode before it is checked or stored.
 bool IsFarmJob(std::string const& job);
 
+// A FAMILY RUN'S OWN WALK INSIDE ITS DUNGEON (a corpse, a shrine, a chest) GOES
+// BY DIRECT STEPS. The run pauses the dungeon brain for it, and a paused brain
+// lets no member walk under `new rpg`, so an aim under that strategy moves
+// nobody. A step is due for a member that stands: not while anybody in the party
+// fights, not while a hold keeps the member still, and not once it has arrived.
+constexpr float RUN_INSIDE_STEP_ARRIVED_YARDS = 3.0f;
+struct RunInsideStepFacts
+{
+    bool partyFights{false};
+    bool moving{false};
+    bool heldStill{false};
+    float yards{0.f};
+};
+bool RunInsideStepDue(RunInsideStepFacts const& facts);
+
 // May the party leader carry `new rpg` on this poll? Always for a questing
 // family, whose leader is its one traveller. In town only while it has an aim or
 // an escort to walk: with neither, upstream turns the strategy into a random

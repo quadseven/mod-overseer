@@ -65999,6 +65999,10 @@ private:
             std::ostringstream aim;
             aim << "trigger:" << portal->exitTriggerId;
             EscortToward(standin.outName, aim.str(), "SIT-OUT", EscortPurpose::LeaveInstance);
+            // While it is still in the group of a run that goes on in there, that
+            // run's brain mutes the escort's strategy, so it steps by itself.
+            if (GroupedInside(out))
+                StepInsideOnFoot(out, door->x, door->y, door->z, out->IsInCombat());
             uint32 through = 0;
             std::vector<OverseerDecisions::DungeonRunEntryState> const states =
                 DungeonRunCensus({standin.outName}, door, portal->outsideMapId, through,
@@ -66993,6 +66997,62 @@ private:
         return found ? &spot : nullptr;
     }
 
+    // Is anybody else of its group in this member's own copy of the dungeon?
+    static bool GroupedInside(Player* member)
+    {
+        Group* const group = member->GetGroup();
+        if (!group)
+            return false;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* const other = ref->GetSource();
+            if (other && other != member && other->IsInWorld() &&
+                other->GetMap() == member->GetMap())
+                return true;
+        }
+        return false;
+    }
+
+    static bool AnyFights(std::vector<Player*> const& party)
+    {
+        for (Player const* const member : party)
+            if (member->IsInCombat())
+                return true;
+        return false;
+    }
+
+    // One poll of a family's own walk inside a dungeon, for one member, the leader
+    // like any other (OverseerDecisions::RunInsideStepDue). The step is the
+    // guild run's own for its chest: a grounded point, on foot.
+    void StepInsideOnFoot(Player* member, float x, float y, float z, bool partyFights)
+    {
+        std::string const name = member->GetName();
+        OverseerDecisions::RunInsideStepFacts facts;
+        facts.partyFights = partyFights;
+        facts.moving = member->isMoving();
+        facts.heldStill = HeldStill(name) || HeldAfterRevival(name);
+        facts.yards = member->GetExactDist(x, y, z);
+        if (!OverseerDecisions::RunInsideStepDue(facts))
+            return;
+        WorldPosition step;
+        if (!GroundedStep(member, WorldPosition(member->GetMapId(), x, y, z), step))
+        {
+            if (_insideStepRefused.insert(name).second)
+                LOG_WARN("module.overseer",
+                         "overseer: '{}' is refused a step inside map {} from ({:.1f}, {:.1f}, "
+                         "{:.1f}) to ({:.1f}, {:.1f}, {:.1f}), {:.0f} yards off - no grounded way "
+                         "there; it stands and is asked again each poll",
+                         name, member->GetMapId(), member->GetPositionX(), member->GetPositionY(),
+                         member->GetPositionZ(), x, y, z, facts.yards);
+            return;
+        }
+        _insideStepRefused.erase(name);
+        member->GetMotionMaster()->MovePoint(0, step.GetPositionX(), step.GetPositionY(),
+                                             step.GetPositionZ());
+    }
+    // Who was refused its last step inside, so a standing refusal is said once.
+    std::set<std::string> _insideStepRefused;
+
     // Pause or resume the dungeon brain for the Shrine walk, on every member
     // alive inside, with the leader as the issuer (the raid repair hold's way).
     void PauseBrainForBrdShrine(DungeonRunCoordinatorState& coord,
@@ -67011,8 +67071,8 @@ private:
     // CLEARING poll on map 230. Reads each member's Dark Iron Legacy (3802) and
     // Ironfel, Fineous Darkvire's state across the instance and the carrier's
     // distance to the Shrine, and asks BrdShrineNext. True while the Shrine
-    // owns the poll: the brain is paused, every member alive inside is escorted
-    // to the Shrine, and the carrier stands there for the bridge's turn-in. The
+    // owns the poll: the brain is paused, every member alive inside walks to the
+    // Shrine, and the carrier stands there for the bridge's turn-in. The
     // module turns nothing in and grants nothing.
     bool StepBrdShrine(DungeonRunCoordinatorState& coord, std::vector<std::string> const& members,
                        Player* leader, time_t now)
@@ -67116,11 +67176,9 @@ private:
         if (!coord.brdShrinePaused ||
             now - coord.brdShrinePausedAt >= D::BRD_SHRINE_PAUSE_RETRY_SECONDS)
             PauseBrainForBrdShrine(coord, inside, leader, true, now);
-        std::ostringstream aim;
-        aim << "at:" << D::BRD_MAP_ID << ':' << spot->x << ',' << spot->y << ',' << spot->z;
+        bool const fights = AnyFights(inside);
         for (Player* const member : inside)
-            EscortToward(member->GetName(), aim.str(), "SHRINE OF THAURISSAN",
-                         EscortPurpose::Assemble);
+            StepInsideOnFoot(member, spot->x, spot->y, spot->z, fights);
         return true;
     }
 
@@ -67143,7 +67201,7 @@ private:
     // Legacy (3802) and Ironfel, whether every Fineous Darkvire in the instance
     // is dead and whether a corpse still offers Ironfel to the member who wants
     // it, and asks BrdIronfelNext. True while the pickup owns the poll: the
-    // brain is paused, every member alive inside is escorted to the corpse, and
+    // brain is paused, every member alive inside walks to the corpse, and
     // the member who wants Ironfel opens it the way a client does (the hunt's
     // corpse looter). The item is the core's drop; nothing is granted here.
     bool StepBrdIronfel(DungeonRunCoordinatorState& coord, std::vector<std::string> const& members,
@@ -67267,14 +67325,11 @@ private:
             return true;
         }
 
-        std::ostringstream aim;
-        aim << "at:" << D::BRD_MAP_ID << ':' << corpse->GetPositionX() << ','
-            << corpse->GetPositionY() << ',' << corpse->GetPositionZ();
+        bool const fights = AnyFights(inside);
         for (Player* const member : inside)
         {
             // The last stretch is the member's own, as the hunt walks to its
-            // corpse: an escort ends within its arrival radius of the point, which
-            // is not always inside the reach a corpse opens from.
+            // corpse: to the corpse itself, inside the reach it opens from.
             if (member == wanter && D::BrdIronfelClose(facts.yards))
             {
                 if (!member->isMoving())
@@ -67283,8 +67338,8 @@ private:
                                                          corpse->GetPositionZ());
                 continue;
             }
-            EscortToward(member->GetName(), aim.str(), "FINEOUS DARKVIRE'S CORPSE",
-                         EscortPurpose::Assemble);
+            StepInsideOnFoot(member, corpse->GetPositionX(), corpse->GetPositionY(),
+                             corpse->GetPositionZ(), fights);
         }
         return true;
     }
@@ -67324,7 +67379,7 @@ private:
 
     // BLACKROCK DEPTHS' CORE FRAGMENT CHEST (overseer_brd_core_fragment.h,
     // #1456), one CLEARING poll of a family run on map 230, asked after the
-    // Shrine step. The members walk by the run's escort.
+    // Shrine step. The members walk by StepInsideOnFoot.
     bool StepBrdCoreFragment(DungeonRunCoordinatorState& coord,
                              std::vector<std::string> const& members, Player* leader, time_t now)
     {
@@ -67337,14 +67392,14 @@ private:
                                          Event("dc", hold ? "pause" : "resume", leader), true);
             return true;
         };
+        std::vector<Player*> party;
+        for (OverseerDecisions::BrdCoreFragmentMember const& member : coord.brdCoreFragment.party)
+            if (Player* const p =
+                    member.aliveInside ? ObjectAccessor::FindPlayerByName(member.name) : nullptr)
+                party.push_back(p);
+        bool const fights = AnyFights(party);
         auto walk = [&](Player* member, BrdShrineSpot const& spot)
-        {
-            std::ostringstream aim;
-            aim << "at:" << OverseerDecisions::BRD_MAP_ID << ':' << spot.x << ',' << spot.y << ','
-                << spot.z;
-            EscortToward(member->GetName(), aim.str(), "THE CORE FRAGMENT CHEST",
-                         EscortPurpose::Assemble);
-        };
+        { StepInsideOnFoot(member, spot.x, spot.y, spot.z, fights); };
         return StepBrdCoreFragmentVisit(coord.brdCoreFragment, "dungeon run", coord.runId, now,
                                         pause, walk);
     }
@@ -67481,9 +67536,8 @@ private:
 
         for (Player* const member : inside)
         {
-            // The last stretch is the member's own: an escort ends within its
-            // arrival radius of the point, which is not always inside the reach
-            // a chest opens from.
+            // The last stretch is the member's own, to the chest itself, inside
+            // the reach it opens from.
             if (member == wanter && D::BrdCoreFragmentClose(facts.yards))
             {
                 if (!facts.partyFights && !member->isMoving())
