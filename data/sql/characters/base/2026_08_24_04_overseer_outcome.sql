@@ -1,5 +1,5 @@
 -- mod-overseer: a finished command row says whether the BOT CHANGED
--- (infra#2819, part of infra#2597).
+-- (a private tracker item, part of a private tracker item).
 --
 -- WHAT WAS WRONG. `delivered` was written the instant
 -- PlayerbotAI::HandleCommand accepted the row. That is not when the command

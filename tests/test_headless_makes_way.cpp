@@ -1,4 +1,4 @@
-// A character on the headless roster makes way for a real client (infra#4835).
+// A character on the headless roster makes way for a real client (a private tracker item).
 //
 // Measured on the dev realm on 2026-09-28: the two family heads were kept off
 // the headless roster because a client logs them in, so with nobody watching

@@ -1,4 +1,4 @@
--- The Fishing learn-flag (infra#2757's sibling, job='fish'). DriveFish is the
+-- The Fishing learn-flag (a private tracker item's sibling, job='fish'). DriveFish is the
 -- C++ verb that runs a standing fishing errand; TrainFishingOnArrival is the
 -- one that teaches the skill in the first place. This is the single column
 -- between them and Python.

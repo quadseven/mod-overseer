@@ -1,4 +1,4 @@
--- Which quest the overseer wants the party leader working (infra#2597).
+-- Which quest the overseer wants the party leader working (a private tracker item).
 --
 -- WHAT THIS FIXES. The family's council already decides to do quests. Watched
 -- live in party chat: Ugga said she needed one more Large Candle for Kobold

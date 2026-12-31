@@ -1,4 +1,4 @@
--- Which cohort a roster row belongs to (infra#4221). One column, one table,
+-- Which cohort a roster row belongs to (a private tracker item). One column, one table,
 -- so that a second guild can share this machinery instead of forking it.
 --
 -- THE TABLE HAS NEVER HAD A CONCEPT OF WHICH GROUP A ROW IS IN. Every row in
@@ -8,13 +8,13 @@
 -- `SELECT name FROM overseer_roster WHERE enabled = 1` queries, and about
 -- nineteen equivalent reads in the bridge. That assumption is true today and
 -- costs nothing. It stops being true the moment a second group of characters
--- gets a row here, and the read-only audit on infra#4221 measured what that
+-- gets a row here, and the read-only audit on a private tracker item measured what that
 -- would cost: the functions that require the whole roster to AGREE on
 -- something (one job, one standing mode, one training state) return "no
 -- agreement" the instant two groups disagree, and every drive gated on them
 -- stands down silently - for the ORIGINAL family too, not just the new one.
 --
--- THIS IS THE OPPOSITE DECISION TO THE ONE infra#4110 MADE, ON PURPOSE. That
+-- THIS IS THE OPPOSITE DECISION TO THE ONE a private tracker item MADE, ON PURPOSE. That
 -- epic also wanted a second group of characters, and it kept them OUT of this
 -- table entirely: no roster row, no guild, no family professions, no family
 -- streams, read-only and isolated. That worked because that product wanted
@@ -29,7 +29,7 @@
 -- THIS FILE ADDS THE COLUMN AND NOTHING READS IT YET. That is the whole of
 -- this change, deliberately. Scoping the family-wide queries, and fixing the
 -- three roster WRITES the audit found with no cohort bound at all (one of
--- them has no WHERE clause of any kind), is the rest of infra#4221 and is not
+-- them has no WHERE clause of any kind), is the rest of a private tracker item and is not
 -- attempted here. The column has to exist in every database first, for the
 -- same reason the reader for it cannot ship before the DDL does - see WHY THE
 -- C++ SIDE IS UNCHANGED, below.
@@ -106,7 +106,7 @@
 -- whole FILE, comments included. A later commit that only edits a comment up
 -- here changes the hash, and the updater's response to "the file changed" is
 -- to run it again - which has already happened once for real to the `job`
--- column (infra#2912 background). An unconditional ADD COLUMN is not safe to
+-- column (a private tracker item background). An unconditional ADD COLUMN is not safe to
 -- run twice: against any database that already has the column, from a restore
 -- or from the original apply, it is a duplicate-column error that crash-loops
 -- db-import. The guard below makes the second apply execute `SELECT 1` and
@@ -117,9 +117,10 @@
 -- pinned MySQL 8.4.11, confirmed against that exact version rather than
 -- inferred from documentation. The portable INFORMATION_SCHEMA count plus
 -- PREPARE/EXECUTE shape below depends on nothing beyond standard dynamic SQL.
--- Two newer roster columns in this directory (`craft_spell`, `learn_fishing`)
--- are plain unguarded ALTERs and are NOT the pattern to copy; bringing those
--- under the same guard is its own change and is not folded in here.
+-- The roster columns in the two neighbouring files (`craft_spell` in
+-- 2026_09_12_01, `learn_fishing` in 2026_09_12_02) carry this same guard
+-- in their own files today; an unguarded ALTER in this directory is not
+-- the pattern to copy.
 SET @family_column_missing = (
     SELECT COUNT(*) = 0 FROM INFORMATION_SCHEMA.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE()
@@ -128,7 +129,7 @@ SET @family_column_missing = (
 );
 SET @add_family_column = IF(
     @family_column_missing,
-    "ALTER TABLE `overseer_roster` ADD COLUMN `family` VARCHAR(24) NOT NULL DEFAULT 'Grug' COMMENT 'Which cohort this row belongs to (infra#4221), named after the head of that family. Nothing reads it yet: the family-wide queries on both sides are still unscoped, and scoping them is the rest of infra#4221. Every existing row backfills to the one cohort that exists today, so behaviour is unchanged until a reader arrives.'",
+    "ALTER TABLE `overseer_roster` ADD COLUMN `family` VARCHAR(24) NOT NULL DEFAULT 'Grug' COMMENT 'Which cohort this row belongs to (a private tracker item), named after the head of that family. Nothing reads it yet: the family-wide queries on both sides are still unscoped, and scoping them is the rest of a private tracker item. Every existing row backfills to the one cohort that exists today, so behaviour is unchanged until a reader arrives.'",
     "SELECT 1"
 );
 PREPARE add_family_column_stmt FROM @add_family_column;

@@ -2,7 +2,7 @@
  * Source contract for the two-pin-set adapter (wow-overseer#826).
  *
  * src/mod_overseer.cpp compiles against the pins in build.yml AND against the
- * upstream heads the catch-up (infra#5655) moves to. Every API that differs
+ * upstream heads the catch-up (a private tracker item) moves to. Every API that differs
  * between them is reached through src/overseer_core_compat.h. The compile legs
  * prove each pin set in CI, but they take minutes and the new-heads leg is not
  * required; this pins the rule as text, so a direct call to an API one of the

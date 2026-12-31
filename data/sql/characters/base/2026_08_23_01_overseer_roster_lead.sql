@@ -1,4 +1,4 @@
--- Which roster character leads the party (infra#2724).
+-- Which roster character leads the party (a private tracker item).
 --
 -- WHY THE MODULE NEEDS TO KNOW. mod-overseer forms the party from whoever is
 -- online in name order, so leadership landed on whoever sorted first - Bork,

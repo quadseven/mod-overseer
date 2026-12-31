@@ -8,7 +8,7 @@
 # default, and the value you type is then the one the module uses - there is no
 # second place it could come from.
 #
-# WHY THIS FILE EXISTS AT ALL. Until infra#3744 the recruit policy was three
+# WHY THIS FILE EXISTS AT ALL. Until a private tracker item the recruit policy was three
 # `static constexpr` values in src/mod_overseer.cpp, which meant that changing
 # how big the guild should be, or which levels it would ask, was a source edit,
 # a pinned-SHA bump, an image build and a promote. AGENTS.md's reusability half
@@ -87,7 +87,7 @@
 #                     characters on non-random-bot accounts, and `Auctioneer` is
 #                     a Druid, which is the second-highest thing the recruit
 #                     rule looks for. That protection holds only while they stay
-#                     at level 1. infra#3648 is the real account-type filter.
+#                     at level 1. a private tracker item is the real account-type filter.
 #
 #        Default:     10
 #
@@ -337,7 +337,7 @@
 #                     that guid while this module's drives are still steering
 #                     it by name.
 #
-#                     A NAME HERE MAKES WAY FOR A CLIENT (infra#4835). While
+#                     A NAME HERE MAKES WAY FOR A CLIENT (a private tracker item). While
 #                     its overseer_stream row is 'starting' or 'live' and was
 #                     written in the last 10 minutes, or while a real client
 #                     session is open on its account, it is not logged in
@@ -428,7 +428,7 @@
 
 #    Overseer.DungeonFinder.Default
 #        Description: The dungeon finder as the WAY IN, not only the last
-#                     recovery rung (infra#4762). With it on, a family whose
+#                     recovery rung (a private tracker item). With it on, a family whose
 #                     group can queue skips the walk, the home bind and any
 #                     continent crossing: once RESET has reset the instance,
 #                     the run queues the family for its campaign's own dungeon

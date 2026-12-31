@@ -171,7 +171,7 @@
  *  5. Retention. Chat and events are swept on a timer. A 500-bot world talks
  *     constantly and nothing here is worth keeping for long.
  *
- *  6. Death record (infra#2912). overseer_event's 'death' kind is a per-hour
+ *  6. Death record (a private tracker item). overseer_event's 'death' kind is a per-hour
  *     COUNT with no room for WHY - it answers "is this still happening", not
  *     "what happened this time". overseer_death is the second half: one
  *     un-coalesced row per death, carrying the killer, the health trend
@@ -213,7 +213,7 @@
 #include "ChannelMgr.h"
 #include "ConditionMgr.h"
 #include "Chat.h"
-// The guild recruit policy (infra#3744). This is the only configuration this
+// The guild recruit policy (a private tracker item). This is the only configuration this
 // module reads, and it reads it here rather than baking the numbers in because
 // what size a guild is aiming at and which levels it will ask are decisions a
 // person makes about one deployment. AGENTS.md's reusability half says exactly
@@ -286,7 +286,7 @@
 #include "TransportMgr.h"
 #include "World.h"
 #include "WorldSession.h"
-// sWorldSessionMgr->FindSession: is a real client open on an account (infra#4835).
+// sWorldSessionMgr->FindSession: is a real client open on an account (a private tracker item).
 #include "WorldSessionMgr.h"
 #include "TradeData.h"
 #include "Opcodes.h"
@@ -503,7 +503,7 @@ constexpr uint32 RESPEC_REACH_TRIES = 8;
 // standing there rather than a minute later.
 constexpr uint32 QUEST_POLL_MS = 20000;
 
-// How often a standing craft errand (job='craft', infra#440) is polled.
+// How often a standing craft errand (job='craft', a private tracker item) is polled.
 // Same cadence as quests: one indexed SELECT against a column most
 // characters have zeroed, and a character short of reagents should not
 // wait longer than a minute for its own gathering to have caught up.
@@ -525,7 +525,7 @@ constexpr uint32 LOCKPICK_POLL_MS = 20000;
 // 3000ms cast, so the next poll is long enough after it to read HasSpell back.
 constexpr uint32 RECIPE_MANUAL_POLL_MS = 20000;
 
-// How often a character sent to an NPC is pointed at it again (infra#2783).
+// How often a character sent to an NPC is pointed at it again (a private tracker item).
 // RPG_WANDER_NPC self-expires to IDLE after statusWanderNpcDuration, which is
 // FIVE minutes (NewRpgAction.h:65, checked at NewRpgAction.cpp:278) - six times
 // shorter than the thirty-minute quest lease. A walk across two zones takes
@@ -539,7 +539,7 @@ constexpr uint32 TRAVEL_POLL_MS = 15000;
 constexpr uint32 LEFTOVER_SWEEP_POLLS = 4;
 
 // How often the engagement-safety drive checks the roster for a character
-// that is both unaccompanied and unaimed (infra#2925/#2891 - watched live:
+// that is both unaccompanied and unaimed (a private tracker item - watched live:
 // Grug revived alone after a group wipe in Burning Steppes, with no group, no
 // quest, and no travel aim pointing him anywhere, and walked straight into a
 // `??`-conned dragonkin). Faster than the quest/travel polls on purpose: the
@@ -2881,7 +2881,7 @@ constexpr char const* ESCORT_DIVERT_STRATEGIES[] = {
 };
 
 // How often the unlearn drive looks for a profession the roster has asked a
-// character to give up (infra#2757).
+// character to give up (a private tracker item).
 //
 // WHY IT IS NOT THE TRAVEL POLL, WHICH IT SITS NEXT TO. Unlearning needs no
 // journey - it is a spellbook action - and it is the PREREQUISITE for the
@@ -3518,7 +3518,7 @@ constexpr time_t DUNGEON_MAINTENANCE_HOLD_SECONDS = 20 * 60;
 constexpr time_t DUNGEON_REPAIR_BACKSTOP_SECONDS = DUNGEON_MAINTENANCE_HOLD_SECONDS;
 
 // HOW MANY TIMES A QUEST MAY BE CHOSEN AND ABANDONED BEFORE WE STOP CHOOSING
-// IT (infra#2801). Measured on the live realm: the leader was handed quest 109
+// IT (a private tracker item). Measured on the live realm: the leader was handed quest 109
 // thirty-eight times in twelve minutes and travelled 0.0 yards, because its
 // turn-in is in Westfall and he is in Elwynn. Three is a compromise - one
 // idle-out is ordinary (combat, death, the quest leaving the log), and waiting
@@ -3630,7 +3630,7 @@ constexpr unsigned COMMAND_QUEUE_DEEP_ROWS = COMMANDS_PER_POLL * 5;
 // log when a per-poll condition is given a per-poll line.
 constexpr time_t COMMAND_QUEUE_SAY_EVERY_SECONDS = 60;
 // How long a strategy command may go unobserved before the queue says so
-// (infra#2819). The bot's AI ticks far faster than this; the window is three
+// (a private tracker item). The bot's AI ticks far faster than this; the window is three
 // command polls rather than one so that a bot which happens to be mid-anything
 // is not reported as broken for being a tick late. A check that starts holding
 // earlier is resolved earlier - this is only the point at which "it still has
@@ -3669,7 +3669,7 @@ constexpr uint32 EVENT_FLUSH_MS = 5000;
 // ten seconds cannot grow the table without bound.
 constexpr uint32 EVENT_RETENTION_DAYS = 14;
 
-// How often the death queue is written (infra#2912). Faster than the event
+// How often the death queue is written (a private tracker item). Faster than the event
 // flush on purpose: a death is not a repeat-and-coalesce fact like the axe
 // error events are, it is the whole reason this table exists, and losing one
 // to a worldserver restart between polls is losing the one sample that
@@ -4110,7 +4110,7 @@ void CaptureBypassed(Player* sender, uint32 kind, std::string const& text, Pred&
 
 /*
  * ---------------------------------------------------------------------------
- * The event record (infra#2597).
+ * The event record (a private tracker item).
  * ---------------------------------------------------------------------------
  *
  * THE ROSTER GATE IS THE FIRST AND LARGEST VOLUME CONTROL. The player hooks
@@ -5346,7 +5346,7 @@ EventExtra EquipExtra(ItemTemplate const* proto, OverseerDecisions::GearSlotBefo
 
 // ------------------------------------------------------------- death context --
 //
-// infra#2912. Reading a death back from acore_characters is a photograph
+// a private tracker item. Reading a death back from acore_characters is a photograph
 // taken up to fifteen minutes late - PlayerSaveInterval is 900000 - and the
 // state that would explain it (what was steering the character, how its
 // health had been trending, who was actually swinging at it) is gone by the
@@ -5377,7 +5377,7 @@ EventExtra EquipExtra(ItemTemplate const* proto, OverseerDecisions::GearSlotBefo
 //                   reading is the only place a pre-death number still
 //                   exists, which is also exactly what the epic asked for:
 //                   "HP at time of death and time since last full-health
-//                   reading" (infra#2912) describes this cache, not the live
+//                   reading" (a private tracker item) describes this cache, not the live
 //                   Player*.
 //
 //   g_aimSnapshot - last known job / quest aim / travel target. Refreshed
@@ -5824,7 +5824,7 @@ void RewardQuestChosen(Player* player, Quest const* quest, QuestRewardChosen con
 // overseer_event's 'death' kind: that row is an hourly-bucketed COUNT with no
 // room for a killer, a health trend, or an aim - answering "is this still
 // happening" - and this table exists because the epic's actual question is
-// "what happened THIS time" (infra#2912). The two are deliberately
+// "what happened THIS time" (a private tracker item). The two are deliberately
 // independent; OnPlayerJustDied below writes to both.
 struct PendingDeath
 {
@@ -6124,7 +6124,7 @@ constexpr std::size_t MAX_REALM_KILLERS = 4096;
 // is merely dead), and pushes a struct under a mutex. FlushDeaths, called
 // only from OnUpdate on the world thread, is the only code that touches
 // MySQL for this table.
-// A NATURAL GUILD MEMBER'S DEATH, SAID IN THE LOG (infra#4799). overseer_death
+// A NATURAL GUILD MEMBER'S DEATH, SAID IN THE LOG (a private tracker item). overseer_death
 // now covers the guilds too (#533, one row per member per minute at most); the
 // log line still says what the row cannot.
 // The guild dies about 800 times an hour on the dev realm with nothing saying
@@ -6824,7 +6824,7 @@ class RosterAimColumn final : public OverseerMovement::AimColumn
 {
 public:
     // `travel_npc`, READ FRESH, FOR THE SAME REASON PendingLearnSkill READS
-    // `learn_skill` FRESH (infra#3655): the question is whether a python
+    // `learn_skill` FRESH (a private tracker item): the question is whether a python
     // economy pass currently owns this column, not what this book last wrote
     // to it. Unlike a profession errand, a vendor/banker/repair errand has no
     // separate outstanding flag - the keyword itself, sitting in the column
@@ -6848,7 +6848,7 @@ public:
     // TravelAimBook::Load was written to avoid. `learn_skill` is the bridge's
     // own record of "somebody still needs to learn this"; it is cleared by
     // mod-overseer itself when the trainer verb succeeds (see the
-    // unlearn-drive comment near infra#2757), so a non-zero answer here means
+    // unlearn-drive comment near a private tracker item), so a non-zero answer here means
     // the errand is real, not stale.
     static uint32 ReadLearnSkill(std::string const& name)
     {
@@ -7667,7 +7667,7 @@ public:
         bool const wasDriving = OverseerDecisions::ReleaseLandsAim(landingFacts);
         // THE GATE PRINTS WHAT IT TESTED (#561, #822): a profession errand, a
         // standing economy or positional errand this book never claimed
-        // (#435, infra#3655), or a column that changed after the claim.
+        // (#435, a private tracker item), or a column that changed after the claim.
         if (!released.fence.empty())
         {
             LOG_INFO("module.overseer",
@@ -7875,7 +7875,7 @@ public:
     //
     // Sweeps the entry once it lapses: a refusal that outlives its reason is its
     // own bug, the same shape the repick memory's give-up set already uses
-    // (infra#2801). The clock and its sweep live in the module (#1312).
+    // (a private tracker item). The clock and its sweep live in the module (#1312).
     bool WithinHandbackGrace(std::string const& name)
     {
         return MovementOwner().WithinHandbackGrace(name, std::time(nullptr));
@@ -8399,7 +8399,7 @@ public:
  * OnPlayerKilledByCreature fire earlier, from the KILLER's side of
  * Unit::Kill (Unit.cpp:13986), while `killer` is still a live local variable
  * naming exactly who landed the blow - a Player* or a Creature*, handed to
- * the hook directly, never inferred. infra#2912 needed that name and this is
+ * the hook directly, never inferred. a private tracker item needed that name and this is
  * the only vantage point in the pinned core that has it. Both are pure
  * capture: they touch no database and drive nothing, they only remember the
  * name (RememberKiller, in the death-context section above this class) for
@@ -9064,7 +9064,7 @@ public:
     // 03:00" is the observation worth having, and nine rows saying "died" with
     // nothing to tell them apart is not nine times more information.
     //
-    // RecordDeath (infra#2912) writes a SEPARATE, un-coalesced row to
+    // RecordDeath (a private tracker item) writes a SEPARATE, un-coalesced row to
     // overseer_death with the context that answers WHY, not just that it
     // happened again - see the death-context section above this class for the
     // whole design. Both calls run in the same hook on purpose: one fact,
@@ -10579,7 +10579,7 @@ private:
     }
 
     // Is a client coming for this character, so that a headless copy of it must
-    // make way (infra#4835)? A stream row claiming it, or a real session open
+    // make way (a private tracker item)? A stream row claiming it, or a real session open
     // on its account. Bot sessions are never added to the session map, so a
     // session found there is a client: logging in, at the character screen, or
     // in the world.
@@ -10625,7 +10625,7 @@ private:
                 // Overseer.HeadlessRoster it is the state this key exists to
                 // end: log it in as a headless bot so it plays.
                 //
-                // UNLESS A CLIENT IS COMING FOR IT (infra#4835). Logging it in
+                // UNLESS A CLIENT IS COMING FOR IT (a private tracker item). Logging it in
                 // now would put a bot in the world under an arriving client,
                 // which is the crash the headless list was built to avoid.
                 if (OverseerDecisions::NamedInHeadlessRoster(name, headless))
@@ -10667,7 +10667,7 @@ private:
 
             if (kind == OverseerDecisions::RosterSessionKind::HeadlessBot)
             {
-                // A CLIENT IS COMING FOR IT (infra#4835): log the headless
+                // A CLIENT IS COMING FOR IT (a private tracker item): log the headless
                 // copy out now, on the world thread, so the client finds the
                 // character free instead of mod-playerbots' secure login
                 // evicting it mid-login.
@@ -14177,7 +14177,7 @@ private:
                       leader->GetName());
     }
 
-    // Give the followers somebody to follow (infra#2818).
+    // Give the followers somebody to follow (a private tracker item).
     //
     // WHY `follow` HAS NEVER MOVED ANYBODY. It is on all five and it is not
     // broken. It resolves through a formation, and every formation resolves
@@ -14237,13 +14237,13 @@ private:
     // a bot holding a master it has no reason to walk toward, and this poll
     // would log "now follows" for a character that cannot - a log line that
     // reads as success while the feature is inert, which is the exact failure
-    // infra#2819 exists to stamp out. So the strategy is checked every poll,
+    // a private tracker item exists to stamp out. So the strategy is checked every poll,
     // not only when the master changes, and its absence is said out loud.
     //
     // NO ResetStrategies(), AND NOT FOR THE REASON IT FIRST APPEARS. Upstream
     // calls it alongside its own assignment (PlayerbotAI.cpp:444). The obvious
     // worry - that a reset hands followers `new rpg` back at relevance 3.0-11.0
-    // against follow's 1.0 and reproduces the 937-yard scatter of infra#2812 -
+    // against follow's 1.0 and reproduces the 937-yard scatter of a private tracker item -
     // is WRONG, and it is worth knowing why, because it is the difference
     // between a nuisance and a re-run of that scatter: `new rpg` is added only
     // for a bot that is ungrouped or is the group leader (AiFactory.cpp:602),
@@ -14516,7 +14516,7 @@ private:
             // STRATEGY runs NewRpgAction, the thing that reads that status and
             // walks the character to the objective. Status set, nothing
             // executing it, a confident log line, and five characters standing
-            // in a field (infra#2795 / mod-overseer#29).
+            // in a field (a private tracker item / mod-overseer#29).
             //
             // MEASURED, not reasoned: the family stood motionless at
             // (-8950, -132.5) in Elwynn for over an hour holding actionable
@@ -15177,7 +15177,7 @@ private:
     // still - which is the whole reason the fallback is kept.
     //
     // THE DDL AND THIS READER SHIP IN DIFFERENT IMAGES. The coupling is
-    // infra#2846 - "module code and SQL move together" - which pinned the two
+    // a private tracker item - "module code and SQL move together" - which pinned the two
     // dev images to one build after #2824's migration silently never applied.
     // That fixed the DEPLOYMENT half. This is the CODE half: the reader has to
     // survive the pair coming apart anyway, because a pin is a discipline and
@@ -15256,7 +15256,7 @@ private:
     // difference from a segfault. ObjectAccessor::FindPlayerByName answers
     // "is there a Player object with this name" - not "is that object in the
     // world and finished being set up". Between those two states sits exactly
-    // the window infra#2663's POV streaming opens several times an hour: a
+    // the window a private tracker item's POV streaming opens several times an hour: a
     // real client logs in as a family character, the altbot holding that name
     // is evicted, and for a moment the name resolves to a Player that is
     // mid-teardown or mid-login with a PlayerbotAI that is being destroyed.
@@ -15316,7 +15316,7 @@ private:
     // and not three - see that class for the whole argument, and for why the
     // only UPDATE of `travel_npc` left anywhere is the one inside it.
 
-    // Every enabled character's job mode (infra#2834), name -> mode. Absent
+    // Every enabled character's job mode (a private tracker item), name -> mode. Absent
     // means the schema's own default, 'quest'
     // (2026_08_26_01_overseer_roster_job.sql) - so a row nobody has touched, a
     // row explicitly set to 'quest', and a `job` column that does not exist
@@ -16344,7 +16344,7 @@ private:
         if (aimsRead)
             _questAims = aims;
         std::map<std::string, std::string> const travelAims = _travelAims.Load();
-        // infra#2834: everybody NOT holding job 'quest'. Checked first in the
+        // a private tracker item: everybody NOT holding job 'quest'. Checked first in the
         // loop below, before any quest aim or travel arbitration - a
         // character told to farm or rest should not have a quest re-asserted
         // out from under it just because nothing farm-specific exists yet to
@@ -16353,7 +16353,7 @@ private:
         std::map<std::string, std::string> const jobs = LoadJobs();
 
         QueryResult result = CharacterDatabase.Query(
-            // EVERY enabled member, not only the leader (infra#2801, "quest
+            // EVERY enabled member, not only the leader (a private tracker item, "quest
             // together"). Handing a quest in is reachable only through the rpg
             // strategy, so a follower that cannot be aimed cannot ever turn
             // anything in - which is why the four hoarded completed quests
@@ -16365,7 +16365,7 @@ private:
             // Neither AIM column is here. `drive_quest` and `travel_npc` are
             // read by their own guarded loaders above, so that a schema older
             // than either one costs that aim and not this whole drive
-            // (infra#2846).
+            // (a private tracker item).
             "SELECT name, `lead` FROM overseer_roster "
             "WHERE enabled = 1 ORDER BY `lead` DESC, name");
         // A roster query that comes back empty means there is no roster. That
@@ -16460,7 +16460,7 @@ private:
             std::string const& name = row.first;
             bool const isLead = row.second;
 
-            // THE JOB GATE (infra#2834). A character whose schedule says
+            // THE JOB GATE (a private tracker item). A character whose schedule says
             // something other than 'quest' gets no quest aim asserted and no
             // fallback to its own log - it is stood down from this drive
             // entirely, the same shape as the travel hand-off just below.
@@ -16480,7 +16480,7 @@ private:
             std::string const travelTarget =
                 travelIt == travelAims.end() ? std::string() : travelIt->second;
 
-            // infra#2912: the aim cache RecordDeath reads, kept fresh here
+            // a private tracker item: the aim cache RecordDeath reads, kept fresh here
             // rather than queried fresh in the death path - see the
             // death-context comment above OverseerEventScript for why. Written
             // for EVERY roster row this loop sees, including one the job gate
@@ -16490,7 +16490,7 @@ private:
             RememberAim(name, jobIt == jobs.end() ? "quest" : jobIt->second, aim,
                        travelTarget, bot);
 
-            // THE JOB GATE (infra#2834). A character whose schedule says
+            // THE JOB GATE (a private tracker item). A character whose schedule says
             // something other than 'quest' gets no quest aim asserted and no
             // fallback to its own log - it is stood down from this drive
             // entirely, the same shape as the travel hand-off just below.
@@ -16724,7 +16724,7 @@ private:
                     // release below fires precisely for an unreachable aim,
                     // and the fallback walk runs in the SAME iteration - so
                     // wiping the memory here handed the quest straight back
-                    // (infra#2801 review).
+                    // (a private tracker item review).
                     state.questId = 0;
                     state.since = 0;
                     state.lastWorking = 0;
@@ -16750,7 +16750,7 @@ private:
                     // release below fires precisely for an unreachable aim,
                     // and the fallback walk runs in the SAME iteration - so
                     // wiping the memory here handed the quest straight back
-                    // (infra#2801 review).
+                    // (a private tracker item review).
                     state.questId = 0;
                     state.since = 0;
                     state.lastWorking = 0;
@@ -16853,7 +16853,7 @@ private:
             time_t const nowSec = std::time(nullptr);
             // `auto&`, not `RepickMemory&`: the type is nested inside AimState,
             // so the unqualified name is not in scope here and naming it
-            // outright BROKE THE BUILD ON MAIN (infra#2801). `auto&` binds the
+            // outright BROKE THE BUILD ON MAIN (a private tracker item). `auto&` binds the
             // same reference, needs no qualification, and cannot drift if the
             // struct is ever moved or renamed.
             auto& repick = state.repick;
@@ -17345,7 +17345,7 @@ private:
 
     // ---------------------------------------------------------------- travel --
     //
-    // THE ONE VERB THE WHOLE EPIC WAS WAITING ON (infra#2783). Before this the
+    // THE ONE VERB THE WHOLE EPIC WAS WAITING ON (a private tracker item). Before this the
     // family could walk to a quest objective and nowhere else: no trainer, no
     // vendor, no repair, no bank, no guild-charter petitioner, no tabard
     // designer. Not because those NPCs were disallowed - mod-playerbots'
@@ -17635,7 +17635,7 @@ private:
     // errand needs a boat, and a character that accepted one would fail far
     // more confusingly than one that refuses.
     // `wantSkill` narrows a TRAINER role to trainers that can actually start
-    // this character in that primary profession (infra#2757). 0 means "no
+    // this character in that primary profession (a private tracker item). 0 means "no
     // opinion", which is every errand that is not a profession errand and is
     // byte for byte the behaviour this function has always had.
     //
@@ -18253,7 +18253,7 @@ private:
 
     // ----------------------------------------------------------- professions --
     //
-    // THE TRANSACTION HALF (infra#2757). infra#2783 delivered TRAVEL: a
+    // THE TRANSACTION HALF (a private tracker item). a private tracker item delivered TRAVEL: a
     // character can be aimed at a profession trainer and it walks there. Its
     // own note said what it was not - "it does not train, buy, repair or sign
     // anything" - and that missing verb is this section.
@@ -18277,7 +18277,7 @@ private:
     //   1. A FOLLOWER CANNOT RUN AN ERRAND. Only `new rpg` reaches
     //      NewRpgWanderNpcAction, the family carry it on the leader alone, and
     //      giving a follower both `new rpg` and `follow` is the 937-yard
-    //      scatter of infra#2812. NOT ANSWERED HERE, AND DELIBERATELY NOT: the
+    //      scatter of a private tracker item. NOT ANSWERED HERE, AND DELIBERATELY NOT: the
     //      answer is that an errand MOVES THE LEADERSHIP, so the character with
     //      the errand becomes the one traveller and the other four follow it.
     //      That is a decision about who leads, it is made in Python
@@ -18596,7 +18596,7 @@ private:
     // OTHER TABLE IN THIS FILE IS ASKED.
     //
     // These two exist because the drive that wants them may not have a query
-    // of its own. infra#2846 is the reason and test_schema_degrade.py is the
+    // of its own. a private tracker item is the reason and test_schema_degrade.py is the
     // rule: MySQL fails a SELECT naming a missing column or table WHOLE, error
     // 1054/1146 with no partial rows, and CharacterDatabase.Query hands that
     // back as a null QueryResult indistinguishable from "nothing matched". A
@@ -19003,7 +19003,7 @@ private:
     // TeachSpell is where the money is taken, the free-slot rule is enforced
     // and the client is told (Trainer.cpp:81-118). Reimplementing it is how a
     // profession appears in `character_skills` without a trainer having been
-    // paid or visited, which is infra#2782 and is the thing professions.py
+    // paid or visited, which is a private tracker item and is the thing professions.py
     // refuses to do by design.
     //
     // NO SELECTION PROBLEM, WHICH professions.py LISTED AS A BLOCKER. That note
@@ -19786,7 +19786,7 @@ private:
         }
     }
 
-    // ------------------------------------- job='craft' (infra#440) --------
+    // ------------------------------------- job='craft' (a private tracker item) --------
 
     // Every character with a standing craft errand, name -> recipe spell id.
     // Zero (the schema default) means no errand, the same sentinel every
@@ -20780,7 +20780,7 @@ private:
         }
     }
 
-    // ------------------------------------- job='fish' (sibling of infra#2757, infra#440's neighbour) --
+    // ------------------------------------- job='fish' (sibling of a private tracker item, a private tracker item's neighbour) --
     //
     // WHAT UPSTREAM ALREADY DOES (checked first, on purpose, same discipline
     // as DriveCraft's own design pass). mod-playerbots' FishingAction.cpp is
@@ -21863,7 +21863,7 @@ private:
     // is every character that ends up standing next to a flight master
     // anyway, on the way to a trainer, a vendor, or a quest turn-in.
     // Discovering it there is "cheap while already there" in the literal
-    // sense infra#68 asks for, and it costs nothing extra: a creature that is
+    // sense a private tracker item asks for, and it costs nothing extra: a creature that is
     // not a flight master simply fails the HasNpcFlag check below and this is
     // a no-op.
     void DiscoverFlightPointOnArrival(std::string const& name, Player* bot, uint32 entry,
@@ -22595,7 +22595,7 @@ private:
                 // node N yet" - which is a fixable sentence and the other one
                 // is not.
                 //
-                // AND SINCE #388 IT IS AN ACTIONABLE ONE (infra#68's original
+                // AND SINCE #388 IT IS AN ACTIONABLE ONE (a private tracker item's original
                 // ask, finished): the sentence used to end at the diagnosis.
                 // `FlightMasterNodeAim` builds the exact `travel_npc` value
                 // that would send a character to go learn the missing node, in
@@ -33196,7 +33196,7 @@ private:
         //    to see rather than less real.
         //
         //    A grace keyed by name and swept when it lapses is the shape the
-        //    repick memory's give-up set already uses (infra#2801): a refusal
+        //    repick memory's give-up set already uses (a private tracker item): a refusal
         //    that outlives its reason is its own bug. The clock itself belongs
         //    to the errand column and is kept with it - every way an errand can
         //    end stamps it, and there is now exactly one place each of those
@@ -34118,7 +34118,7 @@ private:
         if (!_leftoverAimsSwept)
             _leftoverAimsSwept =
                 SweepLeftoverAims() || ++_leftoverSweepPolls >= LEFTOVER_SWEEP_POLLS;
-        // THE SAME READ THE QUEST DRIVE'S ARBITRATION USES (infra#2846), so the
+        // THE SAME READ THE QUEST DRIVE'S ARBITRATION USES (a private tracker item), so the
         // two can never be looking at different answers to "who is on an
         // errand". The WHERE clause that used to live here lives in the loader:
         // an empty target never reaches this loop, exactly as before.
@@ -34142,7 +34142,7 @@ private:
         // deployed yet - degrades this loop to exactly what it did before:
         // travel, and no transaction.
         std::map<std::string, ProfessionPlan> const plans = LoadProfessionPlans();
-        // THE SAME JOB MAP DriveQuests READS (infra#2834, mod-overseer#449).
+        // THE SAME JOB MAP DriveQuests READS (a private tracker item, mod-overseer#449).
         // ErrandBudgetLimits below was built to answer one question -
         // "is this character's *leader-carried* town trip eating the time it
         // should be questing" - and it answered it correctly for the family
@@ -34152,14 +34152,14 @@ private:
         // goods for siblings who were still out questing. A character on
         // job='craft' is not incidentally near a counter; walking to a
         // vendor for the one reagent craft_supply.py has decided it needs
-        // (infra#3613) IS its whole job right now, the same way DriveCraft
+        // (a private tracker item) IS its whole job right now, the same way DriveCraft
         // above already treats job='craft' as a standing permission rather
         // than a hint. Charging that walk against a budget invented to
         // protect QUESTING time from being eaten calls the errand off and
         // refuses it for ERRAND_DEATH_LIMITS.cooloffSeconds (15 minutes) -
         // over and over, forever, because a character with no other job has
         // no way to ever earn the budget back down. Measured live on Ugga
-        // (job='craft', infra#3613's own vendor aim): written, refused within
+        // (job='craft', a private tracker item's own vendor aim): written, refused within
         // minutes ("economy errands had taken more than their share of this
         // character's time"), cleared, and re-written ten minutes later by
         // the next craft_supply cycle only to be refused again - the vial
@@ -34555,7 +34555,7 @@ private:
                 // last mark and not from the last call.
                 //
                 // AND ONLY WHEN THE BUDGET APPLIES TO THIS CHARACTER'S JOB
-                // (infra#3613, mod-overseer's own sibling of #435/#438 - see
+                // (a private tracker item, mod-overseer's own sibling of #435/#438 - see
                 // OverseerDecisions::MaintenanceBudgetApplies for the whole
                 // argument, and the comment above `jobs` at the top of this
                 // function for how this drive came to have LoadJobs()'s
@@ -34614,7 +34614,7 @@ private:
                 // THROUGH THE LOADER, LIKE EVERY OTHER READ IN THIS DRIVE.
                 // `_travelAims.Load()` and LoadProfessionPlans() own their SQL
                 // and their absence, and this drive may not carry a query of
-                // its own - infra#2846, test_schema_degrade.py (#276). A zero window
+                // its own - a private tracker item, test_schema_degrade.py (#276). A zero window
                 // never reaches the database; RecentDeathCount owns that too.
                 toll.deaths = RecentDeathCount(name, window);
                 // A death in lava calls the errand off at the first body
@@ -34640,7 +34640,7 @@ private:
                         // WHO IS DOING IT, asked only on the path that fires
                         // so the steady state costs one COUNT and nothing
                         // else, and asked through the loader for the same
-                        // reason the count is (infra#2846).
+                        // reason the count is (a private tracker item).
                         std::string const killer = WorstRecentKiller(name, window);
                         uint32_t const strikes =
                             _travelAims.NoteLethal(name, target, ERRAND_DEATH_LIMITS);
@@ -34743,7 +34743,7 @@ private:
                         //
                         // WHO IS DOING IT, asked only on the path that fires and
                         // through the loader, for the reasons the Release path
-                        // above gives (infra#2846).
+                        // above gives (a private tracker item).
                         std::string const killer = WorstRecentKiller(name, window);
 
                         // WHICH OF THE TWO WALKS THIS IS (#348). Both claim the
@@ -35340,7 +35340,7 @@ private:
                     continue;
                 }
 
-                // ARRIVING IS NO LONGER THE WHOLE ERRAND (infra#2757). Where
+                // ARRIVING IS NO LONGER THE WHOLE ERRAND (a private tracker item). Where
                 // the roster has asked this character to learn a trade, the
                 // errand is finished when it has been LEARNED - or when it is
                 // certain it cannot be here. TrainOnArrival answers exactly
@@ -36917,7 +36917,7 @@ private:
     // either the council gave it one - `drive_quest` or `travel_npc`, read
     // through the SAME guarded loaders DriveQuests and DriveTravel already
     // use, so a late-added column degrades this drive exactly the way it
-    // degrades theirs (infra#2846) rather than in some new way of its own -
+    // degrades theirs (a private tracker item) rather than in some new way of its own -
     // or it is actually accompanied: grouped, with at least one OTHER roster
     // member in that same group and in the world right now. Not merely
     // holding a Group* - KeepRosterGrouped keeps this family in one party
@@ -36956,14 +36956,14 @@ private:
     // inside mod-playerbots itself (PullAction, GrindingStrategy) would catch
     // this before a single step is taken, which this cannot. It would also
     // add a branch to the tick every bot in the world runs every update, on a
-    // worldserver that has SIGSEGV'd twice today (infra#2891) with its cause
+    // worldserver that has SIGSEGV'd twice today (a private tracker item) with its cause
     // not yet closed. Everything this function reads is a pointer already
     // proven valid by SteerableAI, and every decision is a level comparison
     // or a strategy-list lookup - cheap, and nothing here can throw or block.
     // That trade - a several-second window instead of zero, in exchange for
     // touching nothing upstream compiles on its own hot path - is the one
     // made here; the precise version stays out of scope for today (see
-    // infra#2912, which exists to find out WHY the family keeps drifting
+    // a private tracker item, which exists to find out WHY the family keeps drifting
     // somewhere lethal in the first place).
     //
     // OUT OF SCOPE, ALSO ON PURPOSE. This does not refuse an incoming
@@ -37005,7 +37005,7 @@ private:
             std::string const name = result->Fetch()[0].Get<std::string>();
 
             // SteerableAI, not a bare lookup - see SteerableAI above and
-            // infra#2891: a name can resolve to a Player mid-login or
+            // a private tracker item: a name can resolve to a Player mid-login or
             // mid-teardown, with a PlayerbotAI that is non-null right up
             // until it is freed.
             Player* bot = ObjectAccessor::FindPlayerByName(name);
@@ -37186,7 +37186,7 @@ private:
                      "overseer: '{}' (level {}) is alone, unaimed, and already fighting "
                      "'{}' (level {}) - that will `??` by the con-color math this module "
                      "was told to use ({}+ level gap) - forcing +flee as a backstop; this "
-                     "is NOT proven to save a character on its own (see infra#2891/#2912)",
+                     "is NOT proven to save a character on its own (see a private tracker item)",
                      name, botLevel, victim->GetName(), victimLevel,
                      CON_COLOR_UNKNOWN_LEVEL_DIFF);
         } while (result->NextRow());
@@ -39623,7 +39623,7 @@ private:
             std::string const name = result->Fetch()[0].Get<std::string>();
 
             // SteerableAI, not a bare lookup - see SteerableAI above and
-            // infra#2891: a name can resolve to a Player mid-login or
+            // a private tracker item: a name can resolve to a Player mid-login or
             // mid-teardown, with a PlayerbotAI that is non-null right up
             // until it is freed.
             Player* bot = ObjectAccessor::FindPlayerByName(name);
@@ -51142,7 +51142,7 @@ private:
 
     // Overseer.DungeonFinder.Default: the finder is how a family goes in, and
     // walking to the door is what follows a finder attempt that failed
-    // (infra#4762). Needs Overseer.Recovery.DungeonFinder too, which is the
+    // (a private tracker item). Needs Overseer.Recovery.DungeonFinder too, which is the
     // switch every finder queue this module makes is read against.
     static bool FinderIsDefault()
     {
@@ -53183,7 +53183,7 @@ private:
     // ENTER had brought it through the door. The identity of the attempt is
     // carried the way RearmAfterRecovery carries it; everything a phase before
     // STAGED_INSIDE would have set up is not needed from here.
-    // THE RUN GOES IN BY THE FINDER (infra#4762). The finder rung's own poll
+    // THE RUN GOES IN BY THE FINDER (a private tracker item). The finder rung's own poll
     // (DriveFinderRung, under RECOVERING) queues, accepts and stages the run
     // inside; this only hands the reset run to it, without a failure, a streak,
     // or a recovery row, because nothing failed. A finder attempt that gives up
@@ -54849,7 +54849,7 @@ private:
     }
 
     // False once the run's row is ended.
-    // THE RUN'S GROUP, BY ITS OWN GUID (infra#4799). It used to be read off
+    // THE RUN'S GROUP, BY ITS OWN GUID (a private tracker item). It used to be read off
     // the tank, and a tank lost between maps took the group with it: the run
     // read "not entered", nobody was taken back out, and the group was never
     // disbanded, so four members stayed inside Ragefire Chasm.
@@ -67657,7 +67657,7 @@ private:
         SweepDungeonEscorts();
 
         // `job` is read through the SAME guarded loader LoadJobs() already
-        // gives DriveQuests, not inlined into this query - infra#2846: a
+        // gives DriveQuests, not inlined into this query - a private tracker item: a
         // schema older than one of these columns must cost that column, not
         // the whole roster read. Inlining `job` here would null this entire
         // query - and therefore `name` and `lead` with it - on exactly the
@@ -69897,7 +69897,7 @@ private:
             // (its backstop, or the death breaker), or the member is somewhere
             // nothing can walk it from. A hold that could only be ended by a
             // timer of its own is the thing this deliberately is not.
-            // THE FINDER AS THE WAY IN (infra#4762) TAKES A FAMILY FROM WHEREVER IT
+            // THE FINDER AS THE WAY IN (a private tracker item) TAKES A FAMILY FROM WHEREVER IT
             // STANDS, so neither the home bind nor the continent crossing below
             // is waited on for it. Asked once here, for both.
             bool const finderWay =
@@ -70746,7 +70746,7 @@ private:
                 // now starting had already been interrupted before it began.
                 coord.stagingRearms = 0;
 
-                // THE FINDER AS THE WAY IN (infra#4762): the instance is reset,
+                // THE FINDER AS THE WAY IN (a private tracker item): the instance is reset,
                 // and this run goes in by the queue rather than the walk. Once
                 // per run number, so a finder attempt that fails walks next.
                 if (OverseerDecisions::FinderIsTheWayIn(
@@ -74806,7 +74806,7 @@ private:
         return present;
     }
 
-    // Write the queued deaths (infra#2912). Same shape as FlushEvents - one
+    // Write the queued deaths (a private tracker item). Same shape as FlushEvents - one
     // multi-row INSERT per tick, built on the world thread only, because
     // EscapeString borrows the shared synchronous connection with no lock of
     // its own (see the file header) - with one difference: the batch is a
@@ -75132,7 +75132,7 @@ private:
 
     // ------------------------------------------------------- outcome --
     //
-    // WHAT A FINISHED ROW IS ALLOWED TO CLAIM (infra#2819).
+    // WHAT A FINISHED ROW IS ALLOWED TO CLAIM (a private tracker item).
     //
     // WHAT WAS WRONG. `status = "delivered"` was written the instant
     // PlayerbotAI::HandleCommand accepted the row. HandleCommand accepting a
@@ -76397,7 +76397,7 @@ private:
                 // THE HAND-OFF IS LOGGED. Until this line the module logged
                 // only the command it HELD, so the log for the Ugga window
                 // contained `holding` lines and no trace whatsoever of the
-                // two commands that actually went out (infra#2819).
+                // two commands that actually went out (a private tracker item).
                 if (!equipRefused && !equipWithheld)
                     LOG_INFO("module.overseer",
                              "overseer: handed command {} ('{}') to '{}'; {}",
@@ -77246,15 +77246,15 @@ private:
         return "";
     }
 
-    // The job-schedule vocabulary (infra#2834). DUPLICATED, ON PURPOSE AND
+    // The job-schedule vocabulary (a private tracker item). DUPLICATED, ON PURPOSE AND
     // UNAVOIDABLY, in production/scripts/wow-overseer/jobs.py - same
     // situation as TravelRoles above, and for the same reason: a compiled
     // module and a Python process share no schema. tests/test_job_mode.py
     // compares the two keys in both directions.
     //
     // 'quest', 'craft' and 'fish' are the modes with a real drive behind
-    // them - see the job gate in DriveQuests above, DriveCraft (infra#440),
-    // and DriveFish (the fishing drive, sibling of infra#2757). Every other
+    // them - see the job gate in DriveQuests above, DriveCraft (a private tracker item),
+    // and DriveFish (the fishing drive, sibling of a private tracker item). Every other
     // name here is still a VALID thing to set: this list is what tells DoJob
     // a name is real, not what tells it a name is built.
     static std::vector<std::string> const& JobModes()
@@ -77267,7 +77267,7 @@ private:
         return modes;
     }
 
-    // Set `player`'s job-schedule mode (infra#2834). `command` is the mode
+    // Set `player`'s job-schedule mode (a private tracker item). `command` is the mode
     // name verbatim - it was already validated by jobs.resolve on the Python
     // side before being written to overseer_command, but that side sent a
     // string over a boundary this module does not trust any string across,
@@ -82021,7 +82021,7 @@ private:
     // `Dcdriver` on DCDRIVER, both level 1, both unguilded, and the first of
     // them a DRUID, which is the second-highest thing this rule looks for).
     // THAT IS A HAPPY ACCIDENT AND NOT A RAIL: it holds only while those two
-    // stay at level 1. infra#3648 is the actual account-type filter and it is
+    // stay at level 1. a private tracker item is the actual account-type filter and it is
     // still needed.
     //
     // LEVEL CEILING 60, because that is this realm's MaxPlayerLevel, so it
@@ -100548,7 +100548,7 @@ private:
                << p->GetTarget().GetCounter()
                << ')';
 
-            // infra#2912: the health-history cache RecordDeath reads. Gated to
+            // a private tracker item: the health-history cache RecordDeath reads. Gated to
             // the roster, same as RecordEvent - the point is the five named
             // characters, and there is no reason to pay a map-and-mutex touch
             // per tick for the other five hundred. Written here rather than in
@@ -100902,7 +100902,7 @@ private:
     bool _nowStepColumnsPresent{false};
 
     // Which primary professions each trainer ENTRY can start somebody in
-    // (infra#2757). Keyed by creature entry, not by spawn: the same trainer is
+    // (a private tracker item). Keyed by creature entry, not by spawn: the same trainer is
     // spawned once, but the question "can this one teach tailoring" is about
     // the template, and every spawn of it has the same answer.
     //
@@ -100963,7 +100963,7 @@ private:
 
     // The unlearn this module has already refused for each character, so a
     // standing disagreement about the price is said once rather than twice a
-    // minute forever (infra#2757). Name -> the skill id refused. Cleared when
+    // minute forever (a private tracker item). Name -> the skill id refused. Cleared when
     // the request is cleared, and lost on restart - which costs one repeated
     // log line and no correctness, exactly like the hand-back clock inside
     // _travelAims.
@@ -101001,7 +101001,7 @@ private:
         // Both a "said it once" flag for the stand-down line and the amount the
         // backstop clock is carried forward on the hand-back.
         time_t travelHeld{0};
-        // THE RE-PICK MEMORY (infra#2801). One concept, kept together and
+        // THE RE-PICK MEMORY (a private tracker item). One concept, kept together and
         // NOT reset when the aim is: releasing an aim says nothing about
         // which quests are reachable, and an earlier revision cleared this
         // wholesale with `state = AimState()`, which handed a just-abandoned

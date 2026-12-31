@@ -1,5 +1,5 @@
 -- What the family actually did, written down by the server that watched it
--- happen (infra#2597).
+-- happen (a private tracker item).
 --
 -- WHY THIS TABLE EXISTS. Every diagnosis in this epic so far has ended at a
 -- screenshot. A repeating "Must have a Axe equipped" cost hours because the

@@ -1,6 +1,6 @@
 /*
  * Does the economy errand budget (test_errand_budget.cpp) even apply to this
- * character's job? (infra#3613, mod-overseer's own sibling of #435/#438.)
+ * character's job? (a private tracker item, mod-overseer's own sibling of #435/#438.)
  *
  * WHAT IT IS FOR. ErrandBudgetLimits answers "is a town trip eating the time
  * this character should be questing", and it was built and measured against a

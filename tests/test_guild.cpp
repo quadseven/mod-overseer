@@ -199,7 +199,7 @@ RecruitCandidate Candidate(char const* name, unsigned classId, unsigned level,
 }
 
 // The policy the family recruits by in these tests. Deliberately NOT derived
-// from the roster above: that derivation is the defect infra#3744 removed, and
+// from the roster above: that derivation is the defect a private tracker item removed, and
 // a fixture that reintroduced it would make every case below agree with a rule
 // that no longer exists. The family sits at 34-38, and the band is written here
 // as two numbers a person could have typed.
@@ -403,7 +403,7 @@ void TheFamilyBringsNoneOfTheThreeServices()
 
 void TheBandIsThePolicyAndNotTheRoster()
 {
-    // THE WHOLE POINT OF infra#3744, asserted directly: the band is what the
+    // THE WHOLE POINT OF a private tracker item, asserted directly: the band is what the
     // policy says, and the guild's own levels do not enter into it. The family
     // used in these tests is levels 34-38; the policy below says 10-60 and the
     // band that comes out says 10-60.

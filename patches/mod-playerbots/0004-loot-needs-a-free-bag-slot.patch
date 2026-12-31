@@ -2,7 +2,7 @@ Subject: [PATCH] loot: a gathering node needs a free bag slot
 
 WHY THIS PATCH EXISTS
 
-infra#2813, and the freeze on infra#2800. `LootObject::IsLootPossible`
+a private tracker item, and the freeze on a private tracker item. `LootObject::IsLootPossible`
 (src/Mgr/Item/LootObjectStack.cpp:280-348 at the pinned SHA) checks the
 gameobject's flags, the bot's skill, the required skill value, and whether it
 is carrying a mining pick or a skinning knife. It never once asks whether the
@@ -14,7 +14,7 @@ INTERACTION_DISTANCE - 2 (3.33 yards) `open loot` fires at relevance 8.0 and
 preempts `new rpg do quest` at 3.0 forever. Engine.cpp:220 breaks on the first
 successful action, so nothing below 8.0 ever gets a turn.
 
-Measured on the live realm (infra#2800, verified against acore_world.gameobject
+Measured on the live realm (a private tracker item, verified against acore_world.gameobject
 and characters):
 
     gameobject guid 206507, entry 1617 "Silverleaf"  (-9329.5, -801.2, 66.0)
@@ -29,7 +29,7 @@ nowhere to put.
 
 WHY THE FIX IS HERE AND NOT ON THE RELEVANCE NUMBERS
 
-The obvious lever is the 8.0. infra#2800 investigated exactly that and DECLINED
+The obvious lever is the 8.0. a private tracker item investigated exactly that and DECLINED
 it: `nc -loot` removes CORPSE looting too - AddAllLootAction::Execute iterates
 nearest game objects AND nearest corpses (AddLootAction.cpp:25-38) - and 10 of
 the family's 14 open quests are item-collection quests, including quest 60
@@ -109,7 +109,7 @@ index a704c579..ecc790fd 100644
                  return false;
          }
  
-+        // infra#2813 / infra#2800: a skill-gated node yields ITEMS ONLY, so
++        // a private tracker item / a private tracker item: a skill-gated node yields ITEMS ONLY, so
 +        // with no free bag slot there is nothing it can produce that the bot
 +        // can accept. Upstream #2638 (the block above) now refuses a nearly
 +        // full bag, but only for a bot with no real-player master; this keeps

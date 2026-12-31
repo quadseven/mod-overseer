@@ -4,7 +4,7 @@
 
 `professions.py` and `bridge.py`'s trade-errand machinery already answer "how
 does a character LEARN a trade" (walk to a trainer, buy the skill through
-`TrainOnArrival`, infra#2757). That is solved and working.
+`TrainOnArrival`, a private tracker item). That is solved and working.
 
 What is not solved: once learned, GATHERING trades (mining, herbalism,
 skinning) level up on their own as an incidental side effect of normal

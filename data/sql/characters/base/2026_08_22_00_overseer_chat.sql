@@ -1,4 +1,4 @@
--- mod-overseer, chat bridge (infra#2597).
+-- mod-overseer, chat bridge (a private tracker item).
 --
 -- Adds the two halves of a synced conversation:
 --   overseer_chat        world -> Discord. One row per line a WATCHED
