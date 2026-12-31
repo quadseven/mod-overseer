@@ -1669,6 +1669,10 @@ struct StallRecoveryLimits
     // that refusal allows and this module's own bound agrees with it.
     float nearestMeshYards{20.f};
     float movedResetYards{25.f};
+    // How near its family leader a walker must stand for a farther bind to
+    // refuse the stone (StallRecoveryFacts::hasFamilyLeader). The refusal keeps
+    // together a family that nearly is; farther off there is nothing to keep.
+    float splitYards{1000.f};
     // THE QUICK RULE FOR A WALKER THAT STANDS STILL OFF THE MESH. With the
     // streak armed (`releases` seen) and the walker within `stillYards` of one
     // spot for `stillSeconds`, the recovery does not wait for the full hour
@@ -1743,7 +1747,10 @@ struct StallRecoveryFacts
     // refused when the bind is farther from the leader than the walker
     // stands: that stone restarts the family's split instead of ending the
     // stall, which is the test the bridge's strand-hearth decision already
-    // applies to its own stone. hasFamilyLeader false (ungrouped, the walker
+    // applies to its own stone. It refuses only within
+    // StallRecoveryLimits::splitYards of the leader and only for the first
+    // StallRecoveryLimits::seconds of the stand (#1952): a follower that cannot
+    // walk stood off the mesh for hours under it. hasFamilyLeader false (ungrouped, the walker
     // is the leader itself, the leader not found or on another map) keeps
     // the old behaviour exactly.
     bool hasFamilyLeader{false};

@@ -1592,10 +1592,13 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
     // stone itself is otherwise available. A bind farther from the family
     // leader than the walker stands cannot end a split, it can only restart
     // one - the test the bridge's strand-hearth decision already applies to
-    // its own stone, and the one this ladder never applied to its. And an
-    // episode that began with the airborne guard's set-down is a landing
-    // this module made: the stone is not how a fresh one is answered, and
-    // after limits.seconds at the spot it is (#1952). Either refusal leaves
+    // its own stone, and the one this ladder never applied to its. That holds
+    // for a family that is nearly together, and for the first limits.seconds of
+    // the stand: past limits.splitYards there is no nearness left to keep, and
+    // a follower that has stood for the hour comes no nearer by standing on
+    // (#1952). And an episode that began with the airborne guard's set-down is
+    // a landing this module made: the stone is not how a fresh one is answered,
+    // and after limits.seconds at the spot it is (#1952). Either refusal leaves
     // the escalation unspent, so the streak stays armed and the walk rung
     // stays available on a later reading.
     std::string ownRefusal;
@@ -1603,6 +1606,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
         facts.offMeshFromAirborneSetDown &&
         facts.now - std::max(state.since, facts.airborneSetDownAt) < limits.seconds;
     bool const stoneAvailable = hearthVerdict.action == PlaneHearthAction::Hearth;
+    bool bindIsFarther = false;
     if (stoneAvailable)
     {
         if (facts.hasFamilyLeader)
@@ -1611,7 +1615,10 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
             float const bindDy = facts.bindY - facts.leaderY;
             float const hereDx = facts.x - facts.leaderX;
             float const hereDy = facts.y - facts.leaderY;
-            if (bindDx * bindDx + bindDy * bindDy > hereDx * hereDx + hereDy * hereDy)
+            float const hereSq = hereDx * hereDx + hereDy * hereDy;
+            bindIsFarther = bindDx * bindDx + bindDy * bindDy > hereSq;
+            if (bindIsFarther && hereSq <= limits.splitYards * limits.splitYards &&
+                verdict.standSeconds < limits.seconds)
                 ownRefusal = "its hearthstone bind is farther from its family leader "
                              "than where it stands, so the stone would restart the "
                              "family's split rather than end the stall";
@@ -1633,6 +1640,12 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
                               "the " +
                               std::to_string(limits.seconds) +
                               "s for which that landing refuses the stone";
+        if (bindIsFarther)
+            verdict.reason += "; its bind is farther from its family leader than where it "
+                              "stands, and that refuses the stone only within " +
+                              std::to_string(static_cast<int>(limits.splitYards)) +
+                              " yards of the leader and for the first " +
+                              std::to_string(limits.seconds) + "s of the stand";
         return verdict;
     }
     if (state.refusalSaidAt == 0 || facts.now - state.refusalSaidAt >= limits.saySeconds)

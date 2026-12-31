@@ -9,9 +9,11 @@
  * because the refusal written for a fresh landing (#1936) read no clock. The
  * whole family stopped with it.
  *
- * Every expected value below is the ticket's: the bound is 3600 seconds, the
- * refusal before it stands, and the refusal for a bind farther from the
- * leader is not touched.
+ * Every expected value below is the ticket's: the bound is 3600 seconds and the
+ * refusal before it stands. The refusal for a bind farther from the leader
+ * (#1936) has the same end, and holds only within 1000 yards of that leader:
+ * it keeps a family together that is nearly together, and a follower farther
+ * off, or one that has stood for the hour, is not.
  *
  * Compiled against src/overseer_decisions.cpp and nothing else.
  */
@@ -126,7 +128,7 @@ void AnOldStandHearthsOnce()
 
 void TheReadingIsNotRepeatedOnEveryRelease()
 {
-    // A follower refused at every age, so that nothing ends the stand. 682
+    // A walker whose stone is never ready, so that nothing ends the stand. 682
     // releases 62 seconds apart last 42,222 seconds. The quick rule's 300
     // seconds pass at the sixth release (310 seconds), so five are said before
     // it. From there one is said per hour at the most: at 62-second steps the
@@ -134,9 +136,7 @@ void TheReadingIsNotRepeatedOnEveryRelease()
     // hold 11 of those. 5 + 1 + 11 = 17.
     StallRecoveryState s;
     StallRecoveryFacts f = RecordedStand(LANDED);
-    f.hasFamilyLeader = true;
-    f.leaderX = 615.8f;
-    f.leaderY = -1801.5f;
+    f.stoneReady = false;
     Tally const t = Replay(s, f, RECORDED_RELEASES);
     Check("682 releases: the reading is said 17 times", t.readingsSaid == 17);
     Check("682 releases: the count itself is kept", s.offMeshReleases == 682);
@@ -182,18 +182,63 @@ void TheRecordIsClearedBackOnTheMesh()
                               LIM) == AirborneSetDownReading::Clear);
 }
 
-void AFollowerWithAFartherBindIsRefusedAtEveryAge()
+// The same stand as a follower whose bind is thousands of yards from its leader
+// (#1936), with that leader `yards` to the east. No airborne set-down, so only
+// the farther bind can refuse the stone.
+StallRecoveryFacts FartherBindFollower(float yards)
 {
-    // The same stand as a follower whose leader is 100 yards off and whose
-    // bind is thousands of yards from that leader (#1936).
-    StallRecoveryState s;
     StallRecoveryFacts f = RecordedStand(LANDED);
+    f.offMeshFromAirborneSetDown = false;
     f.hasFamilyLeader = true;
-    f.leaderX = 615.8f;
+    f.leaderX = 515.8f + yards;
     f.leaderY = -1801.5f;
-    Tally const t = Replay(s, f, RECORDED_RELEASES);
-    Check("a farther bind: refused before and after the hour", t.hearths == 0);
-    Check("a farther bind: the rung is not spent", !s.escalated);
+    return f;
+}
+
+void AFollowerNearItsLeaderIsRefusedForTheHourOnly()
+{
+    StallRecoveryState young;
+    Tally const inside = Replay(young, FartherBindFollower(100.f), 58);
+    Check("a farther bind, near the leader: refused inside the hour", inside.hearths == 0);
+    Check("a farther bind, near the leader: the refusal is said", inside.refusalsSaid == 1);
+    Check("a farther bind, near the leader: the rung is not spent", !young.escalated);
+
+    StallRecoveryState old;
+    Tally const t = Replay(old, FartherBindFollower(100.f), RECORDED_RELEASES);
+    Check("a farther bind, near the leader: the stone once, past the hour", t.hearths == 1);
+    Check("a farther bind, near the leader: on the first release past the hour",
+          t.firstHearthAt >= LANDED + HOUR &&
+              t.firstHearthAt < LANDED + HOUR + BETWEEN_RELEASES);
+    Check("a farther bind, near the leader: the line says why the bind no longer refuses",
+          t.hearthReason.find("its bind is farther from its family leader") !=
+              std::string::npos);
+}
+
+void AFollowerFarFromItsLeaderIsNotRefused()
+{
+    // The quick rule makes the stand due after 300 seconds, and there is no
+    // family near enough for the stone to split.
+    StallRecoveryState s;
+    Tally const t = Replay(s, FartherBindFollower(1001.f), 58);
+    Check("a farther bind, 1001 yards from the leader: the stone, and once", t.hearths == 1);
+    Check("a farther bind, 1001 yards from the leader: as soon as the stand is due",
+          t.firstHearthAt >= LANDED + LIM.stillSeconds &&
+              t.firstHearthAt < LANDED + LIM.stillSeconds + BETWEEN_RELEASES);
+
+    StallRecoveryState edge;
+    Tally const at = Replay(edge, FartherBindFollower(999.f), 58);
+    Check("a farther bind, 999 yards from the leader: still refused inside the hour",
+          at.hearths == 0);
+}
+
+void AFarFollowerJustSetDownStillWaitsItsHour()
+{
+    // The landing's own refusal is not touched by the distance.
+    StallRecoveryState s;
+    StallRecoveryFacts f = FartherBindFollower(3000.f);
+    f.offMeshFromAirborneSetDown = true;
+    Check("a fresh landing far from the leader: refused inside the hour",
+          Replay(s, f, 58).hearths == 0);
 }
 
 void BackOnTheMeshStartsANewStand()
@@ -224,7 +269,9 @@ int main()
     TheReadingIsNotRepeatedOnEveryRelease();
     AFreshLandingOnAnOldStreakIsStillRefused();
     TheRecordIsClearedBackOnTheMesh();
-    AFollowerWithAFartherBindIsRefusedAtEveryAge();
+    AFollowerNearItsLeaderIsRefusedForTheHourOnly();
+    AFollowerFarFromItsLeaderIsNotRefused();
+    AFarFollowerJustSetDownStillWaitsItsHour();
     BackOnTheMeshStartsANewStand();
     if (failures)
         std::printf("off-mesh set-down age: %d failures\n", failures);
