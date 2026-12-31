@@ -14823,6 +14823,24 @@ std::string VoidStretchRefusal(std::uint32_t mapId, float fromX, float fromY, fl
     return std::string();
 }
 
+std::string VoidStretchRefusalOnWay(std::uint32_t mapId, float fromX, float fromY,
+                                    std::vector<RoutePoint> const& route, std::size_t at,
+                                    float toX, float toY, bool onFoot)
+{
+    float x = fromX;
+    float y = fromY;
+    for (std::size_t i = at; i < route.size(); ++i)
+    {
+        std::string const reason =
+            VoidStretchRefusal(mapId, x, y, route[i].x, route[i].y, onFoot);
+        if (!reason.empty())
+            return reason;
+        x = route[i].x;
+        y = route[i].y;
+    }
+    return VoidStretchRefusal(mapId, x, y, toX, toY, onFoot);
+}
+
 std::uint32_t DiedOnLegsOnRoute(std::vector<RouteLegSpan> const& legs,
                                 std::vector<DiedOnLeg> const& died, std::time_t now)
 {
