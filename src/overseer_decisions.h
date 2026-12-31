@@ -23207,6 +23207,11 @@ struct RaidRunFacts
     unsigned quorumSeats{RAID_QUORUM_SEATS};
     unsigned quorumTanks{RAID_QUORUM_TANKS};
     unsigned quorumHealers{RAID_QUORUM_HEALERS};
+    // The floor a ten-seat raid may go in with once its ordinary wait is over
+    // (RaidShortQuorumForOrder). No seats is no such floor.
+    unsigned shortSeats{0};
+    unsigned shortTanks{0};
+    unsigned shortHealers{0};
     // A previous attempt of this order ended for want of a quorum; the order
     // does not re-form until it is given again.
     bool quorumEnded{false};
@@ -23398,6 +23403,26 @@ struct RaidQuorum
 // numbers.
 RaidQuorum RaidQuorumForOrder(RaidQuorum configured, RaidDoor const* door,
                               std::map<std::string, std::string> const& roleByName);
+
+// EIGHT OF TEN GO IN WHEN THE WAIT IS OVER (wow-overseer#2571). RaidQuorumForOrder
+// asks a ten-seat order for all ten, so one raider that could not come ended every
+// try, with nine or fewer at the door. All ten still go in at once; at the end of
+// the ordinary wait eight are enough, a tank and two healers among them. A full
+// RAID_SIZE raid has no such floor: its configured quorum is already one.
+constexpr unsigned RAID_SHORT_SEATS = 8;
+constexpr unsigned RAID_SHORT_TANKS = 1;
+constexpr unsigned RAID_SHORT_HEALERS = 2;
+RaidQuorum RaidShortQuorumForOrder(RaidDoor const* door,
+                                   std::map<std::string, std::string> const& roleByName);
+bool RaidMayGoShort(RaidRunFacts const& facts);
+
+// WHO STANDS IN THE HEAD'S GROUP WITHOUT A SEAT (wow-overseer#2571). The head's
+// whole party becomes the raid, so a family member whose seat went to a guildmate
+// is an eleventh member. For a door below RAID_SIZE it is not counted, waited for,
+// summoned, walked or knocked in. An order with no seats read leaves nobody out.
+bool RaidLeavesOut(RaidDoor const* door,
+                   std::map<std::string, std::string> const& roleByName,
+                   std::string const& name, bool isHead);
 
 // WHAT A MEMBER AT THE DOOR COUNTS AS (#1950). `byRoster` is the reading off the
 // roster's spec, and only family members have one, so a guild healer counted as
@@ -27012,6 +27037,8 @@ struct RaidTimelineSnapshot
     // zero until ASSEMBLE has ended, and then the row says nothing extra.
     unsigned atDoor{0};
     unsigned inRaid{0};
+    // The seats of a ten-seat order that were not at the door then.
+    std::vector<std::string> leftBehind;
     // The raiders saved to another copy of the raid, and how many of the copy's
     // `encounterSlots` encounters are already credited (#1458). Set with atDoor.
     std::vector<std::string> misSaved;

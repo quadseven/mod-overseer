@@ -62579,6 +62579,10 @@ private:
         unsigned creditedEncounters{0};
         unsigned encounterSlots{0};
         unsigned inRaid{0};
+        // A ten-seat order's seats that were not at the door then, and who stands
+        // in the raid without a seat of it (RaidLeavesOut), read on every poll.
+        std::vector<std::string> leftBehind;
+        std::set<std::string> unseated;
         // The quorum hold (#1457): the shortfall last logged, so a hold logs
         // when it changes and not every poll; and whether the order ended for
         // want of a quorum, carried across the release.
@@ -63313,7 +63317,7 @@ private:
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member)
+            if (!member || run.unseated.count(member->GetName()))
                 continue;
             OverseerDecisions::RaidStoneSeat seat;
             seat.name = member->GetName();
@@ -63902,6 +63906,7 @@ private:
         snap.cleared = run.bossesTotal && run.bossesDone >= run.bossesTotal;
         snap.atDoor = run.atDoor;
         snap.inRaid = run.inRaid;
+        snap.leftBehind = run.leftBehind;
         snap.misSaved = run.misSaved;
         snap.creditedEncounters = run.creditedEncounters;
         snap.encounterSlots = run.encounterSlots;
@@ -64517,7 +64522,7 @@ private:
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* m = ref->GetSource();
-                if (!m || !m->IsInWorld() || !m->IsAlive())
+                if (!m || !m->IsInWorld() || !m->IsAlive() || run.unseated.count(m->GetName()))
                     continue;
                 if (AtRaidDoor(m, door) || m->GetMapId() == door->insideMapId)
                     ++seatsAtDoor;
@@ -64527,7 +64532,8 @@ private:
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || member == head || !member->IsInWorld() || !member->IsAlive())
+            if (!member || member == head || !member->IsInWorld() || !member->IsAlive() ||
+                run.unseated.count(member->GetName()))
                 continue;
             std::string const name = member->GetName();
             bool const atDoor = AtRaidDoor(member, door);
@@ -64785,6 +64791,13 @@ private:
             facts.quorumSeats = orderQuorum.seats;
             facts.quorumTanks = orderQuorum.tanks;
             facts.quorumHealers = orderQuorum.healers;
+            OverseerDecisions::RaidQuorum const shortQuorum =
+                OverseerDecisions::RaidShortQuorumForOrder(door, seatRoles);
+            facts.shortSeats = shortQuorum.seats;
+            facts.shortTanks = shortQuorum.tanks;
+            facts.shortHealers = shortQuorum.healers;
+            run.unseated.clear();
+            std::set<std::string> atDoorNow;
             std::map<std::string, uint8> quorumSpecs;
             if (facts.ordered && run.phase == RaidRunPhase::Assemble)
                 quorumSpecs = LoadGearSpecs();
@@ -64886,6 +64899,15 @@ private:
                     Player* member = ref->GetSource();
                     if (!member || !member->IsInWorld())
                         continue;
+                    // IN THE GROUP WITHOUT A SEAT (RaidLeavesOut): not one of the
+                    // ten, so nothing below waits for it.
+                    if (member->GetMapId() != door->insideMapId &&
+                        OverseerDecisions::RaidLeavesOut(door, seatRoles, member->GetName(),
+                                                         member == head))
+                    {
+                        run.unseated.insert(member->GetName());
+                        continue;
+                    }
                     // A seat saved to another copy, still outside, is not part of
                     // the count ENTER waits on (#1458).
                     if (member->GetMapId() != door->insideMapId &&
@@ -64962,6 +64984,8 @@ private:
                         facts.assembled += counted.seats;
                         facts.assembledTanks += counted.tanks;
                         facts.assembledHealers += counted.healers;
+                        if (counted.seats != 0)
+                            atDoorNow.insert(member->GetName());
                         // THE HEAD IS TOLD APART IN THE SAME LOOP that counts
                         // him, so "everyone else at the door" can never
                         // subtract a head this loop did not count.
@@ -65339,6 +65363,14 @@ private:
                 if (run.phase == RaidRunPhase::Assemble)
                 {
                     run.atDoor = facts.assembled;
+                    run.leftBehind.clear();
+                    if (facts.shortSeats != 0)
+                        for (auto const& [name, role] : seatRoles)
+                        {
+                            (void)role;
+                            if (!atDoorNow.count(name))
+                                run.leftBehind.push_back(name);
+                        }
                     run.inRaid = group && group->isRaidGroup() ? group->GetMembersCount()
                                                                : facts.inWorld;
                 }
@@ -65666,6 +65698,7 @@ private:
                         if (member && member->IsInWorld() &&
                             (member->IsAlive() || RaidGhostOf(member, door)) &&
                             !misSavedNow.count(member->GetName()) &&
+                            !run.unseated.count(member->GetName()) &&
                             member->IsInAreaTriggerRadius(trigger))
                             inDoor.push_back(member->GetName());
                     }
@@ -65820,7 +65853,7 @@ private:
             for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
             {
                 Player* const member = ref->GetSource();
-                if (!member || !member->IsInWorld())
+                if (!member || !member->IsInWorld() || run.unseated.count(member->GetName()))
                     continue;
                 std::string const name = member->GetName();
                 D::RaidDoorHold const step = D::RaidDoorHoldFor(
