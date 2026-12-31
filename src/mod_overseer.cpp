@@ -38568,6 +38568,13 @@ private:
 
             if (accepted)
             {
+                // The arming clears the text of the tank who leads, and of nobody
+                // else, and the same words can be back before the raid's next poll.
+                // So the text is read here too (RaidTriesSpentSaid).
+                auto const raidRun = onRaidDoorMap ? _raidRuns.find(subject.family) : _raidRuns.end();
+                if (raidRun != _raidRuns.end())
+                    OverseerDecisions::RaidTriesSpentSaid({{name, DungeonBrainStopReason(bot)}},
+                                                          raidRun->second.seenWithoutSpentWords);
                 // SAID ONCE PER ISSUE, and an issue happens once per stay. This
                 // is the line the issue asks for by name. "Accepted" is all it
                 // may claim: DcOnAction returned true, which for the elected

@@ -23341,7 +23341,8 @@ constexpr long RAID_TRIES_SPENT_SECONDS = 2 * 60;
 bool RaidStopIsTriesSpent(std::string const& stopReason);
 
 // A tank who led another raid carries the text of that one until it is armed again.
-// So a member's words count only once this order has seen that member without them.
+// So a member's words count only once this order has seen that member without them,
+// at a poll or right after an accepted arming.
 // `said` is the name and the stop text of each member inside; `seenWithout` is the
 // order's memory, added to here. Empty when nobody's words count.
 std::string RaidTriesSpentSaid(std::vector<std::pair<std::string, std::string>> const& said,
