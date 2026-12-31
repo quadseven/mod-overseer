@@ -24924,7 +24924,9 @@ std::string ExitHearthImpossibleReason(ExitHearthFacts const& facts, unsigned ma
         return "hearthstone on cooldown";
     if (facts.attempts >= maxAttempts)
         return "hearth attempts spent";
-    if (!facts.landingWithinLeaderWalkRange)
+    // The family walks together again from where its stones land. A stand-in
+    // guest goes home to its own inn, wherever the leader comes out (#1427).
+    if (!facts.standinGuest && !facts.landingWithinLeaderWalkRange)
         return "hearth landing is outside the leader's walking catch-up range";
     // A hearth to another continent splits the family (#1142): the stone is
     // withheld and the member stays on the walk-out path, however long that

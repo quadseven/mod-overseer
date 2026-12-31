@@ -28075,10 +28075,11 @@ struct ExitHearthFacts
     // is its overseer_roster row and a guest has none. Measured on the dev
     // realm 2026-11-08: a guest bound on map 1 was the one member of a
     // Blackrock Depths party left inside after EXIT HEARTH, and stayed there
-    // after its stand-in ended. Its stone is never withheld for its bind map.
+    // after its stand-in ended. Its stone is never withheld for its bind.
     bool standinGuest{false};
     // The adapter preflights this member's landing against the leader before
-    // asking the hearth executor to move it out of the run.
+    // asking the hearth executor to move it out of the run. It withholds no
+    // stone of a stand-in guest, who does not walk on with the leader (#1427).
     bool landingWithinLeaderWalkRange{true};
 };
 
