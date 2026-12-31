@@ -35001,6 +35001,10 @@ struct RebuffMember
     // is not chosen again, so a cast that does not land is not re-queued every
     // poll (mod-overseer#1159).
     bool crossAskedRecently{false};
+    // What the raid's list says of this buff on this member (RebuffAskList).
+    bool askedOfAnother{false};  // an ask of another caster stands
+    bool askRanOut{false};       // the last ask, whoever's, was not answered in time
+    bool myAskRanOut{false};     // that ask was this caster's
 };
 
 struct RebuffFacts
@@ -35015,6 +35019,7 @@ struct RebuffFacts
     std::uint32_t mana{0};
     std::uint32_t maxMana{0};
     std::uint32_t cost{0};    // of the rank the caster would cast
+    bool anotherCaster{false};  // somebody else could cast it now (RebuffCanTakeOver)
     std::vector<RebuffMember> members;
 };
 
@@ -35027,6 +35032,8 @@ enum class RebuffStep : std::uint8_t
     Mounted,
     NothingMissing,  // every living member on the map carries it
     OutOfReach,      // members lack it, none within reach and sight
+    AskedOfAnother,  // raid: another caster is asked for it already
+    AskRanOut,       // raid: this caster's ask was not answered, another's turn
     LowMana,         // the cast would leave the caster under the reserve
     Cast,            // ask the caster's party buff action
 };
@@ -35037,6 +35044,16 @@ enum class RebuffStep : std::uint8_t
 constexpr float REBUFF_REACH_YARDS = 28.0f;
 // The mana the caster keeps after the cast, as a percent of its maximum.
 constexpr std::uint32_t REBUFF_MANA_RESERVE_PERCENT = 30;
+// In a raid a caster under this much of its mana is not asked at all: the raid
+// waits for its healers before every pull, and a buff can wait for the next rest.
+constexpr std::uint32_t REBUFF_RAID_MANA_PERCENT = 50;
+
+// Whether a caster of the raid who could cast now is near enough to take over from the
+// one this member is seen by. One at the other end of the instance is not.
+bool RebuffCanTakeOver(RebuffMember const& candidate);
+
+// Whether a caster with this mana is asked for a cast of this cost.
+bool RebuffManaAllows(std::uint32_t mana, std::uint32_t maxMana, std::uint32_t cost, bool inRaid);
 
 // HOW LONG ONE CROSS-PARTY ASK STANDS (mod-overseer#1159). A raid caster's
 // cross-party rebuff is a kind='cast' row, and a cast that does not land - a
@@ -35055,6 +35072,45 @@ constexpr std::time_t REBUFF_CROSS_ASK_COOLDOWN_SECONDS = 5 * 60;
 // rather than stretching it by however far the clock jumped.
 bool RebuffCrossAskCooling(std::time_t askedAt, std::time_t now,
                            std::time_t cooldownSeconds = REBUFF_CROSS_ASK_COOLDOWN_SECONDS);
+
+// ONE LIST FOR THE CASTERS OF A RAID (#2079). Every caster used to
+// remember only its own asks, so two priests were asked for the same buff on the
+// same member. An ask stands for three polls (PARTY_POLL_MS, thirty seconds).
+// While it stands no other caster is asked for that buff on that member. When it
+// runs out its caster steps back, for as long as another could cast, until the
+// cooldown of a cross-party ask is over; then the entry is forgotten.
+constexpr std::time_t REBUFF_ASK_STANDS_SECONDS = 90;
+
+class RebuffAskList
+{
+public:
+    // Written once per ask. The same caster asked again keeps the first time, or an
+    // ask repeated on every poll would never run out.
+    void Asked(std::string const& aura, std::string const& member, std::string const& caster,
+               std::time_t now);
+    // The member carries the buff, whoever cast it. The caster asked for it is at work,
+    // one member a poll, so its other asks for that buff begin their time anew.
+    void Answered(std::string const& aura, std::string const& member, std::time_t now);
+    void DropOld(std::time_t now);
+
+    bool AskedOfAnother(std::string const& aura, std::string const& member,
+                        std::string const& caster, std::time_t now) const;
+    bool RanOut(std::string const& aura, std::string const& member, std::time_t now) const;
+    bool MineRanOut(std::string const& aura, std::string const& member,
+                    std::string const& caster, std::time_t now) const;
+    std::size_t Size() const { return _asks.size(); }
+
+private:
+    struct Ask
+    {
+        std::string caster;
+        std::time_t askedAt{0};
+    };
+    // Null when nobody was asked, or so long ago that it counts no more.
+    Ask const* Find(std::string const& aura, std::string const& member, std::time_t now) const;
+
+    std::map<std::pair<std::string, std::string>, Ask> _asks;  // by aura and member
+};
 
 struct RebuffDecision
 {

@@ -74190,6 +74190,7 @@ private:
             // (RebuffCrossAskCooling); the ones that have run out are dropped
             // here so the map holds only live asks.
             std::time_t const now = std::time(nullptr);
+            _rebuffAsks.DropOld(now);
             std::map<std::string, std::time_t>& crossAskedAt = _rebuffCrossAskedAt[name];
             for (auto it = crossAskedAt.begin(); it != crossAskedAt.end();)
             {
@@ -74212,6 +74213,15 @@ private:
                 {
                     seen.yards = member == bot ? 0.0f : bot->GetDistance(member);
                     seen.inSight = member == bot || bot->IsWithinLOSInMap(member);
+                }
+                if (facts.inRaid)
+                {
+                    if (seen.hasBuff)
+                        _rebuffAsks.Answered(spell.aura, seen.name, now);
+                    seen.askedOfAnother =
+                        _rebuffAsks.AskedOfAnother(spell.aura, seen.name, name, now);
+                    seen.askRanOut = _rebuffAsks.RanOut(spell.aura, seen.name, now);
+                    seen.myAskRanOut = _rebuffAsks.MineRanOut(spell.aura, seen.name, name, now);
                 }
                 facts.members.push_back(seen);
             };
@@ -74246,12 +74256,12 @@ private:
                     uint32 const candidateMaxMana = candidate->GetMaxPower(POWER_MANA);
                     uint32 const normalizedCost = candidateCost > 0
                         ? static_cast<uint32>(candidateCost) : 0;
-                    if (candidateMana < normalizedCost ||
-                        static_cast<uint64>(candidateMana - normalizedCost) * 100 <
-                            static_cast<uint64>(candidateMaxMana) *
-                                OverseerDecisions::REBUFF_MANA_RESERVE_PERCENT)
+                    if (!OverseerDecisions::RebuffManaAllows(candidateMana, candidateMaxMana,
+                                                             normalizedCost, true))
                         continue;
                     member.hasBuffer = true;
+                    if (candidate != bot && OverseerDecisions::RebuffCanTakeOver(member))
+                        facts.anotherCaster = true;
                 }
                 for (OverseerDecisions::RebuffMember& member : facts.members)
                     for (OverseerDecisions::RebuffMember const& candidate : facts.members)
@@ -74310,7 +74320,17 @@ private:
                 _rebuffSaid[name] = decision.step;
                 bool const took = botAI->DoSpecificAction(spell.action, Event(), true);
                 if (took)
+                {
                     _rebuffAsked[name] = decision.missing;
+                    // The action picks its member itself, so the ask stands for each
+                    // it could pick.
+                    if (facts.inRaid)
+                        for (OverseerDecisions::RebuffMember const& member : facts.members)
+                            if (member.subgroup == facts.casterSubgroup && member.alive &&
+                                member.sameMap && !member.hasBuff && member.inSight &&
+                                member.yards <= OverseerDecisions::REBUFF_REACH_YARDS)
+                                _rebuffAsks.Asked(spell.aura, member.name, name, now);
+                }
                 LOG_INFO("module.overseer",
                          "overseer: '{}' is asked for '{}' - {} member(s) missing '{}', {} within "
                          "{} yards and sight, mana {} of {} for a cost of {}; the action {}",
@@ -74339,6 +74359,7 @@ private:
                          name, spell.aura, decision.crossPartyTarget->name);
                 _rebuffCrossAsked[name] = decision.crossPartyTarget->name;
                 crossAskedAt[decision.crossPartyTarget->name] = now;
+                _rebuffAsks.Asked(spell.aura, decision.crossPartyTarget->name, name, now);
             }
         } while (result->NextRow());
     }
@@ -101011,6 +101032,8 @@ private:
     // Caster -> raid member -> when the cross-party cast was queued, so one
     // that does not land is not queued again every poll (#1159).
     std::map<std::string, std::map<std::string, std::time_t>> _rebuffCrossAskedAt;
+    // What each raid buff is asked of whom, one list for all casters (#2079).
+    OverseerDecisions::RebuffAskList _rebuffAsks;
 
     // The unlearn this module has already refused for each character, so a
     // standing disagreement about the price is said once rather than twice a
