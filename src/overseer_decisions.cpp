@@ -31741,21 +31741,89 @@ bool RebuffCrossAskCooling(std::time_t askedAt, std::time_t now, std::time_t coo
     return now - askedAt < cooldownSeconds;
 }
 
+bool RebuffManaAllows(std::uint32_t mana, std::uint32_t maxMana, std::uint32_t cost, bool inRaid)
+{
+    if (mana < cost)
+        return false;
+    std::uint64_t const full = maxMana;
+    if (inRaid && static_cast<std::uint64_t>(mana) * 100 < full * REBUFF_RAID_MANA_PERCENT)
+        return false;
+    return static_cast<std::uint64_t>(mana - cost) * 100 >= full * REBUFF_MANA_RESERVE_PERCENT;
+}
+
+void RebuffAskList::Asked(std::string const& aura, std::string const& member,
+                          std::string const& caster, std::time_t now)
+{
+    Ask const* const before = Find(aura, member, now);
+    if (before && before->caster == caster)
+        return;
+    _asks[{aura, member}] = {caster, now};
+}
+
+void RebuffAskList::Answered(std::string const& aura, std::string const& member)
+{
+    _asks.erase({aura, member});
+}
+
+void RebuffAskList::DropOld(std::time_t now)
+{
+    for (auto it = _asks.begin(); it != _asks.end();)
+    {
+        if (RebuffCrossAskCooling(it->second.askedAt, now))
+            ++it;
+        else
+            it = _asks.erase(it);
+    }
+}
+
+RebuffAskList::Ask const* RebuffAskList::Find(std::string const& aura, std::string const& member,
+                                              std::time_t now) const
+{
+    auto const it = _asks.find({aura, member});
+    return it != _asks.end() && RebuffCrossAskCooling(it->second.askedAt, now) ? &it->second
+                                                                              : nullptr;
+}
+
+bool RebuffAskList::AskedOfAnother(std::string const& aura, std::string const& member,
+                                   std::string const& caster, std::time_t now) const
+{
+    Ask const* const ask = Find(aura, member, now);
+    return ask && ask->caster != caster &&
+           RebuffCrossAskCooling(ask->askedAt, now, REBUFF_ASK_STANDS_SECONDS);
+}
+
+bool RebuffAskList::RanOut(std::string const& aura, std::string const& member,
+                           std::time_t now) const
+{
+    Ask const* const ask = Find(aura, member, now);
+    return ask && !RebuffCrossAskCooling(ask->askedAt, now, REBUFF_ASK_STANDS_SECONDS);
+}
+
+bool RebuffAskList::MineRanOut(std::string const& aura, std::string const& member,
+                               std::string const& caster, std::time_t now) const
+{
+    Ask const* const ask = Find(aura, member, now);
+    return ask && ask->caster == caster && RanOut(aura, member, now);
+}
+
 RebuffDecision DecideRebuff(RebuffFacts const& facts)
 {
     RebuffDecision decision;
+    bool const manaAllows =
+        RebuffManaAllows(facts.mana, facts.maxMana, facts.cost, facts.inRaid);
     bool casterCanCast = facts.knowsSpell && facts.alive && !facts.inCombat &&
-                         !facts.casting && !facts.mounted && facts.mana >= facts.cost &&
-                         static_cast<std::uint64_t>(facts.mana - facts.cost) * 100 >=
-                             static_cast<std::uint64_t>(facts.maxMana) * REBUFF_MANA_RESERVE_PERCENT;
+                         !facts.casting && !facts.mounted && manaAllows;
+    std::size_t ofAnother = 0;  // in reach, but another caster is asked for it
+    std::size_t ranOut = 0;     // in reach, and this caster was asked in vain
     float nearest = REBUFF_REACH_YARDS + 1.0f;
     // Counted before any refusal, so a step that does not cast still says how
     // many were missing and how many were in reach.
     for (RebuffMember const& member : facts.members)
     {
         if (facts.inRaid && member.subgroup != facts.casterSubgroup && member.alive &&
-            member.sameMap && !member.hasBuff && !member.hasBuffer && member.inSight &&
-            !member.crossAskedRecently &&
+            member.sameMap && !member.hasBuff && member.inSight &&
+            (!member.hasBuffer || member.askRanOut) &&
+            !member.crossAskedRecently && !member.askedOfAnother &&
             member.yards <= REBUFF_REACH_YARDS && member.yards < nearest)
         {
             nearest = member.yards;
@@ -31767,7 +31835,13 @@ RebuffDecision DecideRebuff(RebuffFacts const& facts)
             continue;
         ++decision.missing;
         if (member.inSight && member.yards <= REBUFF_REACH_YARDS)
+        {
             ++decision.inReach;
+            if (member.askedOfAnother)
+                ++ofAnother;
+            if (member.myAskRanOut)
+                ++ranOut;
+        }
     }
 
     if (!facts.knowsSpell)
@@ -31784,9 +31858,13 @@ RebuffDecision DecideRebuff(RebuffFacts const& facts)
         decision.step = RebuffStep::NothingMissing;
     else if (decision.inReach == 0)
         decision.step = RebuffStep::OutOfReach;
-    else if (facts.mana < facts.cost ||
-             static_cast<std::uint64_t>(facts.mana - facts.cost) * 100 <
-                 static_cast<std::uint64_t>(facts.maxMana) * REBUFF_MANA_RESERVE_PERCENT)
+    // The party action picks its member itself, so one that is asked of another
+    // caster holds this one back altogether.
+    else if (facts.inRaid && ofAnother > 0)
+        decision.step = RebuffStep::AskedOfAnother;
+    else if (facts.inRaid && facts.anotherCaster && ranOut == decision.inReach)
+        decision.step = RebuffStep::AskRanOut;
+    else if (!manaAllows)
         decision.step = RebuffStep::LowMana;
     else
         decision.step = RebuffStep::Cast;
@@ -31806,7 +31884,9 @@ char const* RebuffStepWord(RebuffStep step)
         case RebuffStep::Mounted:        return "mounted or flying";
         case RebuffStep::NothingMissing: return "every member carries it";
         case RebuffStep::OutOfReach:     return "no member without it is within reach and sight";
-        case RebuffStep::LowMana:        return "the cast would leave the caster under its mana reserve";
+        case RebuffStep::AskedOfAnother: return "another caster of the raid is asked for it";
+        case RebuffStep::AskRanOut:      return "its ask was not answered, another caster's turn";
+        case RebuffStep::LowMana:        return "too little mana for the cast and the reserve";
         case RebuffStep::Cast:           return "cast";
     }
     return "unknown";
