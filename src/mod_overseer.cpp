@@ -35798,6 +35798,33 @@ private:
                 continue;
             }
 
+            // OUT OF THE ROOM A PORTAL INTO STORMWIND LANDS IN (#2077), BEFORE ANY
+            // ROUTE IS PLANNED: no path leaves that room, so a route planned in it
+            // starts with a leg nobody can walk. The walk goes to the room's own gate,
+            // the gate is reported as a client would report it, and the errand plans
+            // its road from where the gate set it down.
+            OverseerDecisions::PortalRoomStep const roomStep =
+                bot->IsAlive() ? OverseerDecisions::PortalRoomStepFor(
+                                     bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                                     bot->GetPositionZ(), pos.GetPositionX(), pos.GetPositionY(),
+                                     pos.GetPositionZ())
+                               : OverseerDecisions::PortalRoomStep::None;
+            if (roomStep == OverseerDecisions::PortalRoomStep::Report)
+            {
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' stands in the gate of the portal room and reports it "
+                         "(area trigger {}) on its way to '{}'",
+                         name, OverseerDecisions::PortalRoom::GATE_TRIGGER, target);
+                StepThroughAreaTrigger(
+                    name, bot,
+                    "trigger:" + std::to_string(OverseerDecisions::PortalRoom::GATE_TRIGGER));
+                state.routePlanned = false;
+                state.route.clear();
+                state.routeCursor = OverseerDecisions::RouteCursor{};
+                continue;
+            }
+            bool const toTheGate = roomStep == OverseerDecisions::PortalRoomStep::Walk;
+
             // THE RE-ISSUE GUARD, and the #2799 lesson in the shape this status
             // needs it. Three cases have to come apart, and only one of them
             // wants a write:
@@ -35879,7 +35906,7 @@ private:
             // the death breaker gives (Refuse, then Release) and is recorded for
             // the bridge in the same row. A hearthstone trip is not a foot walk
             // and never reaches this.
-            if (!entry)
+            if (!entry && !toTheGate)
             {
                 PlanRouteOnce(bot, pos, state, name, target);
                 DiedOnLegMemory& planned = DiedOnLegBook()[bot->GetName()];
@@ -35930,16 +35957,24 @@ private:
                     bot->GetMapId(), pos.GetPositionX(), pos.GetPositionY(),
                     pos.GetPositionZ());
             // The creature the mover is handed: none while a steered walk is
-            // still on its route, so it walks to the route point.
-            bool const onRoute = steered && (leg.GetPositionX() != pos.GetPositionX() ||
-                                             leg.GetPositionY() != pos.GetPositionY());
+            // still on its route, so it walks to the route point, and none while a
+            // walker is on its way to the gate of the portal room (#2077).
+            bool const onRoute = toTheGate ||
+                                 (steered && (leg.GetPositionX() != pos.GetPositionX() ||
+                                              leg.GetPositionY() != pos.GetPositionY()));
             uint32 const moverEntry = onRoute || moltenCoreWalkwayAim ? 0 : entry;
             WorldPosition aimAt = leg;
             // AND A REFUSED ROUTE POINT GIVES WAY TO A NEARER ONE BEFORE THE
             // CONE IS DECLARED REFUSED (#592). See RetreatAlongRoute: the cone
             // belongs pointed at the next stretch of the surveyed road, not at a
             // waypoint 250 yards off across a layered city.
-            bool const stepped = moverEntry || RoadStep(bot, pos, leg, state, name, aimAt);
+            WorldPosition const gate(OverseerDecisions::PortalRoom::MAP,
+                                     OverseerDecisions::PortalRoom::GATE_X,
+                                     OverseerDecisions::PortalRoom::GATE_Y,
+                                     OverseerDecisions::PortalRoom::GATE_Z);
+            bool const stepped =
+                toTheGate ? GroundedStep(bot, gate, aimAt)
+                          : moverEntry || RoadStep(bot, pos, leg, state, name, aimAt);
             if (!stepped)
             {
                 // WHAT WAS MEASURED, AND NOT WHAT IT FELT LIKE (#312). This
