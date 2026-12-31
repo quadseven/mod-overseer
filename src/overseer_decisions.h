@@ -10917,6 +10917,21 @@ bool IsCraftJob(std::string const& job);
 // here: DoJob lowercases the mode before it is checked or stored.
 bool IsFarmJob(std::string const& job);
 
+// A FAMILY RUN'S OWN WALK INSIDE ITS DUNGEON (a corpse, a shrine, a chest) GOES
+// BY DIRECT STEPS. The run pauses the dungeon brain for it, and a paused brain
+// lets no member walk under `new rpg`, so an aim under that strategy moves
+// nobody. A step is due for a member that stands: not while anybody in the party
+// fights, not while a hold keeps the member still, and not once it has arrived.
+constexpr float RUN_INSIDE_STEP_ARRIVED_YARDS = 3.0f;
+struct RunInsideStepFacts
+{
+    bool partyFights{false};
+    bool moving{false};
+    bool heldStill{false};
+    float yards{0.f};
+};
+bool RunInsideStepDue(RunInsideStepFacts const& facts);
+
 // May the party leader carry `new rpg` on this poll? Always for a questing
 // family, whose leader is its one traveller. In town only while it has an aim or
 // an escort to walk: with neither, upstream turns the strategy into a random
@@ -10937,6 +10952,54 @@ bool LeaderCarriesNewRpg(std::string const& job, bool onAnErrand);
 // that ended holds nothing). A member outside the map is left alone: the walk
 // back in for a stranded member is an escort under `new rpg`.
 bool RunHoldsNewRpgOff(bool runStagedInsideOrClearing, bool onTheRunsMap);
+
+// A HOLD THAT ENDS INSIDE A RUN HANDS BACK NO WANDER. Seen on a realm: a guild
+// healer was held for Resurrection Sickness with `new rpg` on, the guild run
+// formed and went in under that hold, and the hold ended inside the dungeon
+// with 'follow not touched, new rpg restored'. A follower loses `new rpg` when
+// a group forms, by the bot module's own reset; this hand-back is what gave it
+// back. The healer walked off alone and the run ended waiting for it.
+//
+// So while a run holds the wander off a member (a guild run it is seated in, or
+// RunHoldsNewRpgOff for a family run), every hold that ends keeps `new rpg` off
+// and writes it down as owed, and a member that follows somebody else has its
+// `follow` on again whether or not this hold recorded taking it: a hold that
+// takes `follow` off a second time does not record that one. Not while the hold
+// after a revival still stands: that one's own end gives it, and before then it
+// would walk the member off in the middle of it.
+struct RunHandBackFacts
+{
+    bool tookFollow{false};
+    bool tookNewRpg{false};
+    bool runHoldsTheWander{false};
+    bool carriesFollow{false};
+    bool followsAnother{false};  // has a master, and the master is not itself
+    bool heldAfterRevival{false};
+};
+struct RunHandBack
+{
+    bool giveFollow{false};
+    bool giveNewRpg{false};
+    bool oweNewRpg{false};
+};
+RunHandBack HandBackAtHoldEnd(RunHandBackFacts const& facts);
+
+// AND WHAT IS OWED IS PAID ONCE THE RUN IS OVER, so nobody loses it for good.
+// Not while the run stands, not while something else has the member (another
+// hold, a hunt, a flight loan), and not to a member that follows in a group: a
+// follower with `new rpg` is the wandering this stops. Forgotten when the member
+// carries it again anyway, or has logged out (its login builds the strategies).
+enum class RunWanderDebtStep : std::uint8_t { Wait, GiveBack, Forget };
+struct RunWanderDebtFacts
+{
+    bool online{false};
+    bool inWorld{false};
+    bool runHoldsTheWander{false};
+    bool heldElsewhere{false};
+    bool followsInAGroup{false};
+    bool carriesNewRpg{false};
+};
+RunWanderDebtStep RunWanderDebtNext(RunWanderDebtFacts const& facts);
 
 // A FLIGHT THE LEADER DID NOT ASK FOR TAKES THE FAMILY'S LEADER AWAY (#697).
 // Measured on the dev realm 2026-09-24: the Horde family waited in Orgrimmar
@@ -35444,6 +35507,74 @@ constexpr unsigned BOGUS_LINK_COUNT = 2;
 constexpr std::uint32_t BOGUS_LINK_FROM[BOGUS_LINK_COUNT] = {3380, 3380};
 constexpr std::uint32_t BOGUS_LINK_TO[BOGUS_LINK_COUNT] = {1485, 1486};
 }  // namespace MoltenCoreWalkway
+
+// THE SAME WIDE SEARCH FOR THE UPPER SPIRE DOOR (#2058). The way to it goes once
+// round inside the mountain and up a ramp, so a place 250 yards from the door is
+// 600 to 900 yards of walking from it. The core's path has 1024 search nodes and
+// 74 points of four yards: it finds no whole path there, and the half path it
+// gives can end on a ledge beside the door that does not lead to it. Replayed over
+// the shipped v20 tiles from 856 places within REACH_YARDS of the door, the
+// core's search reaches the door from 133 and the walkway's from 756. One such
+// search costs about 3 ms and at worst some tens, the core's own under 1 ms, so
+// the way it finds is kept (SpireDoorWayBook) and walked down.
+namespace SpireDoorSearch
+{
+// An aim this near the door's staging point is an aim at the door. It covers the
+// point on the trigger, 12.6 yards from it.
+constexpr float AIM_RADIUS_YARDS = 15.f;
+constexpr float AIM_HEIGHT_YARDS = 8.f;
+// In the plane, from the walker to the aim. Past it the search begins to run out
+// of nodes, and the survey carries the walk.
+constexpr float REACH_YARDS = 500.f;
+// A walker this near its kept way is still on it.
+constexpr float ON_WAY_YARDS = 6.f;
+// An aim that moved less than this is the same aim.
+constexpr float SAME_AIM_YARDS = 5.f;
+// The least time between two searches for one walker, and after one that found
+// none. The second is long, so walkers without a way leave the turns to others.
+constexpr std::int64_t AGAIN_SECONDS = 10;
+constexpr std::int64_t AGAIN_AFTER_NONE_SECONDS = 60;
+}  // namespace SpireDoorSearch
+
+// Is the wide search asked for a walk from (fromX, fromY) to this aim: the aim is
+// the Upper Spire door and the walker is within REACH_YARDS of it.
+bool SpireDoorSearchServes(std::uint32_t mapId, float aimX, float aimY, float aimZ, float fromX,
+                           float fromY);
+
+// What is left of a way for a walker at `at`: its own place first, then the
+// corners still ahead. Empty when it is off the way by more than ON_WAY_YARDS. A
+// way that winds round above itself is told apart by height.
+std::vector<MailWalkPoint> RestOfWay(std::vector<MailWalkPoint> const& way, MailWalkPoint at);
+
+// The length of a way along its corners, in yards.
+float WayYards(std::vector<MailWalkPoint> const& way);
+
+// THE WAYS TO THE SPIRE DOOR THAT WERE FOUND, one per walker.
+class SpireDoorWayBook
+{
+public:
+    // What is left of the walker's kept way to this aim; empty when it has none or
+    // left it. Costs no search.
+    std::vector<MailWalkPoint> Ahead(std::string const& name, MailWalkPoint at,
+                                     MailWalkPoint aim) const;
+    // For a walker that Ahead had nothing for and the core has no whole path for:
+    // `search`, when it is due. Once a second for all walkers together, so one poll
+    // never pays for two, and see AGAIN_SECONDS for one walker. Empty when none was
+    // found or none is due.
+    std::vector<MailWalkPoint> Search(std::string const& name, MailWalkPoint aim,
+                                      std::int64_t nowSeconds,
+                                      std::function<std::vector<MailWalkPoint>()> const& search);
+
+private:
+    struct Kept
+    {
+        std::vector<MailWalkPoint> way;
+        MailWalkPoint aim;
+        std::int64_t searchedAt{0};
+    };
+    std::map<std::string, Kept> _kept;
+    std::int64_t _lastSearch{0};
+};
 
 // Is this aim on the walkway Lothos stands on? False on any other map.
 bool AimOnMoltenCoreWalkway(std::uint32_t mapId, float x, float y, float z);
