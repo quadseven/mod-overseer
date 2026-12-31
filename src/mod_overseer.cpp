@@ -25934,7 +25934,8 @@ private:
 
     // THE UPPER SPIRE DOOR HAS THE SAME SEARCH (`spireDoor`, #2058), see
     // OverseerDecisions::SpireDoorSearch: over ground and water only, and aimed at
-    // the door itself. It gives the whole way in `spireDoor` and makes no step.
+    // the door itself. It gives the whole way in `spireDoor` and makes no step. A near
+    // walk asks it the same way for its own goal (#2063).
     static MoltenCoreWalkwayLegResult MoltenCoreWalkwayLeg(
         Player* bot, WorldPosition const& want, WorldPosition& step,
         std::vector<OverseerDecisions::MailWalkPoint>* spireDoor = nullptr)
@@ -25944,9 +25945,8 @@ private:
         float const ay = want.GetPositionY();
         float const az = want.GetPositionZ();
         if (want.GetMapId() != bot->GetMapId() ||
-            !(spireDoor ? OverseerDecisions::SpireDoorSearchServes(
-                              bot->GetMapId(), ax, ay, az, bot->GetPositionX(),
-                              bot->GetPositionY())
+            !(spireDoor ? OverseerDecisions::NearWalkSearchServes(
+                              ax, ay, az, bot->GetPositionX(), bot->GetPositionY())
                         : OverseerDecisions::AimOnMoltenCoreWalkway(bot->GetMapId(), ax, ay, az)))
             return MoltenCoreWalkwayLegResult::NotApplicable;
         Map* const map = bot->GetMap();
@@ -93894,6 +93894,10 @@ private:
         // It is on a way the wide search found (#2058): now, and ever.
         bool onDoorWay{false};
         bool doorWayClockSet{false};
+        // A NEAR WALK'S WAY (#2063): the wide search was asked for it, and it goes
+        // along what that found.
+        bool wayAsked{false};
+        bool byFoundWay{false};
         // THE ROAD THAT ROUTE TAKES, read once per route (2026-10-10): the
         // serial of the route last read, and whether it crosses ground far
         // above the walker. See FarWalkRoadLethal.
@@ -94080,8 +94084,14 @@ private:
     // goes back. The first time the clock is cut from the way as well.
     static void ReadDoorWay(Player* member, MailWalkEvidence& ev)
     {
+        ReadFoundWay(ev, OverseerDecisions::WayYards(
+                             KeptSpireDoorWay(member, ev.boxX, ev.boxY, ev.boxZ)));
+    }
+
+    // `way`: the yards left of the way the walk goes along, 0 when it is on none.
+    static void ReadFoundWay(MailWalkEvidence& ev, float way)
+    {
         namespace D = OverseerDecisions;
-        float const way = D::WayYards(KeptSpireDoorWay(member, ev.boxX, ev.boxY, ev.boxZ));
         bool const on = way > 0.f;
         if (on)
         {
@@ -94872,9 +94882,114 @@ private:
         return ev.roadLethal;
     }
 
+    // Overseer.NearWalk.WideSearch: may a near walk go along a way the wide search
+    // found (#2063).
+    static bool NearWalkWideSearchEnabled()
+    {
+        return sConfigMgr->GetOption<bool>("Overseer.NearWalk.WideSearch", true, false);
+    }
+
+    // The rest of the way the wide search found for this near walk, empty when the
+    // walker is on none. It never searches.
+    static std::vector<OverseerDecisions::MailWalkPoint> KeptNearWalkWay(
+        Player* who, MailWalkEvidence const& ev)
+    {
+        return SpireDoorWays().Ahead(
+            who->GetName(), {who->GetPositionX(), who->GetPositionY(), who->GetPositionZ()},
+            {ev.boxX, ev.boxY, ev.boxZ});
+    }
+
+    // WHO OF THE OTHER SIDE HOLDS GROUND ALONG A FOUND WAY (#2063): the sweep the
+    // straight line of a near walk gets before it sets off, over the way instead.
+    // `count` is zero when nobody does.
+    static NearbyThreat OtherSideAlongWay(Player* who,
+                                          std::vector<OverseerDecisions::MailWalkPoint> const& way)
+    {
+        std::vector<std::pair<float, float>> points;
+        for (OverseerDecisions::MailWalkPoint const& p :
+             OverseerDecisions::WaySamples(way, TRAVEL_ROUTE_GUARDED_SPACING_YARDS))
+            points.emplace_back(p.x, p.y);
+        std::vector<NearbyThreat> threats;
+        OtherSidesDestinations(who, who->GetMapId(), points, TRAVEL_THREAT_RADIUS, threats);
+        for (NearbyThreat const& threat : threats)
+            if (threat.count)
+                return threat;
+        return {};
+    }
+
+    // THE NEXT STEP OF A NEAR WALK ALONG A FOUND WAY (#2063), see
+    // OverseerDecisions::NearWalkWay. Asked once when the walk sets off, again when it
+    // left its way or gains nothing. False leaves the leg to the straight line. A step
+    // that has no ground or no clear line ends the way: the walk goes on by the rule
+    // from before, and never by a jump.
+    static bool NearWalkWayStep(Player* who, MailWalkEvidence& ev, WorldPosition& step)
+    {
+        namespace D = OverseerDecisions;
+        if (!NearWalkWideSearchEnabled() || ev.far || ev.followsGiver ||
+            who->GetMapId() != ev.mapId ||
+            !D::NearWalkSearchServes(ev.boxX, ev.boxY, ev.boxZ, who->GetPositionX(),
+                                     who->GetPositionY()))
+            return false;
+        std::string const name = who->GetName();
+        D::MailWalkPoint const aim{ev.boxX, ev.boxY, ev.boxZ};
+        std::int64_t const now = static_cast<std::int64_t>(std::time(nullptr));
+        std::vector<D::MailWalkPoint> way = KeptNearWalkWay(who, ev);
+        if (way.empty() && (!ev.wayAsked || ev.byFoundWay ||
+                            ev.sinceProgressMs >= D::NearWalkWay::NO_GAIN_MS))
+            way = SpireDoorWays().Search(
+                name, aim, now,
+                [who, &ev, &name, &aim]() -> std::vector<D::MailWalkPoint>
+                {
+                    ev.wayAsked = true;
+                    if (StockPathWalks(who, aim.x, aim.y, aim.z))
+                        return {};
+                    std::vector<D::MailWalkPoint> found;
+                    WorldPosition unused;
+                    if (MoltenCoreWalkwayLeg(who, WorldPosition(ev.mapId, aim.x, aim.y, aim.z),
+                                             unused, &found) != MoltenCoreWalkwayLegResult::Ready)
+                        found.clear();
+                    LOG_INFO("module.overseer",
+                             "overseer: near walk of '{}' from ({:.1f}, {:.1f}, {:.1f}) to '{}' - "
+                             "the core has no whole path; the wide search {} ({:.0f} yards, {:.0f} "
+                             "of them without coming nearer) (#2063)",
+                             name, who->GetPositionX(), who->GetPositionY(), who->GetPositionZ(),
+                             ev.mailboxName, found.empty() ? "has none either" : "has the way",
+                             D::WayYards(found), D::YardsWithoutGain(found, aim));
+                    NearbyThreat const held = OtherSideAlongWay(who, found);
+                    if (!held.count)
+                        return found;
+                    LOG_INFO("module.overseer",
+                             "overseer: near walk of '{}' to '{}' - its way passes '{}' (level "
+                             "{}), the other side's, so it keeps to the straight line (#2063)",
+                             name, ev.mailboxName, held.name, held.level);
+                    return {};
+                },
+                /*raidSeat=*/false);
+        if (!D::NearWalkWayTaken(ev.byFoundWay, way, aim, ev.sinceProgressMs))
+            return false;
+        float stepYards = D::WalkwayStepYards(way);
+        float footing = 0.f;
+        D::FirstLegPick pick;
+        if (!WalkwayHeldStep(who, way, stepYards, pick, footing))
+        {
+            LOG_INFO("module.overseer",
+                     "overseer: near walk of '{}' to '{}' - the next step along its way does not "
+                     "hold at ({:.1f}, {:.1f}, {:.1f}), so it goes on by the straight line (#2063)",
+                     name, ev.mailboxName, who->GetPositionX(), who->GetPositionY(),
+                     who->GetPositionZ());
+            SpireDoorWays().Drop(name, now);
+            ev.byFoundWay = false;
+            return false;
+        }
+        ev.byFoundWay = true;
+        step = WorldPosition(ev.mapId, pick.point.x, pick.point.y, footing);
+        return true;
+    }
+
     // Where the next leg of a walk goes, without moving anybody: a straight
-    // leg toward the destination for a near walk, the travel survey's next leg
-    // for a far one. False when the ground there gives no step.
+    // leg toward the destination for a near walk, or its found way where that goes
+    // round, the travel survey's next leg for a far one. False when the ground there
+    // gives no step.
     //
     // A DESTINATION ON ANOTHER LEVEL IS WALKED TO BY ITS PAD (2026-10-09): the
     // leg aims at the pad that joins the walker's level to the destination's
@@ -94883,6 +94998,8 @@ private:
     {
         bool viaPad = false;
         OverseerDecisions::MailWalkPoint const goal = WalkAimOf(who, ev, viaPad);
+        if (!viaPad && NearWalkWayStep(who, ev, step))
+            return true;
         bool final = false;
         OverseerDecisions::MailWalkPoint aim = OverseerDecisions::MailWalkLegAim(
             who->GetPositionX(), who->GetPositionY(), who->GetPositionZ(), goal.x, goal.y,
@@ -96543,6 +96660,8 @@ private:
                 ev.nowYards = WalkYardsLeft(bot, check);
                 if (check.id == D::RAID_SEAT_WALK_ROW && facts.alive && ev.travel.route.empty())
                     ReadDoorWay(bot, ev);
+                else if (!ev.far && (ev.byFoundWay || ev.onDoorWay))
+                    ReadFoundWay(ev, ev.byFoundWay ? D::WayYards(KeptNearWalkWay(bot, ev)) : 0.f);
                 // A far walk that goes round reads its progress along the route
                 // and its clock from the route's length (2026-10-08).
                 bool walkedOnRoute = false;

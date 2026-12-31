@@ -32351,18 +32351,96 @@ std::vector<MailWalkPoint> SpireDoorWayBook::Ahead(std::string const& name, Mail
 
 std::vector<MailWalkPoint> SpireDoorWayBook::Search(
     std::string const& name, MailWalkPoint aim, std::int64_t nowSeconds,
-    std::function<std::vector<MailWalkPoint>()> const& search)
+    std::function<std::vector<MailWalkPoint>()> const& search, bool raidSeat)
 {
     namespace S = SpireDoorSearch;
     Kept& kept = _kept[name];
     std::int64_t const pause = kept.way.empty() ? S::AGAIN_AFTER_NONE_SECONDS : S::AGAIN_SECONDS;
-    if (nowSeconds <= _lastSearch || nowSeconds - kept.searchedAt < pause)
+    bool const sameAim = std::hypot(kept.aim.x - aim.x, kept.aim.y - aim.y,
+                                    kept.aim.z - aim.z) <= S::SAME_AIM_YARDS;
+    if ((raidSeat || sameAim) && nowSeconds - kept.searchedAt < pause)
+        return {};
+    if (nowSeconds <= _lastSearch)
+    {
+        if (raidSeat)
+            _seatWaitedAt = nowSeconds;
+        return {};
+    }
+    if (!raidSeat && nowSeconds - _seatWaitedAt < NearWalkWay::SEATS_FIRST_SECONDS)
         return {};
     _lastSearch = nowSeconds;
     kept.searchedAt = nowSeconds;
     kept.aim = aim;
     kept.way = search();
     return kept.way;
+}
+
+void SpireDoorWayBook::Drop(std::string const& name, std::int64_t nowSeconds)
+{
+    auto const found = _kept.find(name);
+    if (found == _kept.end())
+        return;
+    found->second.way.clear();
+    found->second.searchedAt = nowSeconds;
+}
+
+bool NearWalkSearchServes(float aimX, float aimY, float aimZ, float fromX, float fromY)
+{
+    return std::isfinite(aimX) && std::isfinite(aimY) && std::isfinite(aimZ) &&
+           std::isfinite(fromX) && std::isfinite(fromY) &&
+           std::hypot(fromX - aimX, fromY - aimY) <= ERRAND_WALK_MAX_YARDS;
+}
+
+float YardsWithoutGain(std::vector<MailWalkPoint> const& way, MailWalkPoint aim)
+{
+    constexpr float SAMPLE_YARDS = 4.f, GAIN_YARDS = 1.f;
+    if (way.empty())
+        return 0.f;
+    auto const toAim = [&aim](float x, float y, float z)
+    { return std::hypot(x - aim.x, y - aim.y, z - aim.z); };
+    float nearest = toAim(way.front().x, way.front().y, way.front().z);
+    float stretch = 0.f, longest = 0.f;
+    for (std::size_t i = 1; i < way.size(); ++i)
+    {
+        MailWalkPoint const& a = way[i - 1];
+        MailWalkPoint const& b = way[i];
+        float const length = std::hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+        int const samples = 1 + static_cast<int>(length / SAMPLE_YARDS);
+        for (int s = 1; s <= samples; ++s)
+        {
+            float const along = static_cast<float>(s) / static_cast<float>(samples);
+            float const left = toAim(a.x + (b.x - a.x) * along, a.y + (b.y - a.y) * along,
+                                     a.z + (b.z - a.z) * along);
+            stretch += length / static_cast<float>(samples);
+            if (left < nearest - GAIN_YARDS)
+            {
+                nearest = left;
+                stretch = 0.f;
+            }
+            longest = std::max(longest, stretch);
+        }
+    }
+    return longest;
+}
+
+std::vector<MailWalkPoint> WaySamples(std::vector<MailWalkPoint> const& way, float spacing)
+{
+    std::vector<MailWalkPoint> samples;
+    for (std::size_t i = 1; i < way.size(); ++i)
+    {
+        std::vector<MailWalkPoint> const leg =
+            MailWalkLineSamples(way[i - 1].x, way[i - 1].y, way[i].x, way[i].y, spacing);
+        // The first point of a leg is the last of the one before.
+        samples.insert(samples.end(), leg.begin() + (samples.empty() ? 0 : 1), leg.end());
+    }
+    return samples;
+}
+
+bool NearWalkWayTaken(bool onIt, std::vector<MailWalkPoint> const& way, MailWalkPoint aim,
+                      std::uint32_t sinceProgressMs)
+{
+    return !way.empty() && (onIt || sinceProgressMs >= NearWalkWay::NO_GAIN_MS ||
+                            YardsWithoutGain(way, aim) > NearWalkWay::ROUND_YARDS);
 }
 
 bool AimOnMoltenCoreWalkway(std::uint32_t mapId, float x, float y, float z)

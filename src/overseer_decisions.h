@@ -35549,7 +35549,39 @@ std::vector<MailWalkPoint> RestOfWay(std::vector<MailWalkPoint> const& way, Mail
 // The length of a way along its corners, in yards.
 float WayYards(std::vector<MailWalkPoint> const& way);
 
-// THE WAYS TO THE SPIRE DOOR THAT WERE FOUND, one per walker.
+// THE SAME SEARCH FOR A NEAR WALK (#2063). A near walk goes in straight legs, and
+// where its way goes round a mountain they lead up the rock. Replayed over the
+// shipped tiles for one day's walks of 300 to 1,000 yards that stalled, the core's
+// search had a way for 4 of 132 and this one for 86.
+namespace NearWalkWay
+{
+// A way with a longer stretch than this that comes no nearer to the goal goes
+// round something. A straight leg does not find it, so it is walked from the start.
+constexpr float ROUND_YARDS = 50.f;
+// Any other way is walked once the walk gained nothing for this long: before the
+// stall clock (MAIL_WALK_STALL_SECONDS) ends it.
+constexpr std::uint32_t NO_GAIN_MS = 10000;
+// A raid seat that found the turn taken has the next ones for this long.
+constexpr std::int64_t SEATS_FIRST_SECONDS = 10;
+}  // namespace NearWalkWay
+
+// Is a walk from (fromX, fromY) to this aim short enough for the search: within the
+// near cap, in the plane.
+bool NearWalkSearchServes(float aimX, float aimY, float aimZ, float fromX, float fromY);
+
+// The longest stretch of a way, in yards, that comes no nearer to the aim.
+float YardsWithoutGain(std::vector<MailWalkPoint> const& way, MailWalkPoint aim);
+
+// Points at most `spacing` yards apart along a way, every corner included, for the
+// sweep for the other side's people that a straight line gets (MailWalkLineSamples).
+std::vector<MailWalkPoint> WaySamples(std::vector<MailWalkPoint> const& way, float spacing);
+
+// Does a near walk go along this way now? `onIt`: it already does.
+bool NearWalkWayTaken(bool onIt, std::vector<MailWalkPoint> const& way, MailWalkPoint aim,
+                      std::uint32_t sinceProgressMs);
+
+// THE WAYS THAT THE WIDE SEARCH FOUND, to the Spire door and for near walks, one
+// per walker.
 class SpireDoorWayBook
 {
 public:
@@ -35560,10 +35592,15 @@ public:
     // For a walker that Ahead had nothing for and the core has no whole path for:
     // `search`, when it is due. Once a second for all walkers together, so one poll
     // never pays for two, and see AGAIN_SECONDS for one walker. Empty when none was
-    // found or none is due.
+    // found or none is due. RAID SEATS GO FIRST: while one waits for its turn, a
+    // search with `raidSeat` false has none. A near walk's pause is for its own goal,
+    // so the walk to the next one does not wait for it.
     std::vector<MailWalkPoint> Search(std::string const& name, MailWalkPoint aim,
                                       std::int64_t nowSeconds,
-                                      std::function<std::vector<MailWalkPoint>()> const& search);
+                                      std::function<std::vector<MailWalkPoint>()> const& search,
+                                      bool raidSeat = true);
+    // The walker's way did not hold: it has none, as after a search that found none.
+    void Drop(std::string const& name, std::int64_t nowSeconds);
 
 private:
     struct Kept
@@ -35574,6 +35611,7 @@ private:
     };
     std::map<std::string, Kept> _kept;
     std::int64_t _lastSearch{0};
+    std::int64_t _seatWaitedAt{-NearWalkWay::SEATS_FIRST_SECONDS};
 };
 
 // Is this aim on the walkway Lothos stands on? False on any other map.
