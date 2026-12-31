@@ -12566,6 +12566,12 @@ struct CrossingWorld
     // the two above is true.
     std::uint32_t dwellLeftMs{0};
     std::uint32_t leaderWaitSeconds{0};
+    // THE TRANSPORT IS STILL BESIDE THE ONE WHO CAME OFF IT, docked or casting
+    // off, and for how long that one has been ashore. The bot AI takes a bot
+    // aboard any deck it finds under its feet, once a second and without a word
+    // in this module's log, so a passenger let go beside the hull may sail back.
+    bool transportBeside{false};
+    std::uint32_t ashoreSeconds{0};
 };
 
 struct CrossingLimits
@@ -12584,6 +12590,9 @@ struct CrossingLimits
     std::uint32_t minBoardDwellMs{0};
     float fetchPastYards{0.f};
     std::uint32_t fetchWaitSeconds{0};
+    // How long somebody ashore is held for the transport beside it to leave.
+    // Zero, the default, holds nobody.
+    std::uint32_t clearOfHullSeconds{0};
 };
 
 struct CrossingStep
@@ -34265,8 +34274,8 @@ std::string CrossTimeoutJson(std::string const& reason, bool retry, std::uint32_
 
 // THE TIME OF ONE MORE SHIP. The limit of a crossing counts the walk to the berth
 // too, and a long walk left some a few minutes at the pier: one stepped aboard and
-// was ended five seconds later. A crossing that stands at the berth or on the deck
-// when its limit is over goes on for this long at most.
+// was ended five seconds later. A crossing that stands at the berth, on the deck or
+// ashore beside it when its limit is over goes on for this long at most.
 constexpr std::int64_t CROSS_LAST_SHIP_SECONDS = 600;
 // Is a crossing that began `seconds` ago, with this limit and last read on this leg,
 // out of time?

@@ -1850,6 +1850,13 @@ constexpr uint32 CROSSING_MIN_BOARD_DWELL_MS = 15000;
 // on a deck twice that long, and the landing is surveyed ground level with it.
 constexpr float CROSSING_BOARD_REACH_YARDS = 40.0f;
 constexpr float CROSSING_WALK_OFF_REACH_YARDS = 80.0f;
+// A LONE PASSENGER ASHORE IS HELD UNTIL ITS TRANSPORT HAS LEFT. Let go on the
+// landing, a few yards from a docked hull, its own drives may walk it back onto
+// the deck, the bot AI boards it (PlayerbotAI.cpp, the transport check) and it
+// sails back. Gone is this far from the transport's own position, more than half
+// a hull; the bound is twice a stop of 60 seconds, so nobody is held for ever.
+constexpr float CROSSING_TRANSPORT_GONE_YARDS = 80.0f;
+constexpr uint32 CROSSING_CLEAR_OF_HULL_SECONDS = 120;
 // How long the hold lets a step on or off the deck run before the sweep may
 // re-take the slot. Eighty yards at run speed is under twelve seconds.
 constexpr uint32 CROSSING_STEP_WALK_SECONDS = 15;
@@ -59680,6 +59687,8 @@ private:
         uint32 crossingBerthGuardLevel{0};
         // When the crossing first aimed the member at a berth; zero until then.
         time_t crossingSince{0};
+        // When it was first read ashore at the far end; zero while it is not.
+        time_t ashoreSince{0};
         uint8 crossingSaid{255};
         time_t holdSaidAt{0};
         // A `cross-to-map` ROW'S CROSSING (see DoCrossToMap): the row it
@@ -60814,6 +60823,28 @@ private:
         }
     }
 
+    // Whether the transport a lone passenger came off still lies beside it, and
+    // since when that one is ashore (CROSSING_CLEAR_OF_HULL_SECONDS). Its clock
+    // starts again when it is a passenger again.
+    static void ReadTransportBeside(LoneCrossing& memo, CrossingRoute& route, Player* p)
+    {
+        OverseerDecisions::CrossingWorld& world = route.world;
+        bool ashore = false;
+        for (OverseerDecisions::CrossingMember const& m : route.members)
+            ashore = m.readable && !m.aboard &&
+                     (world.sameMap ? m.atLanding : m.mapId == world.destinationMap);
+        time_t const now = std::time(nullptr);
+        if (!ashore)
+            memo.ashoreSince = 0;
+        else if (!memo.ashoreSince)
+            memo.ashoreSince = now;
+        if (!ashore)
+            return;
+        world.ashoreSeconds = static_cast<uint32>(now - memo.ashoreSince);
+        MotionTransport* const live = LiveCrossingTransport(p, route.transportEntry);
+        world.transportBeside = live && p->GetExactDist2d(live) <= CROSSING_TRANSPORT_GONE_YARDS;
+    }
+
     void DriveLoneCrossing(std::string const& name)
     {
         auto const found = _loneCrossings.find(name);
@@ -60868,8 +60899,10 @@ private:
             route.world.overdue = true;
         route.world.leaderWaitSeconds =
             memo.crossingSince ? static_cast<uint32>(std::time(nullptr) - memo.crossingSince) : 0;
+        ReadTransportBeside(memo, route, p);
 
         OverseerDecisions::CrossingLimits limits;
+        limits.clearOfHullSeconds = CROSSING_CLEAR_OF_HULL_SECONDS;
         limits.berthArrivedYards = CROSSING_BERTH_ARRIVED_YARDS;
         limits.gatherYards = CROSSING_GATHER_YARDS;
         limits.minBoardDwellMs = CROSSING_MIN_BOARD_DWELL_MS;
@@ -61059,8 +61092,8 @@ private:
                                    route.landings);
                 if (fresh)
                     LOG_INFO("module.overseer",
-                             "overseer: '{}' is on map {} and still on '{}' - {}", name,
-                             destination, boat, why);
+                             "overseer: '{}' is on map {} and {} '{}' - {}", name,
+                             destination, step.leaderAboard ? "still on" : "off", boat, why);
                 break;
 
             case OverseerDecisions::CrossingAction::WalkOff:
