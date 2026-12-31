@@ -21409,6 +21409,17 @@ private:
         return false;
     }
 
+    // Open the vendor's window, the way the client does. The core's handler
+    // also stops a vendor that walks a route while a player deals with it.
+    static void OpenVendorWindow(Player* who, Creature* vendor)
+    {
+        WorldPacket raw(CMSG_LIST_INVENTORY, 8);
+        raw << vendor->GetGUID();
+        WorldPackets::Item::ListInventory listing(std::move(raw));
+        listing.Read();
+        who->GetSession()->HandleListInventoryOpcode(listing);
+    }
+
     // The vendor's price for one of the item, priced as DoBuy and the core
     // price it: BuyPrice, then floor() of the reputation discount. False when
     // its list does not carry the item for gold.
@@ -42135,13 +42146,7 @@ private:
         WorldSession* session = bot->GetSession();
         uint64 const before = bot->GetMoney();
         uint32 const carriedBefore = bot->GetItemCount(itemId, false);
-        {
-            WorldPacket raw(CMSG_LIST_INVENTORY, 8);
-            raw << vendor->GetGUID();
-            WorldPackets::Item::ListInventory listing(std::move(raw));
-            listing.Read();
-            session->HandleListInventoryOpcode(listing);
-        }
+        OpenVendorWindow(bot, vendor);
         {
             WorldPacket raw(CMSG_BUY_ITEM, 8 + 4 + 4 + 4 + 1);
             raw << vendor->GetGUID();
@@ -98233,6 +98238,11 @@ private:
             {
                 HoldAtTheMailbox(bot, check.targetName);
                 status = "applied";
+                // A sale opens no window by itself, and a vendor on its route
+                // walked away from the member that sells (wow-overseer#3731).
+                if (ev.goal == D::WalkGoal::Vendor)
+                    if (Creature* vendor = WalkCreatureInReach(bot, ev))
+                        OpenVendorWindow(bot, vendor);
                 if (ev.goal == D::WalkGoal::Mailbox)
                     LOG_INFO("module.overseer",
                              "overseer: mailbox walk {} - '{}' reached '{}' ({:.1f} yards, the "
