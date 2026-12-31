@@ -26059,6 +26059,34 @@ private:
             VMAP::ModelIgnoreFlags::Nothing);
     }
 
+    // The same two questions, ground and line, for one stride between two places of a
+    // walkway step (OverseerDecisions::WalkwayStepHoldsAlong, #2000). The ground is
+    // sampled at least twice however short the stride is, since WalkFooting measures
+    // no floor on a span under its sample length.
+    static bool WalkwayStrideHolds(Player* bot, OverseerDecisions::MailWalkPoint const& from,
+                                   OverseerDecisions::MailWalkPoint const& to, float& floor)
+    {
+        Map* map = bot->GetMap();
+        if (!map)
+            return false;
+        float const span = std::hypot(to.x - from.x, to.y - from.y);
+        OverseerDecisions::FootingWalkMesh const mesh{to.z, TRAVEL_MESH_HEADROOM_YARDS,
+                                                      TRAVEL_GROUND_SNAP_YARDS};
+        OverseerDecisions::FootingWalkResult const walked = OverseerDecisions::WalkFooting(
+            from.x, from.y, from.z, to.x, to.y,
+            {std::max(span * 0.75f, 0.1f), TRAVEL_GROUND_DROP_YARDS,
+             TRAVEL_GROUND_UPHILL_YARDS, TRAVEL_GROUND_RISE_YARDS},
+            [bot](float x, float y, float look, float& out, bool& lethal)
+            { return SurfaceAt(bot, x, y, look, out, &lethal); },
+            &mesh);
+        floor = walked.footing;
+        float const eye = bot->GetCollisionHeight();
+        return walked.holds && std::fabs(floor - to.z) <= TRAVEL_GROUND_SNAP_YARDS &&
+               map->isInLineOfSight(from.x, from.y, from.z + eye, to.x, to.y, floor + eye,
+                                    bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
+                                    VMAP::ModelIgnoreFlags::Nothing);
+    }
+
     // IS THERE ANY DIRECTION OUT OF WHERE THIS CHARACTER STANDS (#262)?
     //
     // The same two questions every travel step is asked, GroundHolds and
@@ -26467,7 +26495,9 @@ private:
         // somewhere else. The long step stays short near a sliver and does not
         // cut a bend. It is taken only when the stock path the mover will build
         // reaches it and its ground and line hold; otherwise the short step is
-        // asked the same ground and line questions, as before.
+        // asked the same ground and line questions, as before. A straight line that
+        // does not hold is asked again in short strides, over it and round the way's
+        // bends (WalkwayHeldStep, #2000).
         //
         // Detour's corridor is only one opinion about the world. A navmesh
         // waypoint can still be outside collision ground or behind solid
@@ -26528,6 +26558,11 @@ private:
     // path reaches that far and ground and line hold, else W::STEP_YARDS asked the
     // same of ground and line. False when neither holds; `refused` comes back with the
     // short step and the question that refused it (#2000).
+    //
+    // A STEP WHOSE STRAIGHT LINE IS REFUSED IS ASKED ALONG THE GROUND (#2000), see
+    // OverseerDecisions::WalkwayStepHoldsAlong: over the straight line, then round the
+    // way's bends. The second only where the mover's own path reaches the step's end,
+    // for that path goes round the bend and a line drawn straight would not.
     static bool WalkwayHeldStep(Player* bot,
                                 std::vector<OverseerDecisions::MailWalkPoint> const& points,
                                 float& stepYards, OverseerDecisions::FirstLegPick& pick,
@@ -26550,6 +26585,21 @@ private:
                                    NothingInTheWay(bot, pick.point.x, pick.point.y, footing);
             held = OverseerDecisions::WalkwayStepHasPhysicalSupport(
                 groundHolds, clearPath, pick.point.z, footing, TRAVEL_GROUND_SNAP_YARDS);
+            if (!held && moverReaches)
+            {
+                std::vector<OverseerDecisions::MailWalkPoint> way = points;
+                way.front() = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+                auto const stride = [bot](OverseerDecisions::MailWalkPoint const& from,
+                                          OverseerDecisions::MailWalkPoint const& to,
+                                          float& floor)
+                { return WalkwayStrideHolds(bot, from, to, floor); };
+                held = OverseerDecisions::WalkwayStepHoldsAlong(way, stepYards, pick.point, false,
+                                                                footing, stride) ||
+                       ((longStep ||
+                         StockPathWalks(bot, pick.point.x, pick.point.y, pick.point.z)) &&
+                        OverseerDecisions::WalkwayStepHoldsAlong(way, stepYards, pick.point, true,
+                                                                 footing, stride));
+            }
             if (held || !longStep)
                 break;
             stepYards = W::STEP_YARDS;

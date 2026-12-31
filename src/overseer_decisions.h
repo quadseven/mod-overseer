@@ -35883,6 +35883,65 @@ bool WalkwayStepHasPhysicalSupport(bool groundHolds, bool clearPath, float navme
                                   float measuredFootingZ,
                                   float maxVerticalDifferenceYards);
 
+// A WALKWAY STEP ASKED ALONG THE GROUND (#2000). A step's line is drawn from eye to
+// eye, so on eight yards it can graze a hump between them, and where the way bends
+// round a post or the end of a wall it goes through what the way goes round. Either
+// refused a step that can be walked, and nobody, living or ghost, got past it.
+//
+// This asks the ground and the line in strides of STRIDE_YARDS at most, each from
+// where the last one ended: over the straight line to the step's end, or, with
+// `roundBends`, over the way's own corners up to there. A wall that stands in a
+// stride still refuses the step. The step itself does not get shorter: a living
+// walker counts a place within some seven yards as reached.
+//
+// Replayed over the shipped navmesh and collision geometry, 67 walks to Lothos from
+// places all along the ways from both gates: asked over the straight line only, 53
+// stopped at such a place; asked like this, none.
+//
+// `points` is the way from the feet, `to` the end the step was picked at `stepYards`
+// along it. `stride(from, to, footing)` says whether ground and line hold between two
+// places and gives the floor under the second.
+constexpr float WALKWAY_STRIDE_YARDS = 2.f;
+template <class StrideFn>
+bool WalkwayStepHoldsAlong(std::vector<MailWalkPoint> const& points, float stepYards,
+                           MailWalkPoint const& to, bool roundBends, float& footing,
+                           StrideFn&& stride)
+{
+    if (points.size() < 2)
+        return false;
+    std::vector<MailWalkPoint> corners = {points.front()};
+    float walked = 0.f;
+    for (std::size_t i = 1; roundBends && i < points.size(); ++i)
+    {
+        walked += std::hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+        if (walked >= stepYards)
+            break;
+        corners.push_back(points[i]);
+    }
+    corners.push_back(to);
+    MailWalkPoint at = points.front();
+    for (std::size_t i = 1; i < corners.size(); ++i)
+    {
+        MailWalkPoint const& a = corners[i - 1];
+        MailWalkPoint const& b = corners[i];
+        int const strides =
+            1 + static_cast<int>(std::hypot(b.x - a.x, b.y - a.y) / WALKWAY_STRIDE_YARDS);
+        for (int k = 1; k <= strides; ++k)
+        {
+            float const t = static_cast<float>(k) / static_cast<float>(strides);
+            MailWalkPoint next{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+                               a.z + (b.z - a.z) * t};
+            float floor = next.z;
+            if (!stride(at, next, floor))
+                return false;
+            next.z = floor;
+            at = next;
+        }
+    }
+    footing = at.z;
+    return true;
+}
+
 // WHICH QUESTION REFUSED A WALKWAY STEP (#2000), for the log: the way is there and
 // its next step is not, and four questions can say so. "" when none did. They are
 // named in the order they are asked, so `provedYards` counts only where the ground

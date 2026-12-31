@@ -80,6 +80,23 @@ int main()
           Has(leg, "if (held || !longStep)\n                break;\n            stepYards = W::STEP_YARDS;") &&
               Has(Between(leg, "if (!held)\n        {", "step = WorldPosition("),
                   "return MoltenCoreWalkwayLegResult::Refused;"));
+    // A refused straight line is asked again along the ground, and round a bend only
+    // where the mover's own path goes there (#2000).
+    std::string const again = Between(leg, "if (!held && moverReaches)", "if (held || !longStep)");
+    std::string::size_type const straight = again.find("pick.point, false,");
+    std::string::size_type const mover =
+        again.find("StockPathWalks(bot, pick.point.x, pick.point.y, pick.point.z)) &&");
+    std::string::size_type const round = again.find("pick.point, true,");
+    Check("the straight line first, then the mover's path, then the bends",
+          straight < mover && mover < round && round != std::string::npos);
+    std::string const stride =
+        Between(source, "static bool WalkwayStrideHolds(", "IS THERE ANY DIRECTION OUT");
+    Check("a stride asks the ground and the line from where it starts",
+          Has(stride, "from.x, from.y, from.z, to.x, to.y,") &&
+              Has(stride, "return walked.holds &&") &&
+              Has(stride, "map->isInLineOfSight(from.x, from.y, from.z + eye, to.x, to.y, floor + eye,") &&
+              Has(stride, "LINEOFSIGHT_ALL_CHECKS") &&
+              Has(stride, "SurfaceAt(bot, x, y, look, out, &lethal)"));
     Check("the eight-yard step is no longer the only length",
           !Has(leg, "points, W::STEP_YARDS, TRAVEL_FIRST_LEG_STRIDE_YARDS"));
 
