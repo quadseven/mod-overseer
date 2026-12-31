@@ -38651,6 +38651,13 @@ private:
 
             if (accepted)
             {
+                // The arming clears the text of the tank who leads, and of nobody
+                // else, and the same words can be back before the raid's next poll.
+                // So the text is read here too (RaidTriesSpentSaid).
+                auto const raidRun = onRaidDoorMap ? _raidRuns.find(subject.family) : _raidRuns.end();
+                if (raidRun != _raidRuns.end())
+                    OverseerDecisions::RaidTriesSpentSaid({{name, DungeonBrainStopReason(bot)}},
+                                                          raidRun->second.seenWithoutSpentWords);
                 // SAID ONCE PER ISSUE, and an issue happens once per stay. This
                 // is the line the issue asks for by name. "Accepted" is all it
                 // may claim: DcOnAction returned true, which for the elected
@@ -63540,6 +63547,9 @@ private:
         // the order ended on that, carried across the release like the quorum's.
         time_t triesSpentSince{0};
         bool triesSpentEnded{false};
+        // Whom this order saw inside without those words, so that an earlier
+        // raid's do not count; carried across the release too.
+        std::set<std::string> seenWithoutSpentWords;
         // CLEAR's stall ladder: the head's position mark, the ratchet on it,
         // when the raid last credited a boss or moved, and the regroups spent
         // since that progress. Reset on every entry to CLEAR.
@@ -64874,20 +64884,19 @@ private:
     }
 
     // The dungeon module's words that a raid's tries are spent, from whoever inside
-    // it led by; empty when nobody carries them (RaidStopIsTriesSpent).
-    static std::string RaidTriesSpentWords(Group* group, OverseerDecisions::RaidDoor const* door)
+    // it led by; empty when nobody's words count (RaidTriesSpentSaid).
+    static std::string RaidTriesSpentWords(Group* group, OverseerDecisions::RaidDoor const* door,
+                                           RaidRunState& run)
     {
+        std::vector<std::pair<std::string, std::string>> said;
         for (GroupReference* ref = group && door ? group->GetFirstMember() : nullptr; ref;
              ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || !member->IsInWorld() || member->GetMapId() != door->insideMapId)
-                continue;
-            std::string const reason = DungeonBrainStopReason(member);
-            if (OverseerDecisions::RaidStopIsTriesSpent(reason))
-                return reason;
+            if (member && member->IsInWorld() && member->GetMapId() == door->insideMapId)
+                said.emplace_back(member->GetName(), DungeonBrainStopReason(member));
         }
-        return std::string();
+        return OverseerDecisions::RaidTriesSpentSaid(said, run.seenWithoutSpentWords);
     }
 
     // ARM A RAID'S STOPPED CLEARING AGAIN (RaidClearRearmNext). The stop text is
@@ -65885,6 +65894,7 @@ private:
             {
                 run.quorumEnded = false;  // the order is gone; a new one starts clean
                 run.triesSpentEnded = false;
+                run.seenWithoutSpentWords.clear();
             }
             facts.triesSpentEnded = run.triesSpentEnded;
             facts.seatsTotal = unsigned(seats.size());
@@ -66313,7 +66323,7 @@ private:
                     RaidClearStall(roster.family, run, head, door, anyBusy, bossesDone);
                 facts.stallRegroup = stall == OverseerDecisions::RaidClearStallAction::Regroup;
                 OverseerDecisions::RaidTriesSpentFacts spent;
-                spent.stopReason = RaidTriesSpentWords(group, door);
+                spent.stopReason = RaidTriesSpentWords(group, door, run);
                 spent.insideCombat = facts.insideCombat;
                 spent.advancedAt = run.clearAdvancedAt;
                 spent.since = run.triesSpentSince;
@@ -66404,7 +66414,7 @@ private:
                 run.triesSpentEnded = true;
                 LOG_WARN("module.overseer",
                          "overseer: raid run for family '{}' ends the order - {}",
-                         roster.family, RaidTriesSpentWords(group, door));
+                         roster.family, RaidTriesSpentWords(group, door, run));
             }
 
             if (step.release)
@@ -66429,9 +66439,11 @@ private:
                     uint32_t const lastWipeMap = run.lastWipeMap;
                     bool const quorumEnded = run.quorumEnded;
                     bool const triesSpentEnded = run.triesSpentEnded;
+                    std::set<std::string> const seenWithoutSpentWords = run.seenWithoutSpentWords;
                     run = RaidRunState();
                     run.quorumEnded = quorumEnded;
                     run.triesSpentEnded = triesSpentEnded;
+                    run.seenWithoutSpentWords = seenWithoutSpentWords;
                     run.wipes = wipes;
                     run.lastWipeAt = lastWipeAt;
                     run.lastWipeMap = lastWipeMap;
