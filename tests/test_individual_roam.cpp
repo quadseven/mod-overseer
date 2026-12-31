@@ -218,6 +218,41 @@ int main()
               "trade and quest jobs do not re-link, so it keeps roaming");
     }
 
+    // --- a raid keeps its people (#2079) ----------------------------------------
+    // A raider of another family than the head's: its own family is on no raid
+    // job, so nothing but the raid itself can say that it is not free.
+    {
+        auto f = Roaming();
+        f.inRaidRun = RaidRunKeepsItsPeople(RaidRunPhase::Recover);
+        Check(!f.familyLinked, "its own family is on no job");
+        Check(IndividualRoamRefusal(f) == RoamRefusal::RaidRun,
+              "a raider outside between the wipe and the return does not roam");
+        // Sick: it stands up at the healer and is held there first.
+        Check(IndividualRoamStep(false, IndividualRoams(f), /*ownedElsewhere*/ true) ==
+                  RoamStep::Leave,
+              "a sick raider in its hold after the revival is left alone");
+        Check(IndividualRoamStep(false, IndividualRoams(f), false) == RoamStep::Leave,
+              "and is not let go when the hold ends, nor is one who is not sick");
+        Check(IndividualRoamStep(true, IndividualRoams(f), false) == RoamStep::TakeBack,
+              "a raider who roams already is called back");
+        Check(std::string(RoamRefusalName(RoamRefusal::RaidRun)) == "its raid is on a run",
+              "the refusal has a name");
+        Check(RoamRefusalIsSaid(RoamRefusal::RaidRun), "and is said once when it changes");
+
+        f.zoneHasBand = false;
+        Check(IndividualRoamRefusal(f) == RoamRefusal::RaidRun,
+              "the raid is named before the band, inside as outside");
+
+        for (RaidRunPhase const phase :
+             {RaidRunPhase::Form, RaidRunPhase::Assemble, RaidRunPhase::Restage,
+              RaidRunPhase::Enter, RaidRunPhase::Hold, RaidRunPhase::Clear, RaidRunPhase::Recover})
+            Check(RaidRunKeepsItsPeople(phase), "a raid on a run keeps its people in every phase");
+        Check(!RaidRunKeepsItsPeople(RaidRunPhase::Idle), "a raid whose order ended does not");
+        f = Roaming();
+        f.inRaidRun = RaidRunKeepsItsPeople(RaidRunPhase::Idle);
+        Check(IndividualRoams(f), "so its people roam again");
+    }
+
     // --- the death limit -------------------------------------------------------
     RoamDeathLimits const limits;
     Check(limits.deaths == 3, "the limit is three deaths");

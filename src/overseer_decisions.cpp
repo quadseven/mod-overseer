@@ -9605,6 +9605,8 @@ RoamRefusal IndividualRoamRefusal(IndividualRoamFacts const& facts)
         return RoamRefusal::SwitchOff;
     if (facts.leadsItsParty)
         return RoamRefusal::Leader;
+    if (facts.inRaidRun)
+        return RoamRefusal::RaidRun;
     if (facts.familyLinked)
         return RoamRefusal::FamilyLinked;
     if (facts.onTownRun)
@@ -9633,6 +9635,8 @@ char const* RoamRefusalName(RoamRefusal refusal)
             return "switch off";
         case RoamRefusal::Leader:
             return "leads its party";
+        case RoamRefusal::RaidRun:
+            return "its raid is on a run";
         case RoamRefusal::FamilyLinked:
             return "family linked";
         case RoamRefusal::OnTownRun:
@@ -19800,6 +19804,11 @@ char const* RaidPullBossName(unsigned bossesDone)
     if (bossesDone == 9)
         return "Ragnaros";
     return "";
+}
+
+bool RaidRunKeepsItsPeople(RaidRunPhase phase)
+{
+    return phase != RaidRunPhase::Idle;
 }
 
 bool RaidGhostMayBeWalked(long ghostSeconds)

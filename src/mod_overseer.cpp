@@ -33336,6 +33336,19 @@ private:
         return false;
     }
 
+    // IS THIS MEMBER SEATED IN A RAID THAT IS ON A RUN (#2079)? By its own
+    // family's run, or, for a raider of another family, whom the phase book does
+    // not name, by the run of the raid group's leader.
+    bool InARaidRun(Player* bot, std::string const& name) const
+    {
+        auto phase = _raidRunPhaseByMember.find(name);
+        Group* const group = bot->GetGroup();
+        if (phase == _raidRunPhaseByMember.end() && group && group->isRaidGroup())
+            phase = _raidRunPhaseByMember.find(group->GetLeaderName());
+        return phase != _raidRunPhaseByMember.end() &&
+               OverseerDecisions::RaidRunKeepsItsPeople(phase->second);
+    }
+
     // WHICH FAMILIES ARE LINKED THIS POLL, for the roam grant (#1518): the
     // three re-link facts of #1519, read for the whole family the way
     // RefreshIndividualErrands reads them, so a dungeon or raid job on one
@@ -33476,6 +33489,7 @@ private:
             facts.enabled = enabled;
             facts.leadsItsParty = LeadsItsParty(bot);
             facts.familyLinked = links.LinkedFor(name);
+            facts.inRaidRun = InARaidRun(bot, name);
             // The column as this poll read it, or an aim claimed since.
             auto const aim = aims.find(name);
             facts.ownAim = aim != aims.end() ? aim->second : _travelAims.TargetFor(name);

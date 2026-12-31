@@ -166,6 +166,14 @@ int main()
     Check(Has(refresh, "facts.leadsItsParty = LeadsItsParty(bot);"), "the leader is read");
     Check(Has(refresh, "facts.familyLinked = links.LinkedFor(name);"),
           "the family's link is read");
+    Check(Has(refresh, "facts.inRaidRun = InARaidRun(bot, name);") &&
+              Before(refresh, "facts.inRaidRun =", "OverseerDecisions::IndividualRoams(facts)"),
+          "the raid the member is seated in is read before the rule is asked (#2079)");
+    std::string const raid = Body(text, "    bool InARaidRun(");
+    Check(Has(raid, "_raidRunPhaseByMember.find(name)") && Has(raid, "group->isRaidGroup()") &&
+              Has(raid, "_raidRunPhaseByMember.find(group->GetLeaderName())") &&
+              Has(raid, "OverseerDecisions::RaidRunKeepsItsPeople("),
+          "by its own family's run, and by its raid's head for a raider of another family");
     Check(Has(refresh, "facts.onTownRun = links.TownRunFor(name, leader ? leader->GetName() : "
                        "std::string());"),
           "a town run is the member's own job or its leader's");
