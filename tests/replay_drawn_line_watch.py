@@ -30,7 +30,14 @@ struct Spline {
     bool isFalling() const { return falling; }
     int _currentSplineIdx() const { return index; }
     Spline const& _Spline() const { return *this; }
-    Point getPoint(int i) const { return points[i]; }
+    int first() const { return 0; }
+    int last() const { return 3; }
+    mutable bool outside = false;
+    Point getPoint(int i) const
+    {
+        outside = outside || i < first() || i > last();
+        return points[i < 0 ? 0 : i > 3 ? 3 : i];
+    }
 };
 
 int failures = 0;
@@ -70,7 +77,17 @@ int main()
     s.index = 1;
     s.points[2] = {0, 100, 0};
     Check(!LongLeg(s, false, MINUTE, last), "100 yards are still quiet");
-    Check(last == 0, "a quiet look keeps no time");
+    for (int index : {-1, 3, 4})
+    {
+        s.index = index;
+        Check(!LongLeg(s, false, MINUTE, last) && !s.outside, "a leg outside the spline is never read");
+    }
+    s.index = 2;
+    s.points[3] = {0, 900, 0};
+    Check(LongLeg(s, false, MINUTE, last).has_value() && !s.outside, "the last leg is still seen");
+    last = 0;
+    s.points[3] = {0, 110, 0};
+    Check(!LongLeg(s, false, MINUTE, last) && last == 0, "a quiet look keeps no time");
     return failures ? 1 : 0;
 }
 """
