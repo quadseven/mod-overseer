@@ -23159,6 +23159,15 @@ void RaidGhostWalkSeen(RaidGhostWalk& walk, float x, float y, float z, std::time
 void RaidGhostWalkBegins(RaidGhostWalk& walk, std::time_t now);
 bool RaidGhostWalkGoesOn(RaidGhostWalk const& walk, std::time_t now);
 
+// WHOSE GHOST IS KEPT FROM THE SPIRIT HEALER. The ordinary revival takes a ghost
+// to the healer 48 seconds after its release, which costs it Resurrection
+// Sickness and the walk to the door is longer than that. A raid keeps every
+// ghost of its own while the run walks it, not only the family's five, and
+// keeps one released while the others still fight, because a wipe a minute
+// later walks it too. Past the ghost's window, or once the fight inside is won,
+// the ordinary revival has it again.
+bool RaidKeepsGhostFromHealer(bool walkGoesOn, bool runBack, bool clearing, bool insideCombat);
+
 // CLEAR'S STALL LADDER. A raid that has credited no boss and not moved its head
 // for DUNGEON_CLEAR_STALL_SECONDS (the dungeon watchdog's own window and yards,
 // with the same bounded busy hold) is regrouped: back to HOLD with the brain
@@ -23189,6 +23198,42 @@ enum class RaidRunPhase : std::uint8_t
     Clear,     // the dungeon brain is armed on the head and the raid clears (#640)
     Recover,   // a wipe, or the head outside: release, run back, walk in (#640)
 };
+
+// A PARTY WAIT DOES NOT END A RAID'S CLEARING. The dungeon module switches
+// itself off when the party was not ready for 180 seconds, and a raid's `dc on`
+// is issued once per stay, so forty living members stood stopped until the
+// stall ladder regrouped them, twenty minutes later. In CLEAR the brain is armed
+// again a minute after the stop was first seen, as a family's run and a guild
+// run already are, and after every later stop too: arming starts the module's
+// wait afresh, and the stall ladder above goes on counting beside it. Asked of
+// the step this poll decided, so HOLD, RECOVER, a regroup and the end of the
+// raid are never overruled.
+constexpr std::time_t RAID_CLEAR_REARM_SECONDS = 60;
+
+struct RaidClearRearmFacts
+{
+    RaidRunPhase was{};      // before this poll's step
+    RaidRunPhase next{};     // after it
+    bool armClear{false};    // RaidRunStep::armClear
+    bool headAlive{false};
+    std::string stopReason;  // the module's own words, empty while it runs
+    std::time_t stopSeenAt{0};
+    std::time_t now{0};
+};
+
+enum class RaidClearRearmStep : std::uint8_t
+{
+    None,   // nothing to arm, or not ours to arm
+    Wait,   // stopped on a party wait, the minute is not over
+    Rearm,  // ask the raid's members for `dc ensure`
+};
+
+RaidClearRearmStep RaidClearRearmNext(RaidClearRearmFacts const& facts);
+
+// Whether a member's stop text is the party wait. Asked of every member, not of
+// the first one with any text: the head can carry the words of an older stop of
+// another kind while the tank the module elected carries the wait.
+bool RaidStopIsPartyWait(std::string const& stopReason);
 
 char const* RaidRunPhaseName(RaidRunPhase phase);
 

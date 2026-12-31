@@ -19822,6 +19822,11 @@ bool RaidGhostWalkGoesOn(RaidGhostWalk const& walk, std::time_t now)
            now - walk.markedAt < RAID_GHOST_WALK_IDLE_SECONDS;
 }
 
+bool RaidKeepsGhostFromHealer(bool walkGoesOn, bool runBack, bool clearing, bool insideCombat)
+{
+    return walkGoesOn && (runBack || (clearing && insideCombat));
+}
+
 RaidClearStallAction RaidClearStallDecision(bool stalled, unsigned regroupsSinceProgress,
                                             unsigned maximumRegroups)
 {
@@ -19829,6 +19834,22 @@ RaidClearStallAction RaidClearStallDecision(bool stalled, unsigned regroupsSince
         return RaidClearStallAction::Nothing;
     return regroupsSinceProgress < maximumRegroups ? RaidClearStallAction::Regroup
                                                    : RaidClearStallAction::Skip;
+}
+
+bool RaidStopIsPartyWait(std::string const& stopReason)
+{
+    return DungeonClearWaitStopRearms(stopReason, 0, 1);
+}
+
+RaidClearRearmStep RaidClearRearmNext(RaidClearRearmFacts const& facts)
+{
+    if (facts.was != RaidRunPhase::Clear || facts.next != RaidRunPhase::Clear ||
+        !facts.armClear || !facts.headAlive || !RaidStopIsPartyWait(facts.stopReason))
+        return RaidClearRearmStep::None;
+    if (facts.stopSeenAt == 0 || facts.now < facts.stopSeenAt ||
+        facts.now - facts.stopSeenAt < RAID_CLEAR_REARM_SECONDS)
+        return RaidClearRearmStep::Wait;
+    return RaidClearRearmStep::Rearm;
 }
 
 namespace
@@ -19959,10 +19980,19 @@ RaidRunStep StepRaidRunRecover(RaidRunPhase current, RaidRunFacts const& facts)
     // (#1165). The sickness comes from the spirit healer, who revives a member
     // alive at the graveyard outside, so this is read whether or not corpses
     // are still inside: by the time anybody is sick, usually none are.
+    //
+    // THE GHOSTS WALK ON. One sick member used to end the walk of thirty-nine
+    // ghosts, which left them to the spirit healer and made all forty sick. A
+    // ghost carries no sickness and nothing on its way harms it, so it goes to
+    // the door and waits there; nobody is knocked in until the sickness ends.
     if (facts.wipes >= 1 && facts.membersSick)
     {
-        step.runBack = false;
-        step.why = "members still carry Resurrection Sickness; waiting it out before the run-back";
+        step.runBack = facts.headStreaming && facts.ghosts > 0;
+        step.why = step.runBack
+                       ? "members still carry Resurrection Sickness; the ghosts walk to the "
+                         "door and wait there"
+                       : "members still carry Resurrection Sickness; waiting it out before "
+                         "the run-back";
         return step;
     }
 

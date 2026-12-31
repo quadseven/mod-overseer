@@ -62938,6 +62938,11 @@ private:
         time_t clearAdvancedAt{0};
         unsigned regroupsSinceProgress{0};
         bool loggedBusyCeiling{false};
+        // When the dungeon module's party-wait stop was first seen, 0 while the
+        // brain runs (RaidClearRearmNext).
+        time_t clearStopSeenAt{0};
+        // An old stop text that an accepted arming left standing, said once.
+        bool clearOldStopSaid{false};
         // HOLD's preparation is said once per stay in HOLD.
         bool preparedSaid{false};
         // How many ghosts the run-back walked on the last poll, so the line is
@@ -63996,6 +64001,31 @@ private:
         return released;
     }
 
+    // NAME THE GHOSTS THE HEALER LEAVES ALONE (RaidKeepsGhostFromHealer), every
+    // seat's and not only the family's: the stuck-revival drive reads the same
+    // list for all of them, and one seat it raises sick holds up the whole raid.
+    void KeepRaidGhosts(Group* group, OverseerDecisions::RaidDoor const* door,
+                        OverseerDecisions::RaidRunStep const& step, bool insideCombat)
+    {
+        bool const clearing = step.phase == OverseerDecisions::RaidRunPhase::Clear;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || !member->IsInWorld() || !RaidGhostOf(member, door))
+                continue;
+            auto const since = _raidGhostSince.find(member->GetName());
+            // A ghost without a clock is not kept: nothing would ever end it. This
+            // poll's facts gave every seat's ghost one; a corpse released after
+            // them has its own by the next poll, long before the healer's turn.
+            bool const goesOn =
+                since != _raidGhostSince.end() &&
+                OverseerDecisions::RaidGhostWalkGoesOn(since->second, std::time(nullptr));
+            if (OverseerDecisions::RaidKeepsGhostFromHealer(goesOn, step.runBack, clearing,
+                                                            insideCombat))
+                _raidRunBackGhosts.insert(member->GetName());
+        }
+    }
+
     // WALK EVERY GHOST OF THE RAID BACK TO THE DOOR (#640).
     //
     // A ghost has no travel drive: mod-playerbots runs a dead character on its
@@ -64015,11 +64045,9 @@ private:
     // (ReturnRaidStayLeases). `follow` is left: a ghost following a ghost head
     // walks the same way.
     //
-    // Roster ghosts are named in _raidRunBackGhosts so the stuck-revival drive
-    // stands down for them instead of raising them at the graveyard. Returns how
+    // KeepRaidGhosts holds the stuck-revival drive off them meanwhile. Returns how
     // many ghosts are being walked.
     unsigned WalkRaidGhostsBack(Group* group, OverseerDecisions::RaidDoor const* door,
-                                std::set<std::string> const& rosterNames,
                                 std::set<std::string>& walked)
     {
         AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(door->entryTriggerId);
@@ -64043,8 +64071,6 @@ private:
             }
             ++walking;
             walked.insert(name);
-            if (rosterNames.count(name))
-                _raidRunBackGhosts.insert(name);
             // In the door: the knock takes it from here.
             if (member->IsInAreaTriggerRadius(trigger))
                 continue;
@@ -64226,6 +64252,94 @@ private:
                  skipped ? "accepted" : "REFUSED or unavailable; the dungeon module's log "
                                         "says why under 'DC command refused'");
         return action;
+    }
+
+    // ARM A RAID'S STOPPED CLEARING AGAIN (RaidClearRearmNext). The stop text is
+    // on the context of whoever the dungeon module elected, which need not be
+    // the head nor one of the family, so every member inside is read, and
+    // whoever carries the party wait is asked beside the family.
+    //
+    // THE VERB IS THE IDEMPOTENT ONE. A member who led earlier can still carry
+    // the text of an old stop while the raid clears under another leader, and a
+    // plain `dc on` would reset that running clear once a minute. `dc ensure`
+    // touches nothing that is on. An accepted arming clears the leader's text,
+    // so a text that is still there afterwards was an old one, said once.
+    void RearmStoppedRaidClear(OverseerDecisions::FamilyRoster const& roster, RaidRunState& run,
+                               Group* group, Player* head,
+                               OverseerDecisions::RaidDoor const* door,
+                               OverseerDecisions::RaidRunPhase was,
+                               OverseerDecisions::RaidRunStep const& step)
+    {
+        OverseerDecisions::RaidClearRearmFacts facts;
+        facts.was = was;
+        facts.next = step.phase;
+        facts.armClear = step.armClear;
+        facts.headAlive = head && head->IsInWorld() && head->IsAlive();
+        std::vector<Player*> stopped;
+        for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref;
+             ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member || !member->IsInWorld() || member->GetMapId() != door->insideMapId)
+                continue;
+            std::string const reason = DungeonBrainStopReason(member);
+            if (!OverseerDecisions::RaidStopIsPartyWait(reason))
+                continue;
+            if (stopped.empty())
+                facts.stopReason = reason;
+            stopped.push_back(member);
+        }
+        facts.stopSeenAt = run.clearStopSeenAt;
+        facts.now = std::time(nullptr);
+        OverseerDecisions::RaidClearRearmStep const next =
+            OverseerDecisions::RaidClearRearmNext(facts);
+        if (next == OverseerDecisions::RaidClearRearmStep::None)
+            run.clearOldStopSaid = false;
+        if (next == OverseerDecisions::RaidClearRearmStep::Wait && run.clearStopSeenAt)
+            return;
+        // The first sight of a stop starts the minute; anything else ends it.
+        run.clearStopSeenAt =
+            next == OverseerDecisions::RaidClearRearmStep::Wait ? facts.now : 0;
+        if (next != OverseerDecisions::RaidClearRearmStep::Rearm)
+            return;
+
+        std::set<Player*> asked(stopped.begin(), stopped.end());
+        for (OverseerDecisions::FamilyMember const& entry : roster.members)
+            if (Player* member = ObjectAccessor::FindPlayerByName(entry.name))
+                asked.insert(member);
+        bool refused = false;
+        for (Player* member : asked)
+        {
+            PlayerbotAI* ai = SteerableAI(member);
+            if (!ai || !member->IsAlive() || member->GetMapId() != door->insideMapId)
+                continue;
+            Player* issuer = AuthorizedDcIssuer(member);
+            if (!issuer || !ai->DoSpecificAction(OverseerDecisions::GUILD_RUN_REARM_VERB,
+                                                 Event("dc", door->clearWing, issuer), true))
+                refused = true;
+        }
+        bool armed = false;
+        for (Player* member : stopped)
+            armed = armed || DungeonBrainStopReason(member).empty();
+        if (!refused && !armed)
+        {
+            if (!run.clearOldStopSaid)
+                LOG_INFO("module.overseer",
+                         "overseer: raid run for family '{}' - '{}' still carries a party-wait "
+                         "stop after '{}' was accepted: an old text, or the dungeon module "
+                         "leads by somebody else; said once",
+                         roster.family, stopped.front()->GetName(),
+                         OverseerDecisions::GUILD_RUN_REARM_VERB);
+            run.clearOldStopSaid = true;
+            return;
+        }
+        LOG_WARN("module.overseer",
+                 "overseer: raid run for family '{}' stopped on a party wait, '{}' for the raid "
+                 "{}: {}",
+                 roster.family, OverseerDecisions::GUILD_RUN_REARM_VERB,
+                 refused ? "was REFUSED or unavailable and is asked again in a minute"
+                         : "arms the dungeon module again",
+                 OverseerDecisions::DungeonModuleStopWords(facts.stopReason));
     }
 
     // THE RAID TIMELINE (#640, in #617's table): what this run looks like to a
@@ -65746,6 +65860,8 @@ private:
             if (step.standDown && was == RaidRunPhase::Clear)
                 StandDownRaidBrain(roster, head, step.why);
 
+            RearmStoppedRaidClear(roster, run, group, head, door, was, step);
+
             if (step.releaseDead && group && group->isRaidGroup())
             {
                 unsigned const released = ReleaseRaidDead(group, door);
@@ -65783,13 +65899,12 @@ private:
                 }
             }
 
+            if (group && group->isRaidGroup())
+                KeepRaidGhosts(group, door, step, facts.insideCombat);
+
             if (step.runBack && group && group->isRaidGroup() && facts.headStreaming)
             {
-                std::set<std::string> rosterNames;
-                for (OverseerDecisions::FamilyMember const& member : roster.members)
-                    rosterNames.insert(member.name);
-                unsigned const walking =
-                    WalkRaidGhostsBack(group, door, rosterNames, ghostsWalked);
+                unsigned const walking = WalkRaidGhostsBack(group, door, ghostsWalked);
                 if (walking != run.runBackWalking)
                 {
                     LOG_INFO("module.overseer",
