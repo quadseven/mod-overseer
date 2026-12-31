@@ -192,6 +192,148 @@ void StockPath()
           !WalkwayStockPathWalks(true, -7690.f, -1080.f, 218.f, -7697.3f, -1084.5f, 218.7f));
 }
 
+// A step past a bend goes through what the bend goes round (#2000). The corners, the
+// posts and the feet are the way's and the map's own over the Molten Core door; a post is
+// the edge the line meets, seen from above.
+struct Edge
+{
+    float ax, ay, bx, by;
+};
+
+bool Crosses(MailWalkPoint const& from, MailWalkPoint const& to, Edge const& e)
+{
+    auto const side = [](float ax, float ay, float bx, float by, float x, float y)
+    { return (bx - ax) * (y - ay) - (by - ay) * (x - ax); };
+    return side(from.x, from.y, to.x, to.y, e.ax, e.ay) *
+                   side(from.x, from.y, to.x, to.y, e.bx, e.by) < 0.f &&
+           side(e.ax, e.ay, e.bx, e.by, from.x, from.y) *
+                   side(e.ax, e.ay, e.bx, e.by, to.x, to.y) < 0.f;
+}
+
+// The eight-yard step from `way.front()`, asked in strides against `walls`.
+bool HoldsAlong(std::vector<MailWalkPoint> const& way, std::vector<Edge> const& walls,
+                bool roundBends, MailWalkPoint& to, float* longest = nullptr)
+{
+    to = OverseerDecisions::PickFirstLegWaypoint(way, W::STEP_YARDS, 5.f, 10.f).point;
+    float footing = 0.f;
+    bool const holds = OverseerDecisions::WalkwayStepHoldsAlong(
+        way, W::STEP_YARDS, to, roundBends, footing,
+        [&](MailWalkPoint const& a, MailWalkPoint const& b, float& floor)
+        {
+            if (longest)
+                *longest = std::fmax(*longest, Planar(a.x, a.y, b.x, b.y));
+            floor = b.z - 0.25f;
+            for (Edge const& wall : walls)
+                if (Crosses(a, b, wall))
+                    return false;
+            return true;
+        });
+    Check("the footing is the floor under the step's end",
+          !holds || std::fabs(footing - (to.z - 0.25f)) < 0.01f);
+    return holds;
+}
+
+void AStepThatIsWalked()
+{
+    using OverseerDecisions::WalkwayWalkedStepYards;
+    auto const endOf = [](std::vector<MailWalkPoint> const& way, float yards)
+    {
+        auto const to = OverseerDecisions::PickFirstLegWaypoint(way, yards, 5.f, 10.f).point;
+        return Planar(way.front().x, way.front().y, to.x, to.y);
+    };
+    std::vector<MailWalkPoint> const straight = {{0.f, 0.f, 0.f}, {30.f, 0.f, 0.f}};
+    Check("a straight step keeps its length",
+          WalkwayWalkedStepYards(straight, 8.f, 5.f, 10.f) == 8.f &&
+              WalkwayWalkedStepYards(straight, 23.f, 5.f, 10.f) == 23.f);
+    // Four yards out, a sharp bend, and back beside the feet.
+    std::vector<MailWalkPoint> const bend = {
+        {0.f, 0.f, 0.f}, {4.f, 0.f, 0.f}, {2.f, 20.f, 0.f}};
+    float const yards = WalkwayWalkedStepYards(bend, 8.f, 5.f, 10.f);
+    Check("a step round a sharp bend would end within a living walker's reach",
+          endOf(bend, 8.f) < 7.f);
+    Check("so it goes further, no more than it must",
+          yards > 8.f && endOf(bend, yards) >= OverseerDecisions::WALKED_STEP_YARDS &&
+              endOf(bend, yards - 0.5f) < OverseerDecisions::WALKED_STEP_YARDS);
+    std::vector<MailWalkPoint> const home = {{0.f, 0.f, 0.f}, {3.f, 0.f, 0.f}};
+    Check("the end of the way is a step", WalkwayWalkedStepYards(home, 8.f, 5.f, 10.f) == 8.f);
+    Check("no way changes nothing", WalkwayWalkedStepYards({}, 8.f, 5.f, 10.f) == 8.f);
+
+    using OverseerDecisions::WalkwayStepIsWalked;
+    Check("a step eight yards off is walked, one of six is not",
+          WalkwayStepIsWalked(straight, {8.f, 0.f, 0.f}) &&
+              !WalkwayStepIsWalked(straight, {6.f, 0.f, 0.f}));
+    Check("the end of the way is, however near", WalkwayStepIsWalked(home, {3.f, 0.f, 0.f}));
+
+    // The same bend with a sliver of the walkway behind it: the step stays short.
+    float const sx = W::SEAM_X[0];
+    float const sy = W::SEAM_Y[0];
+    float const sz = W::SEAM_Z[0];
+    std::vector<MailWalkPoint> const beside = {
+        {sx + 2.f, sy - 16.f, sz}, {sx + 6.f, sy - 16.f, sz}, {sx + 2.f, sy, sz}};
+    Check("a further end near a sliver is not taken",
+          endOf(beside, 8.f) < OverseerDecisions::WALKED_STEP_YARDS &&
+              WalkwayWalkedStepYards(beside, 8.f, 5.f, 10.f) == 8.f);
+}
+
+void StepRoundAPost()
+{
+    // The post on the ramp: its near edge runs along x -7610.55 from y -1022.6 on.
+    std::vector<Edge> const post = {{-7610.57f, -1022.6f, -7610.51f, -1025.7f},
+                                    {-7610.57f, -1022.6f, -7607.6f, -1024.1f}};
+    MailWalkPoint const bend{-7610.93f, -1021.87f, 240.02f};
+    MailWalkPoint const after{-7574.93f, -1021.87f, 249.08f};
+    MailWalkPoint to;
+    float longest = 0.f;
+    for (MailWalkPoint const& feet :
+         {MailWalkPoint{-7613.2f, -1023.0f, 239.2f}, MailWalkPoint{-7614.0f, -1023.4f, 239.0f},
+          MailWalkPoint{-7615.6f, -1024.3f, 238.5f}})
+    {
+        std::vector<MailWalkPoint> const way = {feet, bend, after};
+        Check("the straight line goes through the post", !HoldsAlong(way, post, false, to));
+        Check("round the bend the step holds", HoldsAlong(way, post, true, to, &longest));
+        Check("and it is still a whole step, past the post",
+              Planar(feet.x, feet.y, to.x, to.y) > 7.5f && to.x > -7608.5f);
+    }
+    Check("no stride is longer than two yards",
+          longest > 1.f && longest <= OverseerDecisions::WALKWAY_STRIDE_YARDS + 0.01f);
+
+    // The bend at the Burning Steppes gate, after four yards.
+    std::vector<Edge> const corner = {{-7752.67f, -1115.85f, -7753.03f, -1112.8f}};
+    std::vector<MailWalkPoint> const gate = {{-7756.1f, -1117.5f, 215.15f},
+                                             {-7752.27f, -1116.53f, 215.15f},
+                                             {-7744.0f, -1109.33f, 215.42f}};
+    Check("the wall's corner stops the straight line", !HoldsAlong(gate, corner, false, to));
+    Check("and not the step round it", HoldsAlong(gate, corner, true, to));
+
+    // A real wall across the way is refused both ways, before the bend and after it.
+    for (float const x : {-7612.5f, -7608.f})
+    {
+        std::vector<Edge> const wall = {{x, -1010.f, x, -1035.f}};
+        std::vector<MailWalkPoint> const way = {{-7613.2f, -1023.0f, 239.2f}, bend, after};
+        Check("a wall across the way holds no step",
+              !HoldsAlong(way, wall, false, to) && !HoldsAlong(way, wall, true, to));
+    }
+
+    // A hump between the feet and the step's end: the strides go over it on the floor
+    // each one found, where one line from end to end would graze it.
+    float footing = 0.f;
+    float highest = 0.f;
+    Check("each stride starts on the floor the last one found",
+          OverseerDecisions::WalkwayStepHoldsAlong(
+              {{0.f, 0.f, 10.f}, {8.f, 0.f, 10.f}}, 8.f, {8.f, 0.f, 10.f}, false, footing,
+              [&](MailWalkPoint const& a, MailWalkPoint const& b, float& floor)
+              {
+                  highest = std::fmax(highest, a.z);
+                  floor = b.x > 1.f && b.x < 7.f ? 11.5f : 10.f;
+                  return true;
+              }) &&
+              highest == 11.5f && footing == 10.f);
+    Check("no way holds no step",
+          !OverseerDecisions::WalkwayStepHoldsAlong(
+              {{0.f, 0.f, 0.f}}, 8.f, {8.f, 0.f, 0.f}, true, footing,
+              [](MailWalkPoint const&, MailWalkPoint const&, float&) { return true; }));
+}
+
 // A refused step says which question refused it (#2000).
 void RefusalWords()
 {
@@ -288,6 +430,8 @@ void UnderABeam()
 int main()
 {
     StepLength();
+    AStepThatIsWalked();
+    StepRoundAPost();
     RefusalWords();
     UnderABeam();
     SearchTarget();
