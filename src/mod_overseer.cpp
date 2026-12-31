@@ -33705,7 +33705,7 @@ private:
         // deployed yet - degrades this loop to exactly what it did before:
         // travel, and no transaction.
         std::map<std::string, ProfessionPlan> const plans = LoadProfessionPlans();
-        // THE SAME JOB MAP DriveQuests READS (infra#2834/mod-overseer#449).
+        // THE SAME JOB MAP DriveQuests READS (infra#2834, mod-overseer#449).
         // ErrandBudgetLimits below was built to answer one question -
         // "is this character's *leader-carried* town trip eating the time it
         // should be questing" - and it answered it correctly for the family
