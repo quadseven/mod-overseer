@@ -1,0 +1,194 @@
+/*
+ * A raid whose tries at the bosses are spent ends its order (wow-overseer#2571).
+ *
+ * The dungeon module stops such a raid and names who still stands. Nothing here
+ * read that: the raid stood in the instance, regrouped and skipped, until the
+ * order's own ceiling hours later.
+ *
+ * WHAT THIS FILE PROTECTS:
+ *
+ *   1. THE ORDER ENDS once the raid has stood RAID_TRIES_SPENT_SECONDS with those
+ *      words, and is not formed again until it is given anew.
+ *   2. NOTHING ELSE ENDS IT: no other stop, no fight, no raid that walks on or
+ *      credits a boss, and not the old words of a tank who led another raid.
+ *   3. THE BRIDGE CAN READ IT. It ends an order whose last IDLE row closes with
+ *      "the order ends", also when the living inside hold the release up.
+ *
+ * It compiles src/overseer_decisions.cpp and this file and nothing else.
+ */
+
+#include "overseer_decisions.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+using namespace OverseerDecisions;
+
+namespace
+{
+int failures = 0;
+
+void Check(char const* what, bool ok)
+{
+    if (ok)
+        return;
+    std::printf("FAIL %s\n", what);
+    ++failures;
+}
+
+char const* const SPENT =
+    "The raid stops, its tries are spent. Still standing: Garr, Golemagg the Incinerator";
+
+bool EndsTheOrder(std::string const& why)
+{
+    std::string const words = "the order ends";
+    return why.size() >= words.size() &&
+           why.compare(why.size() - words.size(), words.size(), words) == 0;
+}
+
+RaidRunFacts Clearing(long spentSeconds)
+{
+    RaidRunFacts facts;
+    facts.ordered = true;
+    facts.headStreaming = true;
+    facts.headInside = true;
+    facts.headAlive = true;
+    facts.raidFormed = true;
+    facts.inWorld = 40;
+    facts.inside = 40;
+    facts.insideAlive = 40;
+    facts.triesSpentSeconds = spentSeconds;
+    return facts;
+}
+
+void TheWords()
+{
+    Check("the module's words are known", RaidStopIsTriesSpent(SPENT));
+    Check("no words", !RaidStopIsTriesSpent(""));
+    Check("a cleared raid", !RaidStopIsTriesSpent("All bosses cleared!"));
+    Check("a party wait",
+          !RaidStopIsTriesSpent("Dungeon clear stopped: the party never became ready after 180s"));
+    Check("they are no party wait, so nothing arms the brain again", !RaidStopIsPartyWait(SPENT));
+}
+
+void TheClock()
+{
+    RaidTriesSpentFacts facts;
+    facts.stopReason = SPENT;
+    facts.now = 1000000;
+    Check("the first sight starts it", RaidTriesSpentSince(facts) == facts.now);
+    facts.since = facts.now - 90;
+    facts.advancedAt = facts.now - 600;
+    Check("a raid that stands keeps it", RaidTriesSpentSince(facts) == facts.now - 90);
+    facts.advancedAt = facts.now - 30;
+    Check("a way walked since then starts it anew", RaidTriesSpentSince(facts) == facts.now);
+    facts.advancedAt = facts.now - 600;
+    facts.insideCombat = true;
+    Check("a fight ends it", RaidTriesSpentSince(facts) == 0);
+    facts.insideCombat = false;
+    facts.stopReason.clear();
+    Check("a brain that runs ends it", RaidTriesSpentSince(facts) == 0);
+    facts.stopReason = SPENT;
+    facts.since = facts.now + 5;
+    Check("a clock that ran backwards starts anew", RaidTriesSpentSince(facts) == facts.now);
+}
+
+void TheOrderEnds()
+{
+    RaidRunStep const early = StepRaidRun(RaidRunPhase::Clear, Clearing(RAID_TRIES_SPENT_SECONDS - 1));
+    Check("a second short of the wait clears on",
+          early.phase == RaidRunPhase::Clear && !early.release);
+
+    RaidRunFacts facts = Clearing(RAID_TRIES_SPENT_SECONDS);
+    RaidRunStep step = StepRaidRun(RaidRunPhase::Clear, facts);
+    Check("the order ends", step.phase == RaidRunPhase::Idle && step.release && step.triesSpentEnds);
+    Check("the bridge reads its end", EndsTheOrder(step.why));
+
+    facts.stallRegroup = true;
+    Check("a regroup due on the same poll does not keep it",
+          StepRaidRun(RaidRunPhase::Clear, facts).triesSpentEnds);
+
+    facts = Clearing(RAID_TRIES_SPENT_SECONDS);
+    facts.cleared = true;
+    Check("a raid with every boss down is no spent one",
+          !StepRaidRun(RaidRunPhase::Clear, facts).triesSpentEnds);
+    Check("HOLD does not end it",
+          !StepRaidRun(RaidRunPhase::Hold, Clearing(RAID_TRIES_SPENT_SECONDS)).release);
+}
+
+void TheReleaseWaitsAndTheOrderStaysEnded()
+{
+    RaidRunFacts facts = Clearing(0);
+    facts.attemptEnding = true;
+    facts.triesSpentEnded = true;
+    RaidRunStep const waits = StepRaidRun(RaidRunPhase::Clear, facts);
+    Check("the release goes on while the living are inside",
+          waits.release && waits.phase == RaidRunPhase::Idle);
+    Check("its last poll still writes the order's end", EndsTheOrder(waits.why));
+
+    facts.triesSpentEnded = false;
+    Check("an attempt ended by wipes says no such thing",
+          !EndsTheOrder(StepRaidRun(RaidRunPhase::Clear, facts).why));
+
+    RaidRunFacts idle;
+    idle.ordered = true;
+    idle.headStreaming = true;
+    idle.headAlive = true;
+    idle.inWorld = 40;
+    idle.addable = 39;
+    Check("an order that stands forms",
+          StepRaidRun(RaidRunPhase::Idle, idle).phase == RaidRunPhase::Form);
+    idle.triesSpentEnded = true;
+    RaidRunStep const holds = StepRaidRun(RaidRunPhase::Idle, idle);
+    Check("an ended one is not formed again",
+          holds.phase == RaidRunPhase::Idle && !holds.form && !holds.release);
+}
+
+void TheAdapter(std::string const& text)
+{
+    std::size_t const drive = text.find("void DriveRaidRun()");
+    Check("DriveRaidRun exists", drive != std::string::npos);
+    if (drive == std::string::npos)
+        return;
+    auto at = [&](char const* words) { return text.find(words, drive); };
+    std::size_t const step = at("OverseerDecisions::StepRaidRun(run.phase, facts)");
+    std::size_t const read = at("OverseerDecisions::RaidTriesSpentSince(spent)");
+    std::size_t const kept = at("facts.triesSpentEnded = run.triesSpentEnded;");
+    Check("the words are read before the step", read < step && step != std::string::npos);
+    Check("the ended order is told to the step", kept < step);
+    Check("a new order starts clean", at("run.triesSpentEnded = false;") < kept);
+    std::size_t const mark = at("run.triesSpentEnded = true;");
+    std::size_t const release = at("if (ReleaseRaidRun(roster.family");
+    Check("the end is on the book before the release", step < mark && mark < release);
+    std::size_t const wiped = text.find("run = RaidRunState();", release);
+    std::size_t const back = text.find("run.triesSpentEnded = triesSpentEnded;", release);
+    Check("and is carried across it", wiped != std::string::npos && back != std::string::npos &&
+                                          wiped < back && back - wiped < 200);
+}
+}  // namespace
+
+int main()
+{
+    TheWords();
+    TheClock();
+    TheOrderEnds();
+    TheReleaseWaitsAndTheOrderStaysEnded();
+
+    std::ifstream source("src/mod_overseer.cpp");
+    if (!source)
+    {
+        std::printf("cannot read src/mod_overseer.cpp\n");
+        return EXIT_FAILURE;
+    }
+    std::string const text((std::istreambuf_iterator<char>(source)),
+                           std::istreambuf_iterator<char>());
+    TheAdapter(text);
+
+    if (failures)
+        return EXIT_FAILURE;
+    std::printf("a raid whose tries are spent ends its order\n");
+    return EXIT_SUCCESS;
+}

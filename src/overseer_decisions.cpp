@@ -19884,6 +19884,22 @@ bool RaidStopIsPartyWait(std::string const& stopReason)
     return DungeonClearWaitStopRearms(stopReason, 0, 1);
 }
 
+bool RaidStopIsTriesSpent(std::string const& stopReason)
+{
+    // mod-dungeon-clear's own words (kRaidStopPrefix), without the names.
+    return stopReason.find("The raid stops, its tries are spent.") != std::string::npos;
+}
+
+std::time_t RaidTriesSpentSince(RaidTriesSpentFacts const& facts)
+{
+    if (!RaidStopIsTriesSpent(facts.stopReason) || facts.insideCombat)
+        return 0;
+    // A boss credited or a way walked since then starts the wait anew.
+    if (facts.since == 0 || facts.since > facts.now || facts.advancedAt > facts.since)
+        return facts.now;
+    return facts.since;
+}
+
 RaidClearRearmStep RaidClearRearmNext(RaidClearRearmFacts const& facts)
 {
     if (facts.was != RaidRunPhase::Clear || facts.next != RaidRunPhase::Clear ||
@@ -19904,6 +19920,10 @@ bool RaidRunIsInside(RaidRunPhase phase)
            phase == RaidRunPhase::Recover;
 }
 
+// The bridge ends an order whose last IDLE row closes with "the order ends".
+constexpr char const* RAID_TRIES_SPENT_WHY =
+    "the raid's tries at the bosses are spent; the order ends";
+
 // The raid, the head inside and alive, and no wipe: HOLD, or CLEAR.
 RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
 {
@@ -19918,6 +19938,15 @@ RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
 
     if (current == RaidRunPhase::Clear)
     {
+        if (!facts.cleared && facts.triesSpentSeconds >= RAID_TRIES_SPENT_SECONDS)
+        {
+            RaidRunStep ends;
+            ends.phase = RaidRunPhase::Idle;
+            ends.release = true;
+            ends.triesSpentEnds = true;
+            ends.why = RAID_TRIES_SPENT_WHY;
+            return ends;
+        }
         if (facts.stallRegroup)
         {
             step.phase = RaidRunPhase::Hold;
@@ -20264,7 +20293,11 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
         step.phase = RaidRunPhase::Idle;
         step.release = true;
         step.releaseDead = true;
-        step.why = "the attempt was ended; letting go of the raid once nobody is inside";
+        // The living inside make this release take several polls, and the last
+        // one writes the row the bridge reads the order's end from.
+        step.why = facts.triesSpentEnded
+                       ? RAID_TRIES_SPENT_WHY
+                       : "the attempt was ended; letting go of the raid once nobody is inside";
         return step;
     }
 
@@ -20319,6 +20352,13 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
                 step.phase = RaidRunPhase::Idle;
                 step.why = "the last attempt ended for want of a quorum at the door; "
                            "the order does not re-form until it is given again";
+                return step;
+            }
+            if (facts.triesSpentEnded)
+            {
+                step.phase = RaidRunPhase::Idle;
+                step.why = "the raid spent its tries at the bosses; the order does not "
+                           "re-form until it is given again";
                 return step;
             }
             // THE SICKNESS HOLD OUTLIVES THE RELEASE (#1201). An attempt ended
