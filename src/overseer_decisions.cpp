@@ -11179,6 +11179,24 @@ CanopyTriggerLeg CanopyTriggerLegFor(float yardsToTrigger, float knockYards)
     return CanopyTriggerLeg::Walk;
 }
 
+PortalRoomStep PortalRoomStepFor(std::uint32_t mapId, float x, float y, float z, float aimX,
+                                 float aimY, float aimZ, std::uint32_t reports)
+{
+    auto const inTheRoom = [](float px, float py, float pz) {
+        return px >= PortalRoom::MIN_X && px <= PortalRoom::MAX_X && py >= PortalRoom::MIN_Y &&
+               py <= PortalRoom::MAX_Y && pz >= PortalRoom::MIN_Z && pz <= PortalRoom::MAX_Z;
+    };
+    if (mapId != PortalRoom::MAP || !inTheRoom(x, y, z) || inTheRoom(aimX, aimY, aimZ))
+        return PortalRoomStep::None;
+    float const dx = x - PortalRoom::GATE_X;
+    float const dy = y - PortalRoom::GATE_Y;
+    float const dz = z - PortalRoom::GATE_Z;
+    if (dx * dx + dy * dy + dz * dz >
+        PortalRoom::GATE_REPORT_YARDS * PortalRoom::GATE_REPORT_YARDS)
+        return PortalRoomStep::Walk;
+    return reports < PortalRoom::GATE_REPORTS ? PortalRoomStep::Report : PortalRoomStep::GiveUp;
+}
+
 char const* StrandedWayName(StrandedWay way)
 {
     switch (way)
