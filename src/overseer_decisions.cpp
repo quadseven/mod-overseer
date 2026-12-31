@@ -32609,6 +32609,28 @@ bool WalkwayStepHasPhysicalSupport(bool groundHolds, bool clearPath, float navme
            std::fabs(navmeshZ - measuredFootingZ) <= maxVerticalDifferenceYards;
 }
 
+std::string WalkwayStepRefusal(bool waypointFound, bool groundHolds, float provedYards,
+                               bool clearPath, float navmeshZ, float measuredFootingZ,
+                               float maxVerticalDifferenceYards)
+{
+    char said[160];
+    if (!waypointFound)
+        return "drops too steeply at its first stride";
+    if (!groundHolds)
+    {
+        std::snprintf(said, sizeof(said), "has no safe ground past %.1f yards", provedYards);
+        return said;
+    }
+    if (!clearPath)
+        return "has something in the way at eye height";
+    if (WalkwayStepHasPhysicalSupport(true, true, navmeshZ, measuredFootingZ,
+                                      maxVerticalDifferenceYards))
+        return "";
+    std::snprintf(said, sizeof(said), "ends on a floor at z %.1f where the navmesh says %.1f",
+                  measuredFootingZ, navmeshZ);
+    return said;
+}
+
 char const* WalkwayCorridorRefusal(bool failed, bool outOfNodes, bool bufferTooSmall,
                                    bool endsOnAim)
 {

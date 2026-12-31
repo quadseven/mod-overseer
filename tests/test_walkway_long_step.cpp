@@ -191,11 +191,105 @@ void StockPath()
     Check("a stock path that ends short does not",
           !WalkwayStockPathWalks(true, -7690.f, -1080.f, 218.f, -7697.3f, -1084.5f, 218.7f));
 }
+
+// A refused step says which question refused it (#2000).
+void RefusalWords()
+{
+    using OverseerDecisions::WalkwayStepRefusal;
+    Check("a step that holds says nothing",
+          WalkwayStepRefusal(true, true, 8.f, true, 262.f, 262.4f, 5.f).empty());
+    Check("no waypoint",
+          WalkwayStepRefusal(false, false, 0.f, false, 0.f, 0.f, 5.f) ==
+              "drops too steeply at its first stride");
+    Check("the ground, with how far it held",
+          WalkwayStepRefusal(true, false, 5.33f, false, 262.f, 262.f, 5.f) ==
+              "has no safe ground past 5.3 yards");
+    Check("the line",
+          WalkwayStepRefusal(true, true, 8.f, false, 262.f, 262.f, 5.f) ==
+              "has something in the way at eye height");
+    Check("the floor's height",
+          WalkwayStepRefusal(true, true, 8.f, true, 262.f, 270.5f, 5.f) ==
+              "ends on a floor at z 270.5 where the navmesh says 262.0");
+}
+
+// A step along the navmesh under something that hangs overhead (#2000). The heights
+// are the map's own on the ring over the Molten Core door: `over` the beam the look
+// from above lands on, `floor` the ground under it, `mesh` the navmesh there.
+struct Under
+{
+    char const* what;
+    float feet, toX, toMesh;
+    float firstOver, firstFloor, lastOver, lastFloor;
+};
+
+OverseerDecisions::FootingWalkResult WalkUnder(Under const& at, bool withMesh, bool lava = false)
+{
+    OverseerDecisions::FootingWalkLimits const limits{4.f, 10.f, 50.f, 8.f};
+    OverseerDecisions::FootingWalkMesh const mesh{at.toMesh, 1.f, 5.f};
+    return OverseerDecisions::WalkFooting(
+        0.f, 0.f, at.feet, at.toX, 0.f, limits,
+        [&](float x, float, float from, float& out, bool& lethal)
+        {
+            // The core looks down from two yards over the height it is given.
+            bool const last = x > at.toX * 0.75f;
+            float const over = x <= 0.f ? at.feet : last ? at.lastOver : at.firstOver;
+            float const floor = x <= 0.f ? at.feet : last ? at.lastFloor : at.firstFloor;
+            out = over <= from + 2.f ? over : floor;
+            lethal = lava && last && out == floor;
+            return true;
+        },
+        withMesh ? &mesh : nullptr);
+}
+
+void UnderABeam()
+{
+    Under const places[] = {
+        {"over the door", 260.8f, 7.94f, 262.30f, 261.44f, 261.44f, 270.31f, 262.09f},
+        {"on the south ring", 262.0f, 7.99f, 263.03f, 262.33f, 262.33f, 272.84f, 262.68f},
+        {"by the gallery", 259.0f, 7.9f, 258.85f, 270.91f, 258.80f, 270.91f, 258.80f},
+        {"at the lower gate", 215.9f, 7.9f, 216.17f, 215.74f, 215.74f, 226.41f, 215.61f},
+    };
+    for (Under const& at : places)
+    {
+        Check(at.what, !WalkUnder(at, false).holds);
+        auto const found = WalkUnder(at, true);
+        Check(at.what, found.holds && std::fabs(found.footing - at.lastFloor) < 0.01f);
+        Check(at.what, !WalkUnder(at, true, /*lava=*/true).holds);
+    }
+    // A real climb of seven yards under a floor is walked as a climb.
+    auto const ramp =
+        WalkUnder({"", 260.f, 7.9f, 267.f, 263.5f, 263.5f, 274.f, 267.f}, true);
+    Check("a climb with a floor above it is climbed", ramp.holds && ramp.footing == 267.f);
+    // One too steep to walk is refused at the mesh's own height too.
+    Check("a rise past the bound is still refused",
+          !WalkUnder({"", 260.f, 7.9f, 269.f, 260.f, 260.f, 269.f, 269.f}, true).holds);
+    // A second look that finds nothing changes nothing.
+    OverseerDecisions::FootingWalkMesh const mesh{260.f, 1.f, 5.f};
+    Check("nothing under the beam refuses as before",
+          !OverseerDecisions::WalkFooting(
+               0.f, 0.f, 260.f, 7.9f, 0.f, {4.f, 10.f, 50.f, 8.f},
+               [](float x, float, float from, float& out, bool& lethal)
+               {
+                   lethal = false;
+                   out = x > 5.f ? 269.f : 260.f;
+                   return out <= from + 2.f;
+               },
+               &mesh)
+               .holds);
+    // No floor at the mesh's height: the first look stands, and refuses.
+    Check("a wall stays a wall",
+          !WalkUnder({"", 260.f, 7.9f, 260.f, 260.f, 260.f, 270.f, 252.f}, true).holds);
+    // A floor the look from above finds at the mesh's height is taken as before.
+    auto const open = WalkUnder({"", 260.f, 7.9f, 262.f, 261.f, 261.f, 262.f, 262.f}, true);
+    Check("open ground is as before", open.holds && open.footing == 262.f);
+}
 }
 
 int main()
 {
     StepLength();
+    RefusalWords();
+    UnderABeam();
     SearchTarget();
     BeforeTheRoute();
     StockPath();

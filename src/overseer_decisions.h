@@ -2472,6 +2472,20 @@ struct FootingWalkLimits
     float uphillYards;
     float riseYards;
 };
+// WHERE THE NAVMESH SAYS THE FLOOR IS, for a step along one of its ways (#2000).
+//
+// The look for the floor starts above the feet, so under a beam or a gallery it
+// lands on that and not on the floor below: a rise nobody can walk, and a refused
+// step on level ground. A way over the navmesh knows its own floor. A stride whose
+// look lands more than `agreeYards` over it is looked at once more from
+// `headroomYards` over it. What that second look finds is asked everything the first
+// is: lethal liquid, the drop and the rise.
+struct FootingWalkMesh
+{
+    float toZ;           // the way's height at the step's end; the feet are its start
+    float headroomYards;
+    float agreeYards;
+};
 struct FootingWalkResult
 {
     bool holds = false;
@@ -2480,7 +2494,8 @@ struct FootingWalkResult
 };
 template <class SurfaceFn>
 FootingWalkResult WalkFooting(float fromX, float fromY, float fromZ, float toX, float toY,
-                              FootingWalkLimits const& limit, SurfaceFn&& surface)
+                              FootingWalkLimits const& limit, SurfaceFn&& surface,
+                              FootingWalkMesh const* mesh = nullptr)
 {
     FootingWalkResult r;
     float const dx = toX - fromX;
@@ -2523,6 +2538,21 @@ FootingWalkResult WalkFooting(float fromX, float fromY, float fromZ, float toX, 
         {
             if (!surface(sampleX, sampleY, r.footing + limit.uphillYards, next, strideLethal))
                 return r;
+        }
+        if (mesh)
+        {
+            float const meshZ = fromZ + (mesh->toZ - fromZ) * t;
+            if (next - meshZ > mesh->agreeYards)
+            {
+                float under = 0.f;
+                bool underLethal = false;
+                if (surface(sampleX, sampleY, meshZ + mesh->headroomYards, under, underLethal) &&
+                    std::fabs(under - meshZ) <= mesh->agreeYards)
+                {
+                    next = under;
+                    strideLethal = underLethal;
+                }
+            }
         }
         if (StrideLiquidRefused(feetLethal, strideLethal))
             return r;
@@ -35755,6 +35785,14 @@ bool PolyAdmitted(std::uint16_t flags, std::vector<RoutePoint> const& corners);
 bool WalkwayStepHasPhysicalSupport(bool groundHolds, bool clearPath, float navmeshZ,
                                   float measuredFootingZ,
                                   float maxVerticalDifferenceYards);
+
+// WHICH QUESTION REFUSED A WALKWAY STEP (#2000), for the log: the way is there and
+// its next step is not, and four questions can say so. "" when none did. They are
+// named in the order they are asked, so `provedYards` counts only where the ground
+// is what failed.
+std::string WalkwayStepRefusal(bool waypointFound, bool groundHolds, float provedYards,
+                               bool clearPath, float navmeshZ, float measuredFootingZ,
+                               float maxVerticalDifferenceYards);
 
 // Does a route that ends at (endX, endY, endZ) reach the aim within
 // ARRIVE_YARDS, in the plane and in height?
