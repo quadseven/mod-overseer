@@ -96056,6 +96056,40 @@ private:
         return true;
     }
 
+    // DOES THE WAY THE MOVER WILL TAKE TO THIS STEP LEAD THROUGH LAVA (#1573)? Asked
+    // once per leg, before it is handed over. The rules that pick a step do not all
+    // ask it: the core answers a destination whose ground is not loaded with a drawn
+    // line that is not marked as no path, and the navmesh holds the bed of the lake
+    // under Blackrock Mountain as ground. The probe looks down from the height of the
+    // way, so a bridge over lava is dry. A reading on a grid that is not in memory
+    // loads it; the walker is at most a leg from there and would load it on its way.
+    static bool WalkLegCrossesLava(Player* who, WorldPosition const& step)
+    {
+        namespace D = OverseerDecisions;
+        PathGenerator path(who);   // PathGenerator.h:61
+        bool const isPath = path.CalculatePath(step.GetPositionX(), step.GetPositionY(),
+                                               step.GetPositionZ()) &&
+                            !(path.GetPathType() & PATHFIND_NOPATH);
+        std::vector<D::RoutePoint> points;
+        points.reserve(path.GetPath().size());
+        for (G3D::Vector3 const& point : path.GetPath())
+            points.push_back({point.x, point.y, point.z});
+        std::vector<D::RoutePoint> const way = D::WayTheMoverTakes(
+            {who->GetPositionX(), who->GetPositionY(), who->GetPositionZ()},
+            {step.GetPositionX(), step.GetPositionY(), step.GetPositionZ()}, points, isPath);
+        if (!D::RouteCrossesLethalLiquid(
+                way, TRAVEL_GROUND_SAMPLE_YARDS, TRAVEL_GROUND_DROP_YARDS,
+                [who](float x, float y, float from, float& out, bool& lethal)
+                { return SurfaceAt(who, x, y, from, out, &lethal); }))
+            return false;
+        LOG_INFO("module.overseer",
+                 "overseer: the leg of '{}' from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, "
+                 "{:.1f}) leads through lava and is not walked (#1573)",
+                 who->GetName(), who->GetPositionX(), who->GetPositionY(), who->GetPositionZ(),
+                 step.GetPositionX(), step.GetPositionY(), step.GetPositionZ());
+        return true;
+    }
+
     // Where the next leg of a walk goes, without moving anybody: a straight
     // leg toward the destination for a near walk, or its found way where that goes
     // round, the travel survey's next leg for a far one. False when the ground there
@@ -96114,8 +96148,9 @@ private:
         // THE GROUND GUARD, AND FOR A FAR WALK THE ROSTER'S RETREAT ALONG THE
         // ROUTE when the point it aimed at is refused (#592).
         WorldPosition const toward(ev.mapId, aim.x, aim.y, aimZ);
-        if (surveyed ? RoadStep(who, destination, toward, ev.travel, ev.character, step)
-                     : GroundedStep(who, toward, step))
+        if ((surveyed ? RoadStep(who, destination, toward, ev.travel, ev.character, step)
+                      : GroundedStep(who, toward, step)) &&
+            !WalkLegCrossesLava(who, step))
             return true;
 
         // AND THEN THE NAVMESH'S OWN WAY. A straight leg's aim is a point on
@@ -96124,8 +96159,9 @@ private:
         // so every vendor walk there was refused on its first leg even with
         // the travel survey (wow-dev 2026-10-03). The core's path toward the
         // destination is walkable by construction; a leg's length along it is
-        // the aim instead.
-        return NavmeshLegToward(who, ev, step);
+        // the aim instead. A path the core drew for want of ground is a straight
+        // line, so this leg too is asked about lava.
+        return NavmeshLegToward(who, ev, step) && !WalkLegCrossesLava(who, step);
     }
 
     // THE PATHFINDER'S OWN FIRST LEG, read without moving anybody. The path

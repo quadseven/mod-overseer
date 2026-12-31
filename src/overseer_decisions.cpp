@@ -2064,6 +2064,14 @@ bool RoutedPathGoesWhereAsked(bool noRouteAtAll, bool endIsOffTheMesh,
     return TravelEndpointWithinTolerance(actualEndZ, requestedZ, toleranceYards);
 }
 
+std::vector<RoutePoint> WayTheMoverTakes(RoutePoint const& feet, RoutePoint const& step,
+                                         std::vector<RoutePoint> const& path, bool isPath)
+{
+    if (isPath && path.size() > 2)
+        return path;
+    return {feet, step};
+}
+
 ExitRouteChoice ExitRouteWithoutSurvey(bool surveyHasRoute, NavmeshExitPathReading const& path,
                                        NavmeshExitPathLimits const& limits)
 {

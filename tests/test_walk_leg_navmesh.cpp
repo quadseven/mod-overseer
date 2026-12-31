@@ -83,7 +83,7 @@ void TheAdapterIsWired()
     std::string const source = text.str();
     Check("the module source is readable (run from the repo root)", !source.empty());
     Check("a refused leg falls back to the navmesh",
-          source.find("return NavmeshLegToward(who, ev, step);") != std::string::npos);
+          source.find("return NavmeshLegToward(who, ev, step)") != std::string::npos);
     Check("which takes its leg from the first waypoints of the core's path",
           source.find("OverseerDecisions::PickFirstLegWaypoint(") != std::string::npos);
 }

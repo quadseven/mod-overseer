@@ -16607,6 +16607,13 @@ bool RouteCrossesLethalLiquid(std::vector<RoutePoint> const& points, float sampl
     return false;
 }
 
+// THE WAY THE CORE'S MOVER TAKES TO A STEP (#1573), for the check above. It follows
+// the core's path only when that has more than two points and is a path at all;
+// otherwise it runs the straight line (PointMovementGenerator.cpp:66-92). `path` is
+// what PathGenerator answered, and `isPath` whether its type was not PATHFIND_NOPATH.
+std::vector<RoutePoint> WayTheMoverTakes(RoutePoint const& feet, RoutePoint const& step,
+                                         std::vector<RoutePoint> const& path, bool isPath);
+
 // Why a route was not planned. Kept apart rather than collapsed into a bool,
 // because they call for completely different things: NoGraph is a realm whose
 // node tables were never populated and wants saying once for the whole process;
