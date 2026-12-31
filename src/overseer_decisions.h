@@ -13236,6 +13236,8 @@ constexpr float GATE_Y = 892.398f;
 constexpr float GATE_Z = 29.5f;
 // Inside the trigger's own reach of seven yards round its middle.
 constexpr float GATE_REPORT_YARDS = 5.f;
+// Reports in one errand that left the walker in the room before it is given up.
+constexpr std::uint32_t GATE_REPORTS = 5;
 // The room and the few yards past its floor's edge where a walker can stand.
 // Nothing else that can be walked lies in this box.
 constexpr float MIN_X = -9035.f, MAX_X = -8965.f;
@@ -13247,10 +13249,13 @@ enum class PortalRoomStep
 {
     None,   // not in the room, or the aim is in it too: the walk is the ordinary one
     Walk,   // to the gate
-    Report  // stands in the gate
+    Report, // stands in the gate
+    GiveUp  // stands in the gate and was reported GATE_REPORTS times without leaving
 };
+// Why the errand is given up then: the sender may choose another way out.
+constexpr char const* PortalRoomGateRefused = "the gate of the portal room did not take it";
 PortalRoomStep PortalRoomStepFor(std::uint32_t mapId, float x, float y, float z, float aimX,
-                                 float aimY, float aimZ);
+                                 float aimY, float aimZ, std::uint32_t reports);
 
 // ------------------------ a member stranded on another continent (#274) --
 //

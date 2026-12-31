@@ -7166,6 +7166,8 @@ public:
         // flag it would be re-asked, and re-queried, on every poll of an errand
         // that has already been told there is nothing to find.
         bool routePlanned{false};
+        // Reports of the portal room's gate that left the walker in the room (#2077).
+        std::uint32_t gateReports{0};
         // The walker's count of deaths on a planned leg when this route was
         // planned (#502): a newer death plans the errand's route again.
         std::uint32_t routePlannedAtDeaths{0};
@@ -35449,14 +35451,58 @@ private:
                 }
             }
 
+            // OUT OF THE ROOM A PORTAL INTO STORMWIND LANDS IN (#2077), BEFORE A
+            // FLIGHT, A CATCH-UP HOLD OR A ROAD IS JUDGED: no path leaves that room, so
+            // each of them would read it as if it were the city. The walk goes to the
+            // room's own gate, the gate is reported as a client would report it, and the
+            // errand is judged and planned from where the gate set the walker down.
+            OverseerDecisions::PortalRoomStep const roomStep =
+                bot->IsAlive() ? OverseerDecisions::PortalRoomStepFor(
+                                     bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                                     bot->GetPositionZ(), pos.GetPositionX(), pos.GetPositionY(),
+                                     pos.GetPositionZ(), state.gateReports)
+                               : OverseerDecisions::PortalRoomStep::None;
+            if (roomStep == OverseerDecisions::PortalRoomStep::None)
+                state.gateReports = 0;
+            if (roomStep == OverseerDecisions::PortalRoomStep::GiveUp)
+            {
+                LOG_WARN("module.overseer",
+                         "overseer: '{}' is sent to '{}' and {} after {} reports - releasing the "
+                         "errand",
+                         name, target, OverseerDecisions::PortalRoomGateRefused,
+                         state.gateReports);
+                _travelAims.Refuse(name, target, OverseerDecisions::PortalRoomGateRefused);
+                _travelAims.Release(name, OverseerDecisions::PortalRoomGateRefused);
+                continue;
+            }
+            if (roomStep == OverseerDecisions::PortalRoomStep::Report)
+            {
+                ++state.gateReports;
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' stands in the gate of the portal room and reports it "
+                         "(area trigger {}) on its way to '{}'",
+                         name, OverseerDecisions::PortalRoom::GATE_TRIGGER, target);
+                state.routePlanned = false;
+                state.route.clear();
+                state.routeCursor = OverseerDecisions::RouteCursor{};
+                StepThroughAreaTrigger(
+                    name, bot,
+                    "trigger:" + std::to_string(OverseerDecisions::PortalRoom::GATE_TRIGGER));
+                continue;
+            }
+            bool const toTheGate = roomStep == OverseerDecisions::PortalRoomStep::Walk;
+
             // PREFER FLYING TO WALKING, WHERE FLYING IS SHORTER (#68). Asked
             // BEFORE the ratchet reads, because a flight that is issued this
             // poll makes this poll's distance reading meaningless - the
             // character is about to walk deliberately away from the errand -
             // and asked before the re-issue guard below, because a flight
             // REPLACES the walk rather than competing with it.
-            if (ConsiderFlight(name, bot, botAI, pos, distance, state))
-                continue;
+            if (!toTheGate)
+            {
+                if (ConsiderFlight(name, bot, botAI, pos, distance, state))
+                    continue;
+            }
 
             // A CATCH-UP PAST THE LINE FLIES OR HOLDS, AND NEVER WALKS
             // (2026-09-23). ConsiderFlight has just had its turn and issued
@@ -35468,7 +35514,7 @@ private:
             // rides the catch-up lease, but it is the answer to this hold rather
             // than another case of it: holding him too would be the mutual wait
             // again, one step further back. He walks, and the family with him.
-            if (IsCatchingUp(name) && !LeaderIsFetching(name))
+            if (!toTheGate && IsCatchingUp(name) && !LeaderIsFetching(name))
             {
                 auto const walk = _dungeonEscorts.find(name);
                 OverseerDecisions::FarCatchUpStep const far =
@@ -35562,7 +35608,8 @@ private:
             // errand is refused. See OverseerDecisions::DecideErrandRoad.
             {
                 OverseerDecisions::ErrandRoadFacts road;
-                road.walkYards = distance;
+                // In the portal room the walk is the few yards to its gate.
+                road.walkYards = toTheGate ? 0.f : distance;
                 road.placeAim = entry == 0;
                 // AND A SPAWN, AND THE LEADER GOING BACK FOR A MEMBER (#1209):
                 // the two walks the family died on after this check went live.
@@ -35797,33 +35844,6 @@ private:
                 _travelAims.Release(name, OverseerDecisions::TravelBackstopReleaseReason);
                 continue;
             }
-
-            // OUT OF THE ROOM A PORTAL INTO STORMWIND LANDS IN (#2077), BEFORE ANY
-            // ROUTE IS PLANNED: no path leaves that room, so a route planned in it
-            // starts with a leg nobody can walk. The walk goes to the room's own gate,
-            // the gate is reported as a client would report it, and the errand plans
-            // its road from where the gate set it down.
-            OverseerDecisions::PortalRoomStep const roomStep =
-                bot->IsAlive() ? OverseerDecisions::PortalRoomStepFor(
-                                     bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                                     bot->GetPositionZ(), pos.GetPositionX(), pos.GetPositionY(),
-                                     pos.GetPositionZ())
-                               : OverseerDecisions::PortalRoomStep::None;
-            if (roomStep == OverseerDecisions::PortalRoomStep::Report)
-            {
-                LOG_INFO("module.overseer",
-                         "overseer: '{}' stands in the gate of the portal room and reports it "
-                         "(area trigger {}) on its way to '{}'",
-                         name, OverseerDecisions::PortalRoom::GATE_TRIGGER, target);
-                StepThroughAreaTrigger(
-                    name, bot,
-                    "trigger:" + std::to_string(OverseerDecisions::PortalRoom::GATE_TRIGGER));
-                state.routePlanned = false;
-                state.route.clear();
-                state.routeCursor = OverseerDecisions::RouteCursor{};
-                continue;
-            }
-            bool const toTheGate = roomStep == OverseerDecisions::PortalRoomStep::Walk;
 
             // THE RE-ISSUE GUARD, and the #2799 lesson in the shape this status
             // needs it. Three cases have to come apart, and only one of them

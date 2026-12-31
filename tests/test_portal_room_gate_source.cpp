@@ -46,11 +46,21 @@ int main()
         return Fail("cannot find DriveTravel");
     std::string const drive = text.substr(start, text.find("\n    }\n", start) - start);
 
-    if (!InOrder(drive, {"PortalRoomStepFor(", "PortalRoomStep::Report)",
-                         "StepThroughAreaTrigger(", "PortalRoom::GATE_TRIGGER",
-                         "state.routePlanned = false;", "state.route.clear();", "continue;",
+    if (!InOrder(drive, {"PortalRoomStepFor(", "state.gateReports)", "PortalRoomStep::None)",
+                         "state.gateReports = 0;", "PortalRoomStep::GiveUp)",
+                         "_travelAims.Refuse(name, target, OverseerDecisions::PortalRoomGateRefused)",
+                         "_travelAims.Release(name, OverseerDecisions::PortalRoomGateRefused)",
+                         "continue;", "PortalRoomStep::Report)", "++state.gateReports;",
+                         "state.routePlanned = false;", "state.route.clear();",
+                         "StepThroughAreaTrigger(", "PortalRoom::GATE_TRIGGER", "continue;",
+                         "bool const toTheGate ="}))
+        return Fail("the gate is reported, counted, and given up with its own reason");
+    if (!InOrder(drive, {"bool const toTheGate =", "if (!toTheGate)",
+                         "if (ConsiderFlight(name, bot, botAI, pos, distance, state))",
+                         "if (!toTheGate && IsCatchingUp(name)", "FarCatchUpWalk(", "JudgeLoneLeg(",
+                         "road.walkYards = toTheGate ? 0.f : distance;", "ErrandRoadJudges(road)",
                          "if (!entry && !toTheGate)", "PlanRouteOnce("}))
-        return Fail("the gate is reported, and the old route dropped, before one is planned");
+        return Fail("a far aim in the room reports the gate before a flight, a hold or a road");
     if (!InOrder(drive, {"bool const onRoute = toTheGate ||", "uint32 const moverEntry = onRoute ||",
                          "toTheGate ? GroundedStep(bot, gate, aimAt)"}))
         return Fail("a walk in the room steps to the gate, also when a creature is its aim");
