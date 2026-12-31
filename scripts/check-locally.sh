@@ -78,6 +78,7 @@ run_decisions() {
   python3 -B tests/replay_legacy_quest_log.py
   python3 -B tests/replay_class_quest_log.py
   python3 -B tests/replay_threat_victim_guard.py
+  python3 -B tests/replay_drawn_line_watch.py
   python3 -B tests/replay_exploration_walk.py
   python3 -B tests/replay_guild_ads_prune.py
   python3 -B tests/replay_door_floor.py
