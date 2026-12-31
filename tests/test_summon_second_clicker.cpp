@@ -116,6 +116,8 @@ void TheAdapterAsksAndEnds()
           Has(Body(text, "static char const* DoSummon("), "ReachesThePortalPlace("));
     Check("the walk there is over proven ground",
           Has(Body(text, "static bool WalkClickerTo("), "GroundedStep("));
+    Check("nobody is walked to a place on another map",
+          Has(Body(text, "static bool WalkClickerTo("), "want.GetMapId() != who->GetMapId()"));
     Check("a refusal after the click ends the channel",
           Has(Body(text, "bool ResolveSummonPortal("), "EndSummonChannel("));
     Check("a summon that moved nobody ends it too",

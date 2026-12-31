@@ -91459,6 +91459,10 @@ private:
     // The step itself, for the stone and for the portal's place alike (#2062).
     static bool WalkClickerTo(Player* who, WorldPosition const& want)
     {
+        // The place is read off the summoner, and the clicker may have left its
+        // map since: those coordinates mean another place there.
+        if (!who || want.GetMapId() != who->GetMapId())
+            return false;
         WorldPosition step;
         if (!GroundedStep(who, want, step))
             return false;
