@@ -53,6 +53,49 @@ std::string Read(char const* path)
     return text.str();
 }
 
+// A REFUSAL ABOUT THE GROUND ENDS WHERE THE GROUND DOES (mod-overseer#1534). A
+// member called off its errand for falling through the air or standing under a city
+// used its hearthstone, stood in the city again, and was still refused its errand for
+// the rest of the quarter hour; `follow` had it meanwhile and took it to the same edge.
+void ALandedStoneLiftsOnlyWhatWasAboutTheGround()
+{
+    for (char const* reason :
+         {OverseerDecisions::ErrandCarriedThroughAir, OverseerDecisions::ErrandOntoThePlane,
+          OverseerDecisions::ErrandBelowTheWorld})
+    {
+        InMemoryRefusalStore store;
+        TravelRefusalBook ledger(store);
+        ledger.Refuse("Zug", "at:0:1.0,2.0,3.0", reason, T0);
+        ledger.NoteLethal("Zug", "vendor", T0);
+        Check("before the stone: refused",
+              ledger.CheckClaim("Zug", "at:0:1.0,2.0,3.0", TravelOwner::TownTrip, false, T0 + 60)
+                  .refuse);
+        Check("the lifted errand is named",
+              ledger.LiftGroundRefusal("Zug") == "at:0:1.0,2.0,3.0");
+        Check("after the stone: claimed again",
+              !ledger.CheckClaim("Zug", "at:0:1.0,2.0,3.0", TravelOwner::TownTrip, false, T0 + 61)
+                   .refuse);
+        Check("the deaths it counted stay", ledger.LethalStrikes("Zug", "vendor", T0 + 61) == 1);
+        Check("lifted once", ledger.LiftGroundRefusal("Zug").empty());
+        TravelRefusalBook after(store);
+        after.Restore(T0 + 62);
+        Check("a restart does not bring it back", !after.HasRefusal("Zug"));
+        Check("nor lose the deaths", after.LethalStrikes("Zug", "vendor", T0 + 62) == 1);
+    }
+
+    InMemoryRefusalStore store;
+    TravelRefusalBook ledger(store);
+    Check("nothing refused: nothing lifted", ledger.LiftGroundRefusal("Grug").empty());
+    for (char const* reason :
+         {"it was killing this character", OverseerDecisions::ErrandLethalRoad,
+          OverseerDecisions::PortalRoomGateRefused})
+    {
+        ledger.Refuse("Grug", "vendor", reason, T0);
+        Check("a refusal about the errand itself is kept",
+              ledger.LiftGroundRefusal("Grug").empty() && ledger.HasRefusal("Grug"));
+    }
+}
+
 void ClaimLogsFollowTheLastFencePerCharacter()
 {
     InMemoryRefusalStore store;
@@ -459,6 +502,7 @@ void OnlyTheDatabaseRefusalAdapterTouchesTheTableAndBookHoldsNoDuplicateMaps()
 
 int main()
 {
+    ALandedStoneLiftsOnlyWhatWasAboutTheGround();
     ClaimLogsFollowTheLastFencePerCharacter();
     ARefusalBlocksReClaimAndPersistsRow();
     AMapScopedRefusalIsScopedToItsOriginMapAndDeferredFromClaim();

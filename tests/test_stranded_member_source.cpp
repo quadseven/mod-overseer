@@ -76,7 +76,9 @@ int main()
         return Fail("cannot find DriveLoneCrossing");
     for (char const* needed :
          {"ReadCrossingFromWorld(", "OverseerDecisions::ReadCrossing(", "DeckEdgeToward(",
-          "StepOntoGround(", "generatePath*/ false", "CROSSING_HOLD_VERB"})
+          "StepOntoGround(", "generatePath*/ false", "CROSSING_HOLD_VERB",
+          "ReadTransportBeside(memo, route, p);",
+          "limits.clearOfHullSeconds = CROSSING_CLEAR_OF_HULL_SECONDS;"})
         if (drive.find(needed) == std::string::npos)
         {
             std::cerr << "the lone crossing must use " << needed << "\n";

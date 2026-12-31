@@ -1592,10 +1592,13 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
     // stone itself is otherwise available. A bind farther from the family
     // leader than the walker stands cannot end a split, it can only restart
     // one - the test the bridge's strand-hearth decision already applies to
-    // its own stone, and the one this ladder never applied to its. And an
-    // episode that began with the airborne guard's set-down is a landing
-    // this module made: the stone is not how a fresh one is answered, and
-    // after limits.seconds at the spot it is (#1952). Either refusal leaves
+    // its own stone, and the one this ladder never applied to its. That holds
+    // for a family that is nearly together, and for the first limits.seconds of
+    // the stand: past limits.splitYards there is no nearness left to keep, and
+    // a follower that has stood for the hour comes no nearer by standing on
+    // (#1952). And an episode that began with the airborne guard's set-down is
+    // a landing this module made: the stone is not how a fresh one is answered,
+    // and after limits.seconds at the spot it is (#1952). Either refusal leaves
     // the escalation unspent, so the streak stays armed and the walk rung
     // stays available on a later reading.
     std::string ownRefusal;
@@ -1603,6 +1606,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
         facts.offMeshFromAirborneSetDown &&
         facts.now - std::max(state.since, facts.airborneSetDownAt) < limits.seconds;
     bool const stoneAvailable = hearthVerdict.action == PlaneHearthAction::Hearth;
+    bool bindIsFarther = false;
     if (stoneAvailable)
     {
         if (facts.hasFamilyLeader)
@@ -1611,7 +1615,10 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
             float const bindDy = facts.bindY - facts.leaderY;
             float const hereDx = facts.x - facts.leaderX;
             float const hereDy = facts.y - facts.leaderY;
-            if (bindDx * bindDx + bindDy * bindDy > hereDx * hereDx + hereDy * hereDy)
+            float const hereSq = hereDx * hereDx + hereDy * hereDy;
+            bindIsFarther = bindDx * bindDx + bindDy * bindDy > hereSq;
+            if (bindIsFarther && hereSq <= limits.splitYards * limits.splitYards &&
+                verdict.standSeconds < limits.seconds)
                 ownRefusal = "its hearthstone bind is farther from its family leader "
                              "than where it stands, so the stone would restart the "
                              "family's split rather than end the stall";
@@ -1633,6 +1640,12 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
                               "the " +
                               std::to_string(limits.seconds) +
                               "s for which that landing refuses the stone";
+        if (bindIsFarther)
+            verdict.reason += "; its bind is farther from its family leader than where it "
+                              "stands, and that refuses the stone only within " +
+                              std::to_string(static_cast<int>(limits.splitYards)) +
+                              " yards of the leader and for the first " +
+                              std::to_string(limits.seconds) + "s of the stand";
         return verdict;
     }
     if (state.refusalSaidAt == 0 || facts.now - state.refusalSaidAt >= limits.saySeconds)
@@ -10102,6 +10115,12 @@ char const* AimedMoverName(AimedMover verdict)
     return "refuse, in formation";
 }
 
+bool ErrandRefusedForTheGround(std::string const& reason)
+{
+    return reason == ErrandCarriedThroughAir || reason == ErrandOntoThePlane ||
+           reason == ErrandBelowTheWorld;
+}
+
 AimedMover ReadAimedMover(AimedMoverFacts const& facts)
 {
     // Asked first because it is the one input that makes every other one
@@ -10137,6 +10156,13 @@ bool AimedMoverGrants(AimedMover verdict)
 {
     return verdict == AimedMover::GrantToLeader ||
            verdict == AimedMover::GrantToSteerer;
+}
+
+DiverterStep TravelDiverterStep(bool recorded, bool present)
+{
+    if (!present)
+        return DiverterStep::Leave;
+    return recorded ? DiverterStep::TakeAgain : DiverterStep::TakeAndRecord;
 }
 
 bool AimedMoverTravels(AimedMover verdict)
@@ -10312,10 +10338,14 @@ CrossingStep ReadCrossing(CrossingWorld const& world,
     // 6. EVERYBODY ASHORE, AND OFF EVERY TRANSPORT, ENDS IT. Both halves: the
     //    `aboard` test above has already taken every passenger out of `ashore`,
     //    so this cannot be reached by somebody standing on a deck.
+    //    NOT WHILE THE TRANSPORT STILL LIES BESIDE THEM, for a bounded time: one
+    //    step back onto the hull and the bot AI makes a passenger of them again.
     if (step.ashore == step.readable)
     {
         step.leg = CrossingLeg::Ashore;
-        step.action = CrossingAction::Done;
+        step.action = world.transportBeside && world.ashoreSeconds < limits.clearOfHullSeconds
+                          ? CrossingAction::Disembark
+                          : CrossingAction::Done;
         return step;
     }
 
@@ -10437,6 +10467,12 @@ std::string CrossingExplanation(CrossingStep const& step, CrossingWorld const& w
                    "ordinary travel takes it from here";
 
         case CrossingAction::Disembark:
+            if (step.leg == CrossingLeg::Ashore)
+                return "ashore on map " + destination + " for " +
+                       std::to_string(world.ashoreSeconds) +
+                       "s with the transport still beside it, so it is held where it "
+                       "stands until that has left: a step onto the hull would make it "
+                       "a passenger again";
             return std::to_string(step.stillAboard) +
                    " member(s) are on map " + destination +
                    " but still standing on the transport, which is not the same "
@@ -14494,6 +14530,51 @@ std::uint32_t DiedOnLegsOnPlan(std::vector<std::uint32_t> const& nodes,
                 ++count;
                 break;
             }
+    return count;
+}
+
+RouteLeap ReadRouteLeap(std::vector<RoutePoint> const& points, RouteLeapLimits const& limits)
+{
+    RouteLeap leap;
+    for (std::size_t i = 1; i < points.size(); ++i)
+    {
+        RoutePoint const& a = points[i - 1];
+        RoutePoint const& b = points[i];
+        if (!(PlaneDistance(a.x, a.y, b.x, b.y) < limits.withinYards))
+            continue;
+        leap.up = leap.up || b.z - a.z > limits.riseYards;
+        leap.down = leap.down || a.z - b.z > limits.riseYards;
+    }
+    return leap;
+}
+
+bool PriceRouteLeap(std::vector<RouteLink>& links, RouteLeaps& known, std::uint32_t from,
+                    std::uint32_t to, RouteLeap leap, RouteLeapLimits const& limits)
+{
+    bool news = false;
+    auto const price = [&](std::uint32_t a, std::uint32_t b)
+    {
+        if (!known.emplace(a, b).second)
+            return;
+        for (RouteLink& link : links)
+            if (link.onFoot && link.yards >= 0.f && link.from == a && link.to == b)
+            {
+                link.yards += limits.priceYards;
+                news = true;
+            }
+    };
+    if (leap.up)
+        price(from, to);
+    if (leap.down)
+        price(to, from);
+    return news;
+}
+
+std::uint32_t RouteLeapsOnPlan(std::vector<std::uint32_t> const& nodes, RouteLeaps const& known)
+{
+    std::uint32_t count = 0;
+    for (std::size_t i = 0; i + 1 < nodes.size(); ++i)
+        count += known.count({nodes[i], nodes[i + 1]}) ? 1 : 0;
     return count;
 }
 
@@ -19888,6 +19969,20 @@ bool RaidStopIsTriesSpent(std::string const& stopReason)
 {
     // mod-dungeon-clear's own words (kRaidStopPrefix), without the names.
     return stopReason.find("The raid stops, its tries are spent.") != std::string::npos;
+}
+
+std::string RaidTriesSpentSaid(std::vector<std::pair<std::string, std::string>> const& said,
+                               std::set<std::string>& seenWithout)
+{
+    std::string counts;
+    for (auto const& [name, reason] : said)
+    {
+        if (!RaidStopIsTriesSpent(reason))
+            seenWithout.insert(name);
+        else if (counts.empty() && seenWithout.count(name))
+            counts = reason;
+    }
+    return counts;
 }
 
 std::time_t RaidTriesSpentSince(RaidTriesSpentFacts const& facts)
@@ -30757,7 +30852,7 @@ bool CrossClockEnds(std::int64_t seconds, std::int64_t limitSeconds, CrossingLeg
     if (seconds <= limitSeconds)
         return false;
     bool const byTheShip = leg == CrossingLeg::WaitForTransport || leg == CrossingLeg::Aboard ||
-                           leg == CrossingLeg::Disembark;
+                           leg == CrossingLeg::Disembark || leg == CrossingLeg::Ashore;
     return !byTheShip || seconds > limitSeconds + CROSS_LAST_SHIP_SECONDS;
 }
 
@@ -31198,7 +31293,7 @@ QuestUseOutcome JudgeQuestUse(QuestUseReadBack const& read)
         return QuestUseOutcome::Unreadable;
     if (read.counterMoved || read.petGained)
         return QuestUseOutcome::Progressed;
-    if (read.itemConsumed || read.lootOpened || read.onCooldown)
+    if (read.itemConsumed || read.lootOpened || read.lootTaken || read.onCooldown)
         return QuestUseOutcome::Spent;
     return QuestUseOutcome::Nothing;
 }

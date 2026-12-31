@@ -1850,6 +1850,13 @@ constexpr uint32 CROSSING_MIN_BOARD_DWELL_MS = 15000;
 // on a deck twice that long, and the landing is surveyed ground level with it.
 constexpr float CROSSING_BOARD_REACH_YARDS = 40.0f;
 constexpr float CROSSING_WALK_OFF_REACH_YARDS = 80.0f;
+// A LONE PASSENGER ASHORE IS HELD UNTIL ITS TRANSPORT HAS LEFT. Let go on the
+// landing, a few yards from a docked hull, its own drives may walk it back onto
+// the deck, the bot AI boards it (PlayerbotAI.cpp, the transport check) and it
+// sails back. Gone is this far from the transport's own position, more than half
+// a hull; the bound is twice a stop of 60 seconds, so nobody is held for ever.
+constexpr float CROSSING_TRANSPORT_GONE_YARDS = 80.0f;
+constexpr uint32 CROSSING_CLEAR_OF_HULL_SECONDS = 120;
 // How long the hold lets a step on or off the deck run before the sweep may
 // re-take the slot. Eighty yards at run speed is under twelve seconds.
 constexpr uint32 CROSSING_STEP_WALK_SECONDS = 15;
@@ -2462,6 +2469,8 @@ constexpr uint32 TRAVEL_ROUTE_LINK_TRANSPORT = 3;
 // margin and bounds the work; a route that has not settled by then keeps the
 // last plan, which is today's behaviour.
 constexpr unsigned TRAVEL_ROUTE_GUARDED_PASSES = 6;
+// Which legs of the survey climb through the rock, and what they cost (#1534).
+constexpr OverseerDecisions::RouteLeapLimits ROUTE_LEAP_LIMITS{};
 // HOW MANY SURVEY NODES A ROUTE MAY REFUSE AS ITS WAY IN (2026-09-23), one per
 // navmesh check on a node the character cannot walk to. Three is the nearest
 // three nodes; past that the character is standing somewhere the survey does
@@ -7019,6 +7028,8 @@ public:
         // under. A second flight upstream rolls where the first one landed
         // carries the same status and another stamp.
         uint64 flightStamp{0};
+        // The leg whose lost `new rpg` was said, so it is said once a leg (#1534).
+        uint64 wheelSaidForLeg{0};
         // How far the flight master was when the leg was issued, or -1 when it
         // was not recorded. A leg only ever gets nearer; one that is far past
         // this has been carried off (FlightLegStrayed).
@@ -8065,6 +8076,12 @@ public:
     {
         _refusals.Refuse(name, target, reason, static_cast<std::int64_t>(std::time(nullptr)),
                          fromMap);
+    }
+
+    // See TravelRefusalBook::LiftGroundRefusal (#1534).
+    std::string LiftGroundRefusal(std::string const& name)
+    {
+        return _refusals.LiftGroundRefusal(name);
     }
 
     // The planned walk's length over the straight line to its aim, refused or not
@@ -21409,6 +21426,17 @@ private:
         return false;
     }
 
+    // Open the vendor's window, the way the client does. The core's handler
+    // also stops a vendor that walks a route while a player deals with it.
+    static void OpenVendorWindow(Player* who, Creature* vendor)
+    {
+        WorldPacket raw(CMSG_LIST_INVENTORY, 8);
+        raw << vendor->GetGUID();
+        WorldPackets::Item::ListInventory listing(std::move(raw));
+        listing.Read();
+        who->GetSession()->HandleListInventoryOpcode(listing);
+    }
+
     // The vendor's price for one of the item, priced as DoBuy and the core
     // price it: BuyPrice, then floor() of the reputation discount. False when
     // its list does not carry the item for gold.
@@ -26781,6 +26809,10 @@ private:
         // else and is thrown away rather than reused.
         std::set<std::uint64_t> measuredLegs;
         uint32 forOurMask{0};
+        // THE LEGS THAT LEAP UP THROUGH THE ROCK (#1534), priced on `links`
+        // when their points are read. A fact about the ground and not about a
+        // side, so `forOurMask` clears nothing here and no leg is priced twice.
+        OverseerDecisions::RouteLeaps leaps;
         // WHICH ZONE EACH SURVEY NODE STANDS IN (#1243), read off the map once
         // per map per process, and only once some zone on that map is dangerous
         // to somebody. A node's zone never changes.
@@ -27586,11 +27618,24 @@ private:
             DangerSpawnsNear(bot, mapId, points, TRAVEL_DANGER_GATHER_YARDS, groundRule,
                              false, dangerous);
 
-        bool learnedSomethingGuarded = false;
+        bool learnedSomething = false;
         for (std::size_t i = 0; i < legs.size(); ++i)
         {
             survey.measuredLegs.insert(LegKey(legs[i].first, legs[i].second));
             survey.measuredLegs.insert(LegKey(legs[i].second, legs[i].first));
+            if (OverseerDecisions::PriceRouteLeap(
+                    survey.links, survey.leaps, legs[i].first, legs[i].second,
+                    OverseerDecisions::ReadRouteLeap(legPoints[i], ROUTE_LEAP_LIMITS),
+                    ROUTE_LEAP_LIMITS))
+            {
+                learnedSomething = true;
+                LOG_INFO("module.overseer",
+                         "overseer: the survey leg {} to {} climbs more than {:.0f} yards "
+                         "within {:.0f} yards of ground, which nobody can walk; it is priced "
+                         "at {:.0f} yards more, so any way round is taken (#1534)",
+                         legs[i].first, legs[i].second, ROUTE_LEAP_LIMITS.riseYards,
+                         ROUTE_LEAP_LIMITS.withinYards, ROUTE_LEAP_LIMITS.priceYards);
+            }
             if (!guarded[i])
                 continue;
             OverseerDecisions::GroundDanger const danger =
@@ -27600,7 +27645,7 @@ private:
             // a node is counted by both rules, and one creature is one fight.
             float const worth = std::max(danger.detourYards, density[i].detourYards);
             MarkLegGuarded(survey, legs[i].first, legs[i].second, worth);
-            learnedSomethingGuarded = true;
+            learnedSomething = true;
             // SAID PER LEG AND ONLY FOR A LEG THAT COST SOMETHING, because this
             // is where the number a route is about to be decided on is actually
             // produced, and a budget that appears at the decision with no
@@ -27629,7 +27674,7 @@ private:
                          density[i].spawns, densityRule.reachPadYards,
                          densityRule.threshold, density[i].exposedYards);
         }
-        return learnedSomethingGuarded;
+        return learnedSomething;
     }
 
     // A MEASURED STAGING CORRIDOR IS WALKED INSTEAD OF A ROUTE (#342).
@@ -28280,6 +28325,18 @@ private:
                          OverseerDecisions::RoutePlanVerdictName(plan.verdict));
             NavmeshExitRoute(bot, want, name, target, route);
             return route;
+        }
+
+        // A PRICE IS NOT A DISTANCE (#1534): a plan with no way round a leap
+        // carries that leg's price in its yards, and what reads them wants yards.
+        if (std::uint32_t const leaps =
+                OverseerDecisions::RouteLeapsOnPlan(plan.nodes, survey.leaps))
+        {
+            plan.yards -= static_cast<float>(leaps) * ROUTE_LEAP_LIMITS.priceYards;
+            LOG_WARN("module.overseer",
+                     "overseer: '{}' is sent to '{}' and {} leg(s) of its route climb through "
+                     "the rock, with no way round in the survey (#1534)",
+                     name, target, leaps);
         }
 
         // EACH LEG'S SHARE OF THE POINTS IS KEPT (#502), so a death can be read
@@ -30344,6 +30401,19 @@ private:
     // follower too, but up to thirty seconds later, and not at all while the group's
     // leader is out of the world. In memory: a restart leaves it to that poll.
     std::set<std::string> _raidWalkLoans;
+
+    // The travel drive's grant of `new rpg`, for a walk under its own aim and for a leg
+    // to a flight master (#1534), and the one place a raid's loan is written down.
+    // False when the strategy did not go on: read back, never assumed.
+    bool LendTheWheel(std::string const& name, PlayerbotAI* botAI)
+    {
+        botAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
+        if (!CanBeSentToNpc(botAI))
+            return false;
+        if (WalksToItsRaid(name))
+            _raidWalkLoans.insert(name);
+        return true;
+    }
 
     // Asked on every raid poll after the door's holds, which give the loan back.
     void SettleRaidWalkLoans()
@@ -32946,8 +33016,15 @@ private:
     // config it was going to be restored to, so the two are lost consistently.
     std::map<std::string, TravelFocus> _travelFocus;
 
-    // Take down every diverter that is on this character's non-combat engine and
-    // is not already recorded as taken, and record what actually came off.
+    // Whether this errand took the strategy off and owes it back.
+    static bool OnRecord(TravelFocus const& focus, std::string const& strategy)
+    {
+        return std::find(focus.stoodDown.begin(), focus.stoodDown.end(), strategy) !=
+               focus.stoodDown.end();
+    }
+
+    // Take down every diverter that is on this character's non-combat engine, and
+    // record what actually came off and is not on record yet.
     // Returns what it took THIS call, which is empty on every poll after the
     // first unless something put a strategy back.
     std::string TakeDownDiverters(std::string const& name, PlayerbotAI* botAI)
@@ -32958,16 +33035,17 @@ private:
         std::vector<std::string> taking;
         for (char const* strategy : ESCORT_DIVERT_STRATEGIES)
         {
-            // Already ours. Asked before the engine is, because a strategy this
-            // module took is one the engine will say is absent, and re-taking it
-            // would be a second entry in the restore list.
-            if (std::find(focus.stoodDown.begin(), focus.stoodDown.end(), strategy) !=
-                focus.stoodDown.end())
-                continue;
+            // THE ENGINE IS ASKED ABOUT ONE ALREADY OURS TOO (#1534): upstream
+            // rebuilds a follower's strategies when its leader logs out, and one
+            // that came back stayed on for the rest of the trip. Whether it joins
+            // the restore list is decided below, so it is never owed twice.
             // StrategyPresent, the same predicate the command surface reads its
             // verdicts with, so "is it on" can never mean two different things
             // in one file. `false` is the non-combat engine.
-            if (!StrategyPresent(botAI, StrategyItem{strategy, false}))
+            if (OverseerDecisions::TravelDiverterStep(
+                    OnRecord(focus, strategy),
+                    StrategyPresent(botAI, StrategyItem{strategy, false})) ==
+                OverseerDecisions::DiverterStep::Leave)
                 continue;
             if (!change.empty())
                 change += ',';
@@ -33000,7 +33078,11 @@ private:
                 refused += strategy;
                 continue;
             }
-            focus.stoodDown.push_back(strategy);
+            // It was on the engine when it was put in `taking`, so only the
+            // record is asked again.
+            if (OverseerDecisions::TravelDiverterStep(OnRecord(focus, strategy), true) ==
+                OverseerDecisions::DiverterStep::TakeAndRecord)
+                focus.stoodDown.push_back(strategy);
             if (!took.empty())
                 took += ", ";
             took += strategy;
@@ -35992,6 +36074,36 @@ private:
                 }
                 if (state.flightSince && ownLeg)
                 {
+                    // THE LEG NEEDS THE WHEEL TOO (#1534). This hold ends the poll
+                    // above the grant every other walk gets, and a leader's logout
+                    // makes upstream rebuild its followers' strategies: `new rpg`
+                    // goes, `follow` comes back, the flight order stays. The leg
+                    // then read as under way while `follow` walked the character
+                    // for its leader. The status is a flight and not idle, so the
+                    // strategy goes on without a roll of its own.
+                    if (OverseerDecisions::AimedMoverGrants(mover))
+                    {
+                        bool const wentOn = LendTheWheel(name, botAI);
+                        bool const said = state.wheelSaidForLeg == state.flightStamp;
+                        state.wheelSaidForLeg = state.flightStamp;
+                        if (said)
+                            LOG_DEBUG("module.overseer",
+                                      "overseer: '{}' lost `new rpg` again on the same flight "
+                                      "leg to '{}' (#1534)",
+                                      name, target);
+                        else if (wentOn)
+                            LOG_WARN("module.overseer",
+                                     "overseer: '{}' lost `new rpg` on its way to a flight "
+                                     "master for its errand to '{}' - given back, so it goes on "
+                                     "to the flight and does not follow (#1534)",
+                                     name, target);
+                        else
+                            LOG_ERROR("module.overseer",
+                                      "overseer: '{}' lost `new rpg` on its way to a flight "
+                                      "master for its errand to '{}' and it would not go back "
+                                      "on - nothing walks it to the flight (#1534)",
+                                      name, target);
+                    }
                     state.progress.since = std::time(nullptr);
                     if (std::time(nullptr) - state.flightSince <=
                         TRAVEL_FLIGHT_BACKSTOP_SECONDS)
@@ -36845,8 +36957,7 @@ private:
                 ReadAimedMoverFor(name, bot, botAI, steersItself);
             if (OverseerDecisions::AimedMoverGrants(granting))
             {
-                botAI->ChangeStrategy("+new rpg", BOT_STATE_NON_COMBAT);
-                if (!CanBeSentToNpc(botAI))
+                if (!LendTheWheel(name, botAI))
                 {
                     // Read back rather than assumed, and loudly: an escort that
                     // silently failed to take is a follower standing at a door
@@ -36858,8 +36969,6 @@ private:
                               name, target);
                     continue;
                 }
-                if (WalksToItsRaid(name))
-                    _raidWalkLoans.insert(name);
                 // AND A RE-GRANT IS NOT A GRANT (#293). Reaching here with
                 // this errand having already held the wheel means something
                 // outside this drive took the strategy off a character that was
@@ -38651,6 +38760,13 @@ private:
 
             if (accepted)
             {
+                // The arming clears the text of the tank who leads, and of nobody
+                // else, and the same words can be back before the raid's next poll.
+                // So the text is read here too (RaidTriesSpentSaid).
+                auto const raidRun = onRaidDoorMap ? _raidRuns.find(subject.family) : _raidRuns.end();
+                if (raidRun != _raidRuns.end())
+                    OverseerDecisions::RaidTriesSpentSaid({{name, DungeonBrainStopReason(bot)}},
+                                                          raidRun->second.seenWithoutSpentWords);
                 // SAID ONCE PER ISSUE, and an issue happens once per stay. This
                 // is the line the issue asks for by name. "Accepted" is all it
                 // may claim: DcOnAction returned true, which for the elected
@@ -38797,7 +38913,7 @@ private:
             botAI->rpgInfo.ChangeToIdle();  // NewRpgInfo.h:110
         if (!travelTarget.empty())
             _travelAims.Refuse(name, travelTarget,
-                               "it carried the character through the air");
+                               OverseerDecisions::ErrandCarriedThroughAir);
         _travelAims.Release(name, "the airborne guard (carried through the air)");
         // Remember where this landing was made (#1936): if the character
         // reads off the mesh here, its episode began with this module's own
@@ -39437,8 +39553,7 @@ private:
             {
                 if (!travelTarget.empty())
                     _travelAims.Refuse(name, travelTarget,
-                                       "it walked the character onto the plane under "
-                                       "the world");
+                                       OverseerDecisions::ErrandOntoThePlane);
                 OverseerDecisions::PlaneHearthVerdict const hearth =
                     HearthOffThePlane(bot, name, groundOnRecord);
                 if (hearth.action == OverseerDecisions::PlaneHearthAction::Hearth ||
@@ -39502,7 +39617,7 @@ private:
                 // again after the fall and death have ended its current lease.
                 if (!travelTarget.empty())
                     _travelAims.Refuse(name, travelTarget,
-                                       "the walk carried the character below the world");
+                                       OverseerDecisions::ErrandBelowTheWorld);
 
                 // THE FLOOR AS A NUMBER, beside the surface overhead (#188). The
                 // two readings together are what separate "under a roof" from
@@ -39576,8 +39691,7 @@ private:
             {
                 if (!travelTarget.empty())
                     _travelAims.Refuse(name, travelTarget,
-                                       "it walked the character onto the plane under "
-                                       "the world");
+                                       OverseerDecisions::ErrandOntoThePlane);
                 // ITS OWN HEARTHSTONE FIRST, ON ITS OWN MAP ONLY. After a
                 // restart there is no ground on record and this line used to
                 // be the whole answer, for ever (2026-10-05). The stone is
@@ -42128,13 +42242,7 @@ private:
         WorldSession* session = bot->GetSession();
         uint64 const before = bot->GetMoney();
         uint32 const carriedBefore = bot->GetItemCount(itemId, false);
-        {
-            WorldPacket raw(CMSG_LIST_INVENTORY, 8);
-            raw << vendor->GetGUID();
-            WorldPackets::Item::ListInventory listing(std::move(raw));
-            listing.Read();
-            session->HandleListInventoryOpcode(listing);
-        }
+        OpenVendorWindow(bot, vendor);
         {
             WorldPacket raw(CMSG_BUY_ITEM, 8 + 4 + 4 + 4 + 1);
             raw << vendor->GetGUID();
@@ -59764,6 +59872,8 @@ private:
         uint32 crossingBerthGuardLevel{0};
         // When the crossing first aimed the member at a berth; zero until then.
         time_t crossingSince{0};
+        // When it was first read ashore at the far end; zero while it is not.
+        time_t ashoreSince{0};
         uint8 crossingSaid{255};
         time_t holdSaidAt{0};
         // A `cross-to-map` ROW'S CROSSING (see DoCrossToMap): the row it
@@ -60898,6 +61008,28 @@ private:
         }
     }
 
+    // Whether the transport a lone passenger came off still lies beside it, and
+    // since when that one is ashore (CROSSING_CLEAR_OF_HULL_SECONDS). Its clock
+    // starts again when it is a passenger again.
+    static void ReadTransportBeside(LoneCrossing& memo, CrossingRoute& route, Player* p)
+    {
+        OverseerDecisions::CrossingWorld& world = route.world;
+        bool ashore = false;
+        for (OverseerDecisions::CrossingMember const& m : route.members)
+            ashore = m.readable && !m.aboard &&
+                     (world.sameMap ? m.atLanding : m.mapId == world.destinationMap);
+        time_t const now = std::time(nullptr);
+        if (!ashore)
+            memo.ashoreSince = 0;
+        else if (!memo.ashoreSince)
+            memo.ashoreSince = now;
+        if (!ashore)
+            return;
+        world.ashoreSeconds = static_cast<uint32>(now - memo.ashoreSince);
+        MotionTransport* const live = LiveCrossingTransport(p, route.transportEntry);
+        world.transportBeside = live && p->GetExactDist2d(live) <= CROSSING_TRANSPORT_GONE_YARDS;
+    }
+
     void DriveLoneCrossing(std::string const& name)
     {
         auto const found = _loneCrossings.find(name);
@@ -60952,8 +61084,10 @@ private:
             route.world.overdue = true;
         route.world.leaderWaitSeconds =
             memo.crossingSince ? static_cast<uint32>(std::time(nullptr) - memo.crossingSince) : 0;
+        ReadTransportBeside(memo, route, p);
 
         OverseerDecisions::CrossingLimits limits;
+        limits.clearOfHullSeconds = CROSSING_CLEAR_OF_HULL_SECONDS;
         limits.berthArrivedYards = CROSSING_BERTH_ARRIVED_YARDS;
         limits.gatherYards = CROSSING_GATHER_YARDS;
         limits.minBoardDwellMs = CROSSING_MIN_BOARD_DWELL_MS;
@@ -61143,8 +61277,8 @@ private:
                                    route.landings);
                 if (fresh)
                     LOG_INFO("module.overseer",
-                             "overseer: '{}' is on map {} and still on '{}' - {}", name,
-                             destination, boat, why);
+                             "overseer: '{}' is on map {} and {} '{}' - {}", name,
+                             destination, step.leaderAboard ? "still on" : "off", boat, why);
                 break;
 
             case OverseerDecisions::CrossingAction::WalkOff:
@@ -63540,6 +63674,9 @@ private:
         // the order ended on that, carried across the release like the quorum's.
         time_t triesSpentSince{0};
         bool triesSpentEnded{false};
+        // Whom this order saw inside without those words, so that an earlier
+        // raid's do not count; carried across the release too.
+        std::set<std::string> seenWithoutSpentWords;
         // CLEAR's stall ladder: the head's position mark, the ratchet on it,
         // when the raid last credited a boss or moved, and the regroups spent
         // since that progress. Reset on every entry to CLEAR.
@@ -64874,20 +65011,19 @@ private:
     }
 
     // The dungeon module's words that a raid's tries are spent, from whoever inside
-    // it led by; empty when nobody carries them (RaidStopIsTriesSpent).
-    static std::string RaidTriesSpentWords(Group* group, OverseerDecisions::RaidDoor const* door)
+    // it led by; empty when nobody's words count (RaidTriesSpentSaid).
+    static std::string RaidTriesSpentWords(Group* group, OverseerDecisions::RaidDoor const* door,
+                                           RaidRunState& run)
     {
+        std::vector<std::pair<std::string, std::string>> said;
         for (GroupReference* ref = group && door ? group->GetFirstMember() : nullptr; ref;
              ref = ref->next())
         {
             Player* member = ref->GetSource();
-            if (!member || !member->IsInWorld() || member->GetMapId() != door->insideMapId)
-                continue;
-            std::string const reason = DungeonBrainStopReason(member);
-            if (OverseerDecisions::RaidStopIsTriesSpent(reason))
-                return reason;
+            if (member && member->IsInWorld() && member->GetMapId() == door->insideMapId)
+                said.emplace_back(member->GetName(), DungeonBrainStopReason(member));
         }
-        return std::string();
+        return OverseerDecisions::RaidTriesSpentSaid(said, run.seenWithoutSpentWords);
     }
 
     // ARM A RAID'S STOPPED CLEARING AGAIN (RaidClearRearmNext). The stop text is
@@ -65885,6 +66021,7 @@ private:
             {
                 run.quorumEnded = false;  // the order is gone; a new one starts clean
                 run.triesSpentEnded = false;
+                run.seenWithoutSpentWords.clear();
             }
             facts.triesSpentEnded = run.triesSpentEnded;
             facts.seatsTotal = unsigned(seats.size());
@@ -66313,7 +66450,7 @@ private:
                     RaidClearStall(roster.family, run, head, door, anyBusy, bossesDone);
                 facts.stallRegroup = stall == OverseerDecisions::RaidClearStallAction::Regroup;
                 OverseerDecisions::RaidTriesSpentFacts spent;
-                spent.stopReason = RaidTriesSpentWords(group, door);
+                spent.stopReason = RaidTriesSpentWords(group, door, run);
                 spent.insideCombat = facts.insideCombat;
                 spent.advancedAt = run.clearAdvancedAt;
                 spent.since = run.triesSpentSince;
@@ -66404,7 +66541,7 @@ private:
                 run.triesSpentEnded = true;
                 LOG_WARN("module.overseer",
                          "overseer: raid run for family '{}' ends the order - {}",
-                         roster.family, RaidTriesSpentWords(group, door));
+                         roster.family, RaidTriesSpentWords(group, door, run));
             }
 
             if (step.release)
@@ -66429,9 +66566,11 @@ private:
                     uint32_t const lastWipeMap = run.lastWipeMap;
                     bool const quorumEnded = run.quorumEnded;
                     bool const triesSpentEnded = run.triesSpentEnded;
+                    std::set<std::string> const seenWithoutSpentWords = run.seenWithoutSpentWords;
                     run = RaidRunState();
                     run.quorumEnded = quorumEnded;
                     run.triesSpentEnded = triesSpentEnded;
+                    run.seenWithoutSpentWords = seenWithoutSpentWords;
                     run.wipes = wipes;
                     run.lastWipeAt = lastWipeAt;
                     run.lastWipeMap = lastWipeMap;
@@ -89011,6 +89150,16 @@ private:
                     EndFarHold(check.targetName,
                                "its hearthstone landed somewhere new, so the catch-up "
                                "leg is judged again from there (wow-overseer#3183)");
+                    // AND SO IS THE ERRAND CALLED OFF FOR THE GROUND IT STOOD ON
+                    // (#1534). A stone is a long cooldown, so this cannot go round.
+                    if (std::string const again =
+                            _travelAims.LiftGroundRefusal(check.targetName);
+                        !again.empty())
+                        LOG_INFO("module.overseer",
+                                 "overseer: '{}' may take its errand to '{}' again - it was "
+                                 "called off for the ground it stood on, and its hearthstone "
+                                 "has set it down elsewhere (#1534)",
+                                 check.targetName, again);
                     // Home on a deck of Acherus, a death knight settles at its
                     // bind point for its next row (2026-10-09).
                     SettleOnTheDeck(bot, "hearth");
@@ -98221,6 +98370,11 @@ private:
             {
                 HoldAtTheMailbox(bot, check.targetName);
                 status = "applied";
+                // A sale opens no window by itself, and a vendor on its route
+                // walked away from the member that sells (wow-overseer#3731).
+                if (ev.goal == D::WalkGoal::Vendor)
+                    if (Creature* vendor = WalkCreatureInReach(bot, ev))
+                        OpenVendorWindow(bot, vendor);
                 if (ev.goal == D::WalkGoal::Mailbox)
                     LOG_INFO("module.overseer",
                              "overseer: mailbox walk {} - '{}' reached '{}' ({:.1f} yards, the "
@@ -99057,7 +99211,15 @@ public:
     static void NoteChestOpen(std::string const& name, ObjectGuid chest)
     {
         std::lock_guard<std::mutex> guard(ChestOpensLock());
-        ChestOpens()[name] = chest.GetRawValue();
+        ChestOpens()[name] = {chest.GetRawValue(), 0};
+    }
+
+    // How many items of that chest reached the bags of `name` (TakeChestLoot).
+    static uint32 ChestItemsTaken(std::string const& name)
+    {
+        std::lock_guard<std::mutex> guard(ChestOpensLock());
+        auto const it = ChestOpens().find(name);
+        return it == ChestOpens().end() ? 0 : it->second.taken;
     }
 
     static void ForgetChestOpen(std::string const& name)
@@ -99080,7 +99242,7 @@ public:
             std::lock_guard<std::mutex> guard(ChestOpensLock());
             auto const it = ChestOpens().find(who->GetName());
             if (it != ChestOpens().end())
-                opened = it->second;
+                opened = it->second.chest;
         }
         std::vector<uint8> const slots = OverseerDecisions::ChestLootSlots(
             opened, lootGuid.GetRawValue(), loot.items.size(), loot.quest_items.size());
@@ -99123,6 +99285,12 @@ public:
         for (auto const& [entry, held] : before)
             if (who->GetItemCount(entry) > held)
                 ++taken;
+        {
+            std::lock_guard<std::mutex> guard(ChestOpensLock());
+            auto const it = ChestOpens().find(who->GetName());
+            if (it != ChestOpens().end() && it->second.chest == opened)
+                it->second.taken += taken;
+        }
         LOG_INFO("module.overseer",
                  "overseer: '{}' takes the loot of chest {} it opened as the window opens: {} "
                  "slot(s) asked, quest items first, {} item(s) reached the bags - "
@@ -99141,9 +99309,14 @@ private:
         static std::mutex lock;
         return lock;
     }
-    static std::map<std::string, uint64>& ChestOpens()
+    struct ChestOpen
     {
-        static std::map<std::string, uint64> opens;
+        uint64 chest{0};
+        uint32 taken{0};
+    };
+    static std::map<std::string, ChestOpen>& ChestOpens()
+    {
+        static std::map<std::string, ChestOpen> opens;
         return opens;
     }
 
@@ -99554,6 +99727,9 @@ private:
                 D::QuestUsePetGained(check.ev.petBefore, bot->GetPetGUID().GetRawValue());
             read.petGained = check.ev.petGained;
             read.lootOpened = !check.ev.lootOpenBefore && !bot->GetLootGUID().IsEmpty();
+            // A chest is emptied and shut long before its use is judged, and an
+            // item the quest only uses moves no counter (wow-overseer#4431).
+            read.lootTaken = check.ev.gameObject && ChestItemsTaken(check.targetName) != 0;
 
             ReleaseHold(check.targetName, bot, "the quest use row ended", QUEST_USE_HOLD_VERB);
             ForgetChestOpen(check.targetName);
@@ -99767,6 +99943,41 @@ private:
         who->GetSession()->HandlePetCastSpellOpcode(raw);
     }
 
+    // WHERE THE TIME OF A FLIGHT GOES (wow-overseer#3666). The core flies a new Eye
+    // down by its own script and hands it over with an aura at the end. A flight
+    // that is lost or runs out of time says neither how far that came nor what held
+    // it. One line every five seconds does. It reads and changes nothing.
+    static constexpr uint32 EYE_SAY_EVERY_MS = 5000;
+    static constexpr uint32 EYE_ROOT_AURA = 51860;   // the script's own root
+    static constexpr uint32 EYE_BOOST_AURA = 51923;  // on while it flies down
+
+    static void SayWhereTheEyeIs(Player* who, Unit* eye, EyeFlight const& flight,
+                                 uint32 elapsedMs, float yardsToHover)
+    {
+        if (flight.waitedMs / EYE_SAY_EVERY_MS == (flight.waitedMs - elapsedMs) / EYE_SAY_EVERY_MS)
+            return;
+        bool const channel = who->HasAura(flight.errand->controlSpell);
+        if (!eye)
+        {
+            LOG_INFO("module.overseer",
+                     "overseer: the eye of '{}' at {}ms: none held (seen before {}, channel {})",
+                     flight.targetName, flight.waitedMs, flight.eyeSeen, channel);
+            return;
+        }
+        LOG_INFO("module.overseer",
+                 "overseer: the eye of '{}' at {}ms: map {} ({:.1f}, {:.1f}, {:.1f}), {:.1f} yards "
+                 "to the next building, {:.1f} from its owner; root state {} flag {}, "
+                 "auras root {} boost {} flight {}, motion {} spline done {}, client moves it {}, "
+                 "channel {}",
+                 flight.targetName, flight.waitedMs, eye->GetMapId(), eye->GetPositionX(),
+                 eye->GetPositionY(), eye->GetPositionZ(), yardsToHover, eye->GetExactDist(who),
+                 eye->HasUnitState(UNIT_STATE_ROOT), eye->HasUnitMovementFlag(MOVEMENTFLAG_ROOT),
+                 eye->HasAura(EYE_ROOT_AURA), eye->HasAura(EYE_BOOST_AURA),
+                 eye->HasAura(flight.errand->flightAura),
+                 uint32(eye->GetMotionMaster()->GetCurrentMovementGeneratorType()),
+                 eye->movespline->Finalized(), eye->GetClientControlling() != nullptr, channel);
+    }
+
     void ResolveEyeFlights(uint32 elapsedMs)
     {
         namespace D = OverseerDecisions;
@@ -99818,6 +100029,7 @@ private:
                 facts.eyeMoving = !eye->movespline->Finalized();
                 facts.eyeChanneling = eye->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
             }
+            SayWhereTheEyeIs(who, eye, flight, elapsedMs, facts.yardsToHover);
             facts.siphonsHere = next ? next->siphons : 0;
             facts.recalls = flight.recalls;
             facts.cuts = flight.cuts;

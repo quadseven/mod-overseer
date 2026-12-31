@@ -23,7 +23,10 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace OverseerDecisions;
 
@@ -163,16 +166,89 @@ void TheAdapter(std::string const& text)
     std::size_t const mark = at("run.triesSpentEnded = true;");
     std::size_t const release = at("if (ReleaseRaidRun(roster.family");
     Check("the end is on the book before the release", step < mark && mark < release);
+    std::size_t const armed = text.find("botAI->DoSpecificAction(\"dc on\", Event(\"dc\", raidWing, issuer), true);");
+    std::size_t const cleared = text.find("RaidTriesSpentSaid({{name, DungeonBrainStopReason(bot)}},", armed);
+    Check("the armed one's text is read right after the arming",
+          armed != std::string::npos && cleared != std::string::npos && cleared - armed < 1400);
+    Check("a new order knows nobody yet", at("run.seenWithoutSpentWords.clear();") < kept);
+    Check("whose words count is asked", text.find("RaidTriesSpentSaid(said, run.seenWithoutSpentWords)") !=
+                                            std::string::npos);
+    Check("the memory is carried across the release",
+          text.find("run.seenWithoutSpentWords = seenWithoutSpentWords;", release) != std::string::npos);
     std::size_t const wiped = text.find("run = RaidRunState();", release);
     std::size_t const back = text.find("run.triesSpentEnded = triesSpentEnded;", release);
     Check("and is carried across it", wiped != std::string::npos && back != std::string::npos &&
                                           wiped < back && back - wiped < 200);
+}
+// The words of the members inside at one poll, and what the raid says by them.
+void AnotherTanksOldWords()
+{
+    using Said = std::vector<std::pair<std::string, std::string>>;
+    std::string const wait = "Dungeon clear stopped: the party never became ready after 180s";
+    std::set<std::string> without;
+
+    // Abel led the last raid and still carries its words; Bert leads this one. The raid drinks for
+    // three minutes, which is longer than the two an order waits.
+    RaidTriesSpentFacts facts;
+    facts.advancedAt = 990;
+    for (std::time_t now = 1000; now <= 1180; now += 5)
+    {
+        facts.stopReason = RaidTriesSpentSaid(Said{{"Abel", SPENT}, {"Bert", ""}}, without);
+        facts.now = now;
+        facts.since = RaidTriesSpentSince(facts);
+        Check("another tank's old words, the raid drinks for three minutes, the order stands",
+              facts.since == 0);
+    }
+
+    // Bert was seen without them, so Bert's own words count.
+    Check("the words of a tank who came in without them count",
+          RaidTriesSpentSaid(Said{{"Abel", SPENT}, {"Bert", SPENT}}, without) == SPENT);
+
+    // Abel is armed, which clears the text, and says it anew.
+    Check("an armed tank carries none", RaidTriesSpentSaid(Said{{"Abel", ""}}, without).empty());
+    Check("and its new words count", RaidTriesSpentSaid(Said{{"Abel", SPENT}}, without) == SPENT);
+
+    // A tank of the last raid who comes in late was never seen without them.
+    Check("a late comer's old words do not count",
+          RaidTriesSpentSaid(Said{{"Cora", SPENT}}, without).empty());
+    Check("another stop is no old word of this kind",
+          RaidTriesSpentSaid(Said{{"Cora", wait}}, without).empty() && without.count("Cora"));
+}
+
+// A second order into the same instance under the same tank: every boss is tried out there, so the
+// module says the same words again before the first poll.
+void TheSameTankArmedByThisOrder()
+{
+    using Said = std::vector<std::pair<std::string, std::string>>;
+    std::set<std::string> without;
+
+    // Each of the family is asked at the arming. It clears the text of Abel, who leads; Bert, who
+    // led an earlier raid, only follows and keeps the old one.
+    RaidTriesSpentSaid(Said{{"Abel", ""}}, without);
+    RaidTriesSpentSaid(Said{{"Bert", SPENT}}, without);
+    Check("a follower's old words are not new by an arming",
+          RaidTriesSpentSaid(Said{{"Abel", ""}, {"Bert", SPENT}}, without).empty());
+
+    RaidTriesSpentFacts facts;
+    facts.advancedAt = 990;
+    for (std::time_t now = 1000; now <= 1000 + RAID_TRIES_SPENT_SECONDS; now += 5)
+    {
+        facts.stopReason = RaidTriesSpentSaid(Said{{"Abel", SPENT}, {"Bert", SPENT}}, without);
+        facts.now = now;
+        facts.since = RaidTriesSpentSince(facts);
+    }
+    Check("same tank, armed by this order, the same words at the first poll: two minutes count",
+          facts.since == 1000);
+    Check("and the order ends",
+          StepRaidRun(RaidRunPhase::Clear, Clearing(facts.now - facts.since)).triesSpentEnds);
 }
 }  // namespace
 
 int main()
 {
     TheWords();
+    AnotherTanksOldWords();
+    TheSameTankArmedByThisOrder();
     TheClock();
     TheOrderEnds();
     TheReleaseWaitsAndTheOrderStaysEnded();

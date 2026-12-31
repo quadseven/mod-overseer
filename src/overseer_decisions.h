@@ -1669,6 +1669,10 @@ struct StallRecoveryLimits
     // that refusal allows and this module's own bound agrees with it.
     float nearestMeshYards{20.f};
     float movedResetYards{25.f};
+    // How near its family leader a walker must stand for a farther bind to
+    // refuse the stone (StallRecoveryFacts::hasFamilyLeader). The refusal keeps
+    // together a family that nearly is; farther off there is nothing to keep.
+    float splitYards{1000.f};
     // THE QUICK RULE FOR A WALKER THAT STANDS STILL OFF THE MESH. With the
     // streak armed (`releases` seen) and the walker within `stillYards` of one
     // spot for `stillSeconds`, the recovery does not wait for the full hour
@@ -1743,7 +1747,10 @@ struct StallRecoveryFacts
     // refused when the bind is farther from the leader than the walker
     // stands: that stone restarts the family's split instead of ending the
     // stall, which is the test the bridge's strand-hearth decision already
-    // applies to its own stone. hasFamilyLeader false (ungrouped, the walker
+    // applies to its own stone. It refuses only within
+    // StallRecoveryLimits::splitYards of the leader and only for the first
+    // StallRecoveryLimits::seconds of the stand (#1952): a follower that cannot
+    // walk stood off the mesh for hours under it. hasFamilyLeader false (ungrouped, the walker
     // is the leader itself, the leader not found or on another map) keeps
     // the old behaviour exactly.
     bool hasFamilyLeader{false};
@@ -9978,6 +9985,7 @@ struct QuestUseReadBack
     bool counterMoved{false};   // QuestLogCounter differs from the one taken before
     bool itemConsumed{false};   // fewer of the item than before (use-item-on)
     bool lootOpened{false};     // a loot window is open on the character
+    bool lootTaken{false};      // the opener's loot reached the bags, the window closed since
     bool onCooldown{false};     // the item's spell cooldown started (use-item-on)
     bool petGained{false};      // a pet the character did not have (QuestUsePetGained)
 };
@@ -12310,6 +12318,20 @@ AimedMover ReadAimedMover(AimedMoverFacts const& facts);
 // acts on them - the same discipline ErrandRunsAlone keeps above.
 bool AimedMoverGrants(AimedMover verdict);
 
+// WHAT THE TRAVEL FOCUS DOES ABOUT ONE DIVERTER ON ONE POLL (#1534). `recorded`:
+// this errand already took it off and owes it back. `present`: it is on the engine
+// now. Both at once is a strategy somebody put back mid-errand, which upstream does
+// to every follower when its leader logs out.
+enum class DiverterStep : std::uint8_t
+{
+    Leave,
+    TakeAndRecord,
+    // Taken off, and not owed twice.
+    TakeAgain,
+};
+
+DiverterStep TravelDiverterStep(bool recorded, bool present);
+
 // IS THIS CHARACTER ACTUALLY GOING ANYWHERE UNDER THIS AIM? The form the
 // ERRAND BUDGET asks, and the third reading of the same five facts rather than
 // a fourth rule about them.
@@ -12566,6 +12588,12 @@ struct CrossingWorld
     // the two above is true.
     std::uint32_t dwellLeftMs{0};
     std::uint32_t leaderWaitSeconds{0};
+    // THE TRANSPORT IS STILL BESIDE THE ONE WHO CAME OFF IT, docked or casting
+    // off, and for how long that one has been ashore. The bot AI takes a bot
+    // aboard any deck it finds under its feet, once a second and without a word
+    // in this module's log, so a passenger let go beside the hull may sail back.
+    bool transportBeside{false};
+    std::uint32_t ashoreSeconds{0};
 };
 
 struct CrossingLimits
@@ -12584,6 +12612,9 @@ struct CrossingLimits
     std::uint32_t minBoardDwellMs{0};
     float fetchPastYards{0.f};
     std::uint32_t fetchWaitSeconds{0};
+    // How long somebody ashore is held for the transport beside it to leave.
+    // Zero, the default, holds nobody.
+    std::uint32_t clearOfHullSeconds{0};
 };
 
 struct CrossingStep
@@ -17826,6 +17857,46 @@ std::uint32_t PriceDiedOnLegs(std::vector<RouteLink>& links, std::vector<DiedOnL
 // a plan that still walks one (there was no cheaper way round) can say so.
 std::uint32_t DiedOnLegsOnPlan(std::vector<std::uint32_t> const& nodes,
                                std::vector<DiedOnLeg> const& died, std::time_t now);
+
+// A LEG THAT LEAPS UP THROUGH THE ROCK (#1534). The shipped survey holds walking
+// legs whose recorded points climb tens of yards within a few yards of ground: one
+// leaves Undercity's royal quarter 90 yards up in four. Nobody walks that, and the
+// planner took it for the short way out. Some of these legs are the only recorded
+// road from a place, so they are priced and not left out: any way round wins, and
+// a journey with none is planned as before.
+struct RouteLeapLimits
+{
+    // Two recorded points less than `withinYards` apart on the ground and more
+    // than `riseYards` apart in height are a leap.
+    float riseYards{20.f};
+    float withinYards{10.f};
+    // More than any way round the survey holds, less than a zone that kills
+    // (ZoneDangerLimits::priceYards), so nobody is sent through one to avoid a leap.
+    float priceYards{20000.f};
+};
+
+// Read along the points in the order they were recorded.
+struct RouteLeap
+{
+    bool up{false};
+    bool down{false};
+};
+
+RouteLeap ReadRouteLeap(std::vector<RoutePoint> const& points, RouteLeapLimits const& limits);
+
+// Legs by (from, to), in the direction that climbs.
+using RouteLeaps = std::set<std::pair<std::uint32_t, std::uint32_t>>;
+
+// Price what the leg `from`-`to` was read to hold on the survey's own links: a
+// leap up on that leg, a leap down on the way back, which climbs it. Each leg once,
+// whatever is read again. True when a leg was priced that was not before, so the
+// caller plans again. A link the survey refused (negative cost) stays refused.
+bool PriceRouteLeap(std::vector<RouteLink>& links, RouteLeaps& known, std::uint32_t from,
+                    std::uint32_t to, RouteLeap leap, RouteLeapLimits const& limits);
+
+// How many legs of a planned node sequence are priced leaps, so the caller can take
+// the price out of the plan's yards and say that no way round was found.
+std::uint32_t RouteLeapsOnPlan(std::vector<std::uint32_t> const& nodes, RouteLeaps const& known);
 
 // WHETHER AN ERRAND'S ROUTE IS PLANNED AGAIN AFTER A DEATH ON IT (#502). A
 // route is planned once per errand and kept until the aim changes. A catch-up
@@ -23334,11 +23405,19 @@ bool RaidStopIsPartyWait(std::string const& stopReason);
 // the instance, regrouped and skipped, until the order's own ceiling hours later.
 // The order ends instead and is not formed again until it is given anew.
 //
-// A tank who led another raid can still carry the text of that one, so the words
-// alone end nothing: the raid must also have stood this long without a fight, a
-// credited boss or a way walked, which a raid that is still clearing never does.
+// The words alone end nothing: the raid must also have stood this long without a
+// fight, a credited boss or a way walked. A rest for mana can last longer than that,
+// so the words must be this raid's own (RaidTriesSpentSaid).
 constexpr long RAID_TRIES_SPENT_SECONDS = 2 * 60;
 bool RaidStopIsTriesSpent(std::string const& stopReason);
+
+// A tank who led another raid carries the text of that one until it is armed again.
+// So a member's words count only once this order has seen that member without them,
+// at a poll or right after an accepted arming.
+// `said` is the name and the stop text of each member inside; `seenWithout` is the
+// order's memory, added to here. Empty when nobody's words count.
+std::string RaidTriesSpentSaid(std::vector<std::pair<std::string, std::string>> const& said,
+                               std::set<std::string>& seenWithout);
 
 struct RaidTriesSpentFacts
 {
@@ -27189,6 +27268,16 @@ char const* ErrandRoadWalkWord(ErrandRoadFacts const& facts);
 // The refusal recorded against the aim, and said to whoever wrote it.
 constexpr char const* ErrandLethalRoad =
     "the road to the errand crosses ground far above the family's level";
+
+// REFUSED FOR THE GROUND IT STOOD ON, NOT FOR THE ERRAND (#1534). Each of these
+// says what one walk did from one place. Once a hearthstone has set the character
+// down somewhere else they say nothing about the next walk, and keeping them left it
+// to `follow`, which took it back to the same edge.
+constexpr char const* ErrandCarriedThroughAir = "it carried the character through the air";
+constexpr char const* ErrandOntoThePlane =
+    "it walked the character onto the plane under the world";
+constexpr char const* ErrandBelowTheWorld = "the walk carried the character below the world";
+bool ErrandRefusedForTheGround(std::string const& reason);
 
 // ---------------------------------------------------------------------------
 // THE DUNGEON RUN TIMELINE (overseer_dungeon_run_event).
@@ -34294,8 +34383,8 @@ std::string CrossTimeoutJson(std::string const& reason, bool retry, std::uint32_
 
 // THE TIME OF ONE MORE SHIP. The limit of a crossing counts the walk to the berth
 // too, and a long walk left some a few minutes at the pier: one stepped aboard and
-// was ended five seconds later. A crossing that stands at the berth or on the deck
-// when its limit is over goes on for this long at most.
+// was ended five seconds later. A crossing that stands at the berth, on the deck or
+// ashore beside it when its limit is over goes on for this long at most.
 constexpr std::int64_t CROSS_LAST_SHIP_SECONDS = 600;
 // Is a crossing that began `seconds` ago, with this limit and last read on this leg,
 // out of time?

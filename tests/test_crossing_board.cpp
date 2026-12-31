@@ -338,6 +338,47 @@ void NoLandingIsNoWalkOff()
                 CrossingAction::Disembark);
 }
 
+// Ashore a few yards from the hull: held until the transport has left, because a
+// step back onto it makes a passenger of him again and it sails.
+void AshoreBesideTheHullIsNotOverYet()
+{
+    CrossingLimits limits = Limits();
+    limits.clearOfHullSeconds = 120;
+    CrossingWorld w = Docks();
+    w.transportBeside = true;
+    std::vector<CrossingMember> const ashore = {Leader(0, 0.f)};
+    for (bool const docked : {true, false})
+        for (std::uint32_t const seconds : {0u, 119u})
+        {
+            w.dockedAtDestination = docked;
+            w.ashoreSeconds = seconds;
+            CrossingStep const step = ReadCrossing(w, ashore, limits);
+            CheckAction("ashore beside the hull, docked or casting off: held", step.action,
+                        CrossingAction::Disembark);
+            CheckLeg("on the ashore leg", step.leg, CrossingLeg::Ashore);
+            CheckSays("and says what it waits for", CrossingExplanation(step, w),
+                      "held where it stands until that has left");
+        }
+
+    w.ashoreSeconds = 120;
+    CheckAction("the bound is over: done", ReadCrossing(w, ashore, limits).action,
+                CrossingAction::Done);
+    w.ashoreSeconds = 5;
+    CheckAction("nobody set the bound: done", ReadCrossing(w, ashore, Limits()).action,
+                CrossingAction::Done);
+    w.transportBeside = false;
+    CheckAction("the transport has left: done", ReadCrossing(w, ashore, limits).action,
+                CrossingAction::Done);
+
+    // Aboard again: walked off again, as on the first time.
+    w.transportBeside = true;
+    w.dockedAtDestination = true;
+    w.dwellLeftMs = 50000;
+    CheckAction("a passenger again: walked off again",
+                ReadCrossing(w, {Leader(0, 0.f, true)}, limits).action,
+                CrossingAction::WalkOff);
+}
+
 // The leader is off, a follower is still on: the follower follows him off, and
 // nothing is ordered to anybody.
 void TheLeaderAshoreWaitsForHisFollowers()
@@ -634,6 +675,7 @@ int main()
     NotYetDockedIsNotAWalkOff();
     AStopAboutToEndIsNotAWalkOff();
     NoLandingIsNoWalkOff();
+    AshoreBesideTheHullIsNotOverYet();
     TheLeaderAshoreWaitsForHisFollowers();
     AboardAtTheOriginRidesEvenWhileDocked();
     ALeaderAboardWithoutHisFamilyStepsBack();

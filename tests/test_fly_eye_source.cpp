@@ -92,7 +92,21 @@ int main()
     Expect(Has(cast, "HandlePetCastSpellOpcode(raw)"),
            "the Eye casts through the client's own packet");
 
-    for (std::string const& body : {start, poll, cast})
+    // Where the eye is and what holds it, said while it flies and only said.
+    Expect(Has(poll, "SayWhereTheEyeIs(who, eye, flight, elapsedMs, facts.yardsToHover);"),
+           "every poll of a flight may say where the eye is");
+    std::string const said = Body(text, "static void SayWhereTheEyeIs(");
+    for (char const* needed :
+         {"flight.waitedMs / EYE_SAY_EVERY_MS", "GetPositionX()", "UNIT_STATE_ROOT",
+          "MOVEMENTFLAG_ROOT", "EYE_ROOT_AURA", "EYE_BOOST_AURA", "flight.errand->flightAura",
+          "GetCurrentMovementGeneratorType()", "movespline->Finalized()", "GetExactDist(who)",
+          "GetClientControlling()", "flight.errand->controlSpell"})
+        Expect(Has(said, needed), std::string("the eye's line names ") + needed);
+    for (char const* never : {"MovePoint", "RemoveAura", "SetControlled", "ClearUnitState",
+                              "RemoveUnitMovementFlag", "DriveEyeCast", "WriteCommandRow"})
+        Expect(!Has(said, never), std::string("the eye's line changes nothing: ") + never);
+
+    for (std::string const& body : {start, poll, cast, said})
         for (char const* never : {"NearTeleportTo", "TeleportTo(", "->CastSpell(", "KilledMonster",
                                   "CompleteQuest", "AreaExploredOrEventHappens"})
             Expect(!Has(body, never), std::string("the flight never uses ") + never);
