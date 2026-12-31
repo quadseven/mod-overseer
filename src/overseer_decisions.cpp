@@ -19508,17 +19508,19 @@ char const* RaidRunPhaseName(RaidRunPhase phase)
     return "IDLE";
 }
 
-bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool inItsRaid,
+bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool walkedByItsRaid,
                     bool playedByAPerson)
 {
-    return phase == RaidRunPhase::Assemble && runHoldsItsAim && inItsRaid && !playedByAPerson;
+    bool const walks = phase == RaidRunPhase::Assemble || phase == RaidRunPhase::Hold ||
+                       phase == RaidRunPhase::Clear || phase == RaidRunPhase::Recover;
+    return walks && runHoldsItsAim && walkedByItsRaid && !playedByAPerson;
 }
 
 RaidWalkLoan ReadRaidWalkLoan(RaidWalkLoanFacts const& facts)
 {
     if (!facts.online)
         return RaidWalkLoan::Forget;
-    if (facts.assembles || facts.flies || facts.held)
+    if (facts.walked || facts.flies || facts.held)
         return RaidWalkLoan::Keep;
     return facts.steersAnyway ? RaidWalkLoan::Forget : RaidWalkLoan::TakeBack;
 }
@@ -19815,6 +19817,14 @@ char const* RaidPullBossName(unsigned bossesDone)
 bool RaidRunKeepsItsPeople(RaidRunPhase phase)
 {
     return phase != RaidRunPhase::Idle;
+}
+
+RaidRunPhase RaidPhaseOfMember(RaidRunPhase ownFamilys, bool inRaidGroup,
+                               RaidRunPhase groupLeaders, RaidRunPhase lineUps)
+{
+    if (ownFamilys != RaidRunPhase::Idle || !inRaidGroup)
+        return ownFamilys;
+    return groupLeaders != RaidRunPhase::Idle ? groupLeaders : lineUps;
 }
 
 bool RaidGhostMayBeWalked(long ghostSeconds)

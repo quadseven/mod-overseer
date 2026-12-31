@@ -253,6 +253,24 @@ int main()
         Check(IndividualRoams(f), "so its people roam again");
     }
 
+    // Whose run a member is on.
+    {
+        RaidRunPhase const idle = RaidRunPhase::Idle;
+        RaidRunPhase const back = RaidRunPhase::Recover;
+        Check(RaidPhaseOfMember(back, false, idle, idle) == back,
+              "one of the head's family is on its run, grouped or not");
+        Check(RaidPhaseOfMember(idle, true, back, idle) == back,
+              "a raider of another family is on the run of his raid's leader");
+        Check(RaidPhaseOfMember(idle, true, idle, back) == back,
+              "and stays on it when the head drops out and the lead passes on");
+        Check(RaidPhaseOfMember(idle, false, idle, back) == idle,
+              "a name on the line-up that stands in no raid is on no run");
+        Check(RaidPhaseOfMember(idle, true, idle, idle) == idle,
+              "a raid of nobody's order is on no run");
+        Check(RaidPhaseOfMember(RaidRunPhase::Form, true, back, back) == RaidRunPhase::Form,
+              "his own family's run speaks first");
+    }
+
     // --- the death limit -------------------------------------------------------
     RoamDeathLimits const limits;
     Check(limits.deaths == 3, "the limit is three deaths");

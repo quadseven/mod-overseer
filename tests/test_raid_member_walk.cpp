@@ -2,8 +2,8 @@
  * A family member keeps `new rpg` on its raid's walk to the door (wow-overseer
  * ticket 765). The rule, and the five places that ask it.
  *
- * The expected answers are the task's: only while the raid assembles, only for an aim
- * the raid run itself holds, never for a character a person plays.
+ * The expected answers are the task's: only while the raid assembles or walks its
+ * raiders back to the door (#2079), only for an aim the raid run itself holds, never for a character a person plays.
  *
  * Compiled against src/overseer_decisions.cpp.
  */
@@ -54,11 +54,25 @@ void OnlyOnTheRaidsOwnWalk()
     Check("an aim the run does not hold gives it nothing",
           !RaidWalkSteers(RaidRunPhase::Assemble, false, true, false));
     for (RaidRunPhase const phase :
-         {RaidRunPhase::Idle, RaidRunPhase::Form, RaidRunPhase::Restage, RaidRunPhase::Enter,
-          RaidRunPhase::Hold, RaidRunPhase::Clear, RaidRunPhase::Recover})
+         {RaidRunPhase::Idle, RaidRunPhase::Form, RaidRunPhase::Restage, RaidRunPhase::Enter})
         Check("nor does any other phase", !RaidWalkSteers(phase, true, true, false));
     Check("a person's character is lent nothing",
           !RaidWalkSteers(RaidRunPhase::Assemble, true, true, true));
+}
+
+// After a wipe (#2079): the run wrote the walk to the door for its living raiders
+// outside and nothing walked them, because only ASSEMBLE lent them the strategy.
+void TheWayBackIsWalkedToo()
+{
+    for (RaidRunPhase const phase :
+         {RaidRunPhase::Hold, RaidRunPhase::Clear, RaidRunPhase::Recover})
+    {
+        Check("a raider the run walks back to its door steers itself",
+              RaidWalkSteers(phase, true, true, false));
+        Check("not on an aim the run does not hold", !RaidWalkSteers(phase, false, true, false));
+        Check("nor when the run is not walking it", !RaidWalkSteers(phase, true, false, false));
+        Check("nor a person's character", !RaidWalkSteers(phase, true, true, true));
+    }
 }
 
 void WhoLeftTheRaidDoesNotWalkToIt()
@@ -73,10 +87,10 @@ void OnlyTheLoanIsTakenBack()
     // flight, and one that steers by another right.
     RaidWalkLoanFacts facts;
     facts.online = true;
-    facts.assembles = true;
-    Check("while its raid assembles it keeps the loan",
+    facts.walked = true;
+    Check("while its raid walks it there it keeps the loan",
           ReadRaidWalkLoan(facts) == RaidWalkLoan::Keep);
-    facts.assembles = false;
+    facts.walked = false;
     Check("however that ended, it is taken back",
           ReadRaidWalkLoan(facts) == RaidWalkLoan::TakeBack);
     RaidWalkLoanFacts other = facts;
@@ -126,7 +140,15 @@ void ThePlacesThatAsk()
     Check("and a person is asked for", walks.find("PlayedByAPerson(") != std::string::npos);
 
     Check("and its raid's own group",
-          walks.find("InAnAssemblingRaid(member)") != std::string::npos);
+          walks.find("WalkedByItsRaid(member)") != std::string::npos);
+    // The head's family book does not name a raider of another family.
+    Check("the phase is the raid's, whatever family the raider is of",
+          walks.find("RaidPhaseOf(member, name)") != std::string::npos &&
+              walks.find("_raidRunPhaseByMember") == std::string::npos);
+    std::string const walked = Body(text, "    bool WalkedByItsRaid(Player* member) const");
+    Check("inside, only who is still on the way back is walked, so the loan ends at the door",
+          walked.find("run.seatsToDoor && run.seatsWalking.count(member->GetName())") !=
+              std::string::npos);
     // Only a grant this module has just made for that walk is written down as lent.
     std::size_t const lends = text.find("_raidWalkLoans.insert(name);");
     std::size_t const grants = text.rfind("botAI->ChangeStrategy(\"+new rpg\"", lends);
@@ -152,6 +174,7 @@ void ThePlacesThatAsk()
 int main()
 {
     OnlyOnTheRaidsOwnWalk();
+    TheWayBackIsWalkedToo();
     WhoLeftTheRaidDoesNotWalkToIt();
     OnlyTheLoanIsTakenBack();
     TheHeadDoesNotStopForIt();

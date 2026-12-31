@@ -23283,6 +23283,15 @@ enum class RaidRunPhase : std::uint8_t
 // zones whose band admits them, with no aim in their column.
 bool RaidRunKeepsItsPeople(RaidRunPhase phase);
 
+// WHOSE RUN A MEMBER IS ON (#2079), as the phase of that run, Idle for none.
+// Its own family's run speaks first. A raider of another family is on the run of
+// its raid group's leader; when the lead has passed to somebody of another
+// family, because the head dropped out of the world, the run's own line-up still
+// names it. Both are asked only of a member who stands in a raid group, so a
+// name on a line-up that never joined is nobody's.
+RaidRunPhase RaidPhaseOfMember(RaidRunPhase ownFamilys, bool inRaidGroup,
+                               RaidRunPhase groupLeaders, RaidRunPhase lineUps);
+
 // A PARTY WAIT DOES NOT END A RAID'S CLEARING. The dungeon module switches
 // itself off when the party was not ready for 180 seconds, and a raid's `dc on`
 // is issued once per stay, so forty living members stood stopped until the
@@ -23376,7 +23385,11 @@ bool RaidLeavesSeatOutOfFlight(RaidFlightSeatFacts const& facts);
 // member may steer itself, as one on an errand of its own may. Leaving ASSEMBLE or
 // reaching the door ends the claim, and with it this; so does leaving the raid. Never
 // for a person's character: nothing is lent to somebody who plays by hand.
-bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool inItsRaid,
+//
+// AND ON THE WAY BACK (#2079). Inside, in HOLD, CLEAR and RECOVER, the run writes the
+// same walk for each living raider outside, and it was refused the same way. There
+// `walkedByItsRaid` is true only for a raider still on that walk.
+bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool walkedByItsRaid,
                     bool playedByAPerson);
 
 // `new rpg` LENT FOR THAT WALK, AND WHEN IT IS TAKEN BACK. Only what the walk lent is
@@ -23384,7 +23397,7 @@ bool RaidWalkSteers(RaidRunPhase phase, bool runHoldsItsAim, bool inItsRaid,
 struct RaidWalkLoanFacts
 {
     bool online{false};
-    bool assembles{false};     // its raid is in ASSEMBLE and it is in that raid
+    bool walked{false};        // its raid is in ASSEMBLE, or walks it back to the door
     bool flies{false};         // in the air, or lent the strategy for a flight
     bool held{false};          // another hold stands on it and may give it back
     bool steersAnyway{false};  // an errand, an escort or the lead of its group

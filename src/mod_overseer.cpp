@@ -30216,28 +30216,29 @@ private:
 
     // A family member on its raid's walk to the door: OverseerDecisions::RaidWalkSteers.
     // The phase book is rebuilt on every raid poll and the claim is the run's own, so
-    // this is false the moment ASSEMBLE ends or the member stands at the door.
+    // this is false the moment the walk ends or the member stands at the door.
     bool WalksToItsRaid(std::string const& name) const
     {
         namespace D = OverseerDecisions;
-        auto const phase = _raidRunPhaseByMember.find(name);
-        if (phase == _raidRunPhaseByMember.end())
+        Player* const member = ObjectAccessor::FindPlayerByName(name);
+        if (!member)
             return false;
         std::string const aim = _travelAims.TargetFor(name);
         D::TravelOwner owner = D::TravelOwner::CatchUp;
         bool const runsAim = !aim.empty() && _travelAims.RunOwns(name, aim) &&
                              _travelAims.ClaimedBy(name, aim, owner) &&
                              owner == D::TravelOwner::Run;
-        Player* const member = ObjectAccessor::FindPlayerByName(name);
         return D::RaidWalkSteers(
-            phase->second, runsAim, InAnAssemblingRaid(member),
-            D::PlayedByAPerson(member && GET_PLAYERBOT_AI(member), ClientAttached(member),
+            RaidPhaseOf(member, name), runsAim, WalkedByItsRaid(member),
+            D::PlayedByAPerson(GET_PLAYERBOT_AI(member) != nullptr, ClientAttached(member),
                                OnRoster(name)));
     }
 
     // In the raid of a run that assembles, by the group the run formed: a member that
-    // was put out of it keeps the family's phase and is no longer walked there.
-    bool InAnAssemblingRaid(Player* member) const
+    // was put out of it keeps the family's phase and is no longer walked there. Once the
+    // raid is inside (#2079), only a raider still on its way back to the door: one that
+    // stands in the dungeon must not keep a strategy that roams.
+    bool WalkedByItsRaid(Player* member) const
     {
         Group const* const group = member ? member->GetGroup() : nullptr;
         if (!group)
@@ -30245,8 +30246,10 @@ private:
         for (auto const& [family, run] : _raidRuns)
         {
             (void)family;
-            if (run.phase == OverseerDecisions::RaidRunPhase::Assemble &&
-                run.groupId == group->GetGUID().GetRawValue())
+            if (run.groupId != group->GetGUID().GetRawValue())
+                continue;
+            if (run.phase == OverseerDecisions::RaidRunPhase::Assemble ||
+                (run.seatsToDoor && run.seatsWalking.count(member->GetName())))
                 return true;
         }
         return false;
@@ -30269,7 +30272,7 @@ private:
             PlayerbotAI* const ai = member ? GET_PLAYERBOT_AI(member) : nullptr;
             D::RaidWalkLoanFacts facts;
             facts.online = ai != nullptr;
-            facts.assembles = InAnAssemblingRaid(member);
+            facts.walked = WalkedByItsRaid(member);
             facts.flies = (member && member->IsInFlight()) || _flightLoans.count(name) != 0 ||
                           _farFlightLoans.count(name) != 0;
             facts.held = HeldStill(name) || HeldAfterRevival(name);
@@ -33695,17 +33698,31 @@ private:
         return false;
     }
 
-    // IS THIS MEMBER SEATED IN A RAID THAT IS ON A RUN (#2079)? By its own
-    // family's run, or, for a raider of another family, whom the phase book does
-    // not name, by the run of the raid group's leader.
+    // THE PHASE OF THE RAID RUN THIS MEMBER IS ON (#2079), Idle for none:
+    // OverseerDecisions::RaidPhaseOfMember. The phase book names the head's
+    // family; a raider of another family is found by the raid group's leader or
+    // by the run's own line-up.
+    OverseerDecisions::RaidRunPhase RaidPhaseOf(Player* bot, std::string const& name) const
+    {
+        using OverseerDecisions::RaidRunPhase;
+        auto const read = [](std::map<std::string, RaidRunPhase> const& book,
+                             std::string const& who)
+        {
+            auto const found = book.find(who);
+            return found == book.end() ? RaidRunPhase::Idle : found->second;
+        };
+        Group* const group = bot->GetGroup();
+        bool const inRaidGroup = group && group->isRaidGroup();
+        return OverseerDecisions::RaidPhaseOfMember(
+            read(_raidRunPhaseByMember, name), inRaidGroup,
+            inRaidGroup ? read(_raidRunPhaseByMember, group->GetLeaderName()) : RaidRunPhase::Idle,
+            read(_raidRunPhaseBySeat, name));
+    }
+
+    // IS THIS MEMBER SEATED IN A RAID THAT IS ON A RUN (#2079)?
     bool InARaidRun(Player* bot, std::string const& name) const
     {
-        auto phase = _raidRunPhaseByMember.find(name);
-        Group* const group = bot->GetGroup();
-        if (phase == _raidRunPhaseByMember.end() && group && group->isRaidGroup())
-            phase = _raidRunPhaseByMember.find(group->GetLeaderName());
-        return phase != _raidRunPhaseByMember.end() &&
-               OverseerDecisions::RaidRunKeepsItsPeople(phase->second);
+        return OverseerDecisions::RaidRunKeepsItsPeople(RaidPhaseOf(bot, name));
     }
 
     // WHICH FAMILIES ARE LINKED THIS POLL, for the roam grant (#1518): the
@@ -63464,6 +63481,9 @@ private:
         std::set<std::string> doorStepSaid;
         std::set<std::string> doorStepRefusedSaid;
         unsigned durabilityBossesDone{std::numeric_limits<unsigned>::max()};
+        // The names on the order's line-up, as last read. Kept when a read comes
+        // back empty, so a raid under way does not lose its people to one.
+        std::set<std::string> lineUp;
     };
 
     // The module's one-shot lines for this poll, in the order it decided them.
@@ -63656,6 +63676,10 @@ private:
     // rebuilt on every DriveRaidRun, for HeadTravelFactsFor (#631's order of
     // claimants on a head's travel column). World thread only.
     std::map<std::string, OverseerDecisions::RaidRunPhase> _raidRunPhaseByMember;
+    // The same for every name on the line-up of a run that is not idle, of
+    // whatever family (#2079). Apart from the book above, whose readers take a
+    // name in it for one of the head's family. Read through RaidPhaseOf only.
+    std::map<std::string, OverseerDecisions::RaidRunPhase> _raidRunPhaseBySeat;
     // The door each member's standing raid order goes to, for the arming
     // drive's hold and `dc on` wing; rebuilt with it.
     std::map<std::string, OverseerDecisions::RaidDoor const*> _raidRunDoorByMember;
@@ -65611,6 +65635,7 @@ private:
 
         std::map<std::string, std::string> const jobs = LoadJobs();
         _raidRunPhaseByMember.clear();
+        _raidRunPhaseBySeat.clear();
         _raidRunDoorByMember.clear();
         _raidRunBackGhosts.clear();
         _raidDoorWalkers.clear();
@@ -65630,6 +65655,7 @@ private:
             struct MarkMembers
             {
                 std::map<std::string, OverseerDecisions::RaidRunPhase>& byMember;
+                std::map<std::string, OverseerDecisions::RaidRunPhase>& bySeat;
                 std::map<std::string, OverseerDecisions::RaidDoor const*>& doorByMember;
                 OverseerDecisions::FamilyRoster const& roster;
                 RaidRunState const& run;
@@ -65646,8 +65672,12 @@ private:
                         if (door && (inRun || !ordered.empty()))
                             doorByMember[member.name] = door;
                     }
+                    if (inRun)
+                        for (std::string const& name : run.lineUp)
+                            bySeat[name] = run.phase;
                 }
-            } const mark{_raidRunPhaseByMember, _raidRunDoorByMember, roster, run, keyword};
+            } const mark{_raidRunPhaseByMember, _raidRunPhaseBySeat, _raidRunDoorByMember,
+                         roster, run, keyword};
             OverseerDecisions::RaidDoor const* door =
                 OverseerDecisions::RaidDoorFor(keyword.empty() ? run.keyword : keyword);
 
@@ -65687,6 +65717,12 @@ private:
             std::map<std::string, std::string> seatRoles;
             if (facts.ordered)
                 seats = LoadRaidSeats(roster.family, keyword, &seatRoles);
+            if (!seats.empty())
+            {
+                run.lineUp.clear();
+                for (auto const& [name, subgroup] : seats)
+                    run.lineUp.insert(name);
+            }
             if (keyword.empty())
                 run.quorumEnded = false;  // the order is gone; a new one starts clean
             facts.seatsTotal = unsigned(seats.size());
@@ -96633,8 +96669,9 @@ private:
                     raidPhase = _raidRunPhaseByMember.find(groupLeader);
             }
             bool const raidGathers =
-                raidPhase != _raidRunPhaseByMember.end() &&
-                OverseerDecisions::RaidPhaseGathersForStone(raidPhase->second);
+                raidPhase != _raidRunPhaseByMember.end()
+                    ? OverseerDecisions::RaidPhaseGathersForStone(raidPhase->second)
+                    : OverseerDecisions::RaidPhaseGathersForStone(RaidPhaseOf(who, ev.character));
             if (OverseerDecisions::FollowerMeetingStoneWalkPasses(
                     isMeetingStone, isRaidLeader, raidGathers, gate.onRoster,
                     sameMap, stoneYards))

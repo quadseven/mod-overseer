@@ -169,11 +169,22 @@ int main()
     Check(Has(refresh, "facts.inRaidRun = InARaidRun(bot, name);") &&
               Before(refresh, "facts.inRaidRun =", "OverseerDecisions::IndividualRoams(facts)"),
           "the raid the member is seated in is read before the rule is asked (#2079)");
-    std::string const raid = Body(text, "    bool InARaidRun(");
-    Check(Has(raid, "_raidRunPhaseByMember.find(name)") && Has(raid, "group->isRaidGroup()") &&
-              Has(raid, "_raidRunPhaseByMember.find(group->GetLeaderName())") &&
-              Has(raid, "OverseerDecisions::RaidRunKeepsItsPeople("),
-          "by its own family's run, and by its raid's head for a raider of another family");
+    Check(Has(Body(text, "    bool InARaidRun("),
+              "OverseerDecisions::RaidRunKeepsItsPeople(RaidPhaseOf(bot, name))"),
+          "by the phase of the run it is on");
+    std::string const raid = Body(text, "    OverseerDecisions::RaidRunPhase RaidPhaseOf(");
+    Check(Has(raid, "OverseerDecisions::RaidPhaseOfMember(\n"
+                    "            read(_raidRunPhaseByMember, name), inRaidGroup,") &&
+              Has(raid, "group->isRaidGroup()") &&
+              Has(raid, "read(_raidRunPhaseByMember, group->GetLeaderName())") &&
+              Has(raid, "read(_raidRunPhaseBySeat, name))"),
+          "its own family's run, its raid's head and the run's line-up are all read");
+    std::string const drive = Body(text, "    void DriveRaidRun()");
+    Check(Has(drive, "_raidRunPhaseBySeat.clear();") && Has(drive, "bySeat[name] = run.phase;") &&
+              Has(drive, "if (!seats.empty())\n            {\n                run.lineUp.clear();"),
+          "the line-up is marked afresh each poll and outlives an empty read");
+    Check(Count(text, "_raidRunPhaseBySeat") == 4,
+          "and nothing but the drive's marks and RaidPhaseOf touches it");
     Check(Has(refresh, "facts.onTownRun = links.TownRunFor(name, leader ? leader->GetName() : "
                        "std::string());"),
           "a town run is the member's own job or its leader's");
