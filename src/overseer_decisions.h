@@ -19834,6 +19834,23 @@ bool HoldHasGround(HoldGroundFacts const& facts, float floorReachYards);
 HoldGroundVerdict HoldGroundStep(HoldGroundWait& wait, HoldGroundFacts const& facts,
                                  HoldGroundLimits const& limits, int64_t now);
 
+// A REFUSED TRAVEL STEP STOPS THE WALK UNDER THE SAME RULE (#1970), AND SOONER.
+//
+// The travel drive stops a walk when it can prove no ground toward the aim. A
+// leader inside a hillside was stopped that way and fell out of the world, five
+// times in one hour on one errand. So it waits as a hold does. But a refused
+// walk once ran on for 2,335 yards, so this wait also ends `furthestYards` from
+// where it began: Place on the first ground, PlaceOverdue at the distance.
+struct RefusedWalk
+{
+    HoldGroundWait wait;
+    float x{0.f};  // where the wait began
+    float y{0.f};
+};
+HoldGroundVerdict RefusedWalkStep(RefusedWalk& walk, HoldGroundFacts const& facts, float x,
+                                  float y, float furthestYards,
+                                  HoldGroundLimits const& limits, int64_t now);
+
 // THE DUNGEON FINDER TAKES NOBODY IN FROM A PLACE WITH NO GROUND.
 //
 // The core stores the exact point where the finder takes a character in and
