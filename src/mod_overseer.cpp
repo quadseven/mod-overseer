@@ -35954,12 +35954,14 @@ private:
                 DiedOnLegMemory& planned = DiedOnLegBook()[bot->GetName()];
                 if (planned.routeRatioTarget == target)
                     _travelAims.NoteRouteRatio(name, target, planned.routeRatio);
-                // A line across a recorded no-ground stretch is refused too (#1534).
+                // A way across a recorded no-ground stretch is refused too (#1534):
+                // the planned route where there is one, else the straight line.
                 if (planned.zoneRefusal.empty() || planned.zoneRefusalTarget != target)
                 {
-                    std::string const voidReason = OverseerDecisions::VoidStretchRefusal(
+                    std::string const voidReason = OverseerDecisions::VoidStretchRefusalOnWay(
                         bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                        pos.GetPositionX(), pos.GetPositionY(), true);
+                        state.route, state.routeCursor.at, pos.GetPositionX(),
+                        pos.GetPositionY(), true);
                     if (!voidReason.empty())
                     {
                         planned.zoneRefusal = voidReason;

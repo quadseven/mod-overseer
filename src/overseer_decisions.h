@@ -18004,6 +18004,16 @@ bool LineCrossesVoidStretch(VoidStretch const& stretch, std::uint32_t mapId, flo
 std::string VoidStretchRefusal(std::uint32_t mapId, float fromX, float fromY, float toX,
                                float toY, bool onFoot);
 
+// THE SAME QUESTION ABOUT THE WAY THAT IS WALKED. A walk with a planned route goes
+// from the walker to the route's point `at`, along the points after it, and from
+// the last one to the aim. The straight line from the walker to the aim is walked by
+// nobody then, and judging it refused every walk from the Burning Steppes to
+// Stormwind although its route goes round by Redridge. With no route the straight
+// line is the way, and it is judged as above.
+std::string VoidStretchRefusalOnWay(std::uint32_t mapId, float fromX, float fromY,
+                                    std::vector<RoutePoint> const& route, std::size_t at,
+                                    float toX, float toY, bool onFoot);
+
 // ------------------ a staging walk that is measured rather than routed (#342) --
 //
 // THE ROUTE PLANNER ABOVE IS RIGHT ABOUT ITS GRAPH AND WRONG ABOUT THE WORLD,
