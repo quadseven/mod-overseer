@@ -353,13 +353,14 @@ void TheClockLeavesTimeForOneMoreShip()
         Check("nobody is ended inside the limit", !D::CrossClockEnds(limit, limit, leg));
         Check("nobody is left past the last ship", D::CrossClockEnds(last + 1, limit, leg));
     }
-    for (L leg : {L::WaitForTransport, L::Aboard, L::Disembark})
+    // Ashore too: it is held there until the ship has left, and has arrived.
+    for (L leg : {L::WaitForTransport, L::Aboard, L::Disembark, L::Ashore})
     {
-        Check("at the berth or on the deck the crossing goes on",
+        Check("at the berth, on the deck or ashore beside it the crossing goes on",
               !D::CrossClockEnds(limit + 1, limit, leg));
         Check("until the last ship's time is over", !D::CrossClockEnds(last, limit, leg));
     }
-    for (L leg : {L::Unknown, L::OffRoute, L::WalkToBerth, L::Ashore})
+    for (L leg : {L::Unknown, L::OffRoute, L::WalkToBerth})
         Check("elsewhere the limit ends it", D::CrossClockEnds(limit + 1, limit, leg));
 }
 

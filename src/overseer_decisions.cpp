@@ -10312,10 +10312,14 @@ CrossingStep ReadCrossing(CrossingWorld const& world,
     // 6. EVERYBODY ASHORE, AND OFF EVERY TRANSPORT, ENDS IT. Both halves: the
     //    `aboard` test above has already taken every passenger out of `ashore`,
     //    so this cannot be reached by somebody standing on a deck.
+    //    NOT WHILE THE TRANSPORT STILL LIES BESIDE THEM, for a bounded time: one
+    //    step back onto the hull and the bot AI makes a passenger of them again.
     if (step.ashore == step.readable)
     {
         step.leg = CrossingLeg::Ashore;
-        step.action = CrossingAction::Done;
+        step.action = world.transportBeside && world.ashoreSeconds < limits.clearOfHullSeconds
+                          ? CrossingAction::Disembark
+                          : CrossingAction::Done;
         return step;
     }
 
@@ -10437,6 +10441,12 @@ std::string CrossingExplanation(CrossingStep const& step, CrossingWorld const& w
                    "ordinary travel takes it from here";
 
         case CrossingAction::Disembark:
+            if (step.leg == CrossingLeg::Ashore)
+                return "ashore on map " + destination + " for " +
+                       std::to_string(world.ashoreSeconds) +
+                       "s with the transport still beside it, so it is held where it "
+                       "stands until that has left: a step onto the hull would make it "
+                       "a passenger again";
             return std::to_string(step.stillAboard) +
                    " member(s) are on map " + destination +
                    " but still standing on the transport, which is not the same "
@@ -30771,7 +30781,7 @@ bool CrossClockEnds(std::int64_t seconds, std::int64_t limitSeconds, CrossingLeg
     if (seconds <= limitSeconds)
         return false;
     bool const byTheShip = leg == CrossingLeg::WaitForTransport || leg == CrossingLeg::Aboard ||
-                           leg == CrossingLeg::Disembark;
+                           leg == CrossingLeg::Disembark || leg == CrossingLeg::Ashore;
     return !byTheShip || seconds > limitSeconds + CROSS_LAST_SHIP_SECONDS;
 }
 
