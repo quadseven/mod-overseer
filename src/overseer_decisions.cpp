@@ -26722,6 +26722,12 @@ GuildRunDeparture GuildRunDepartureOf(GuildRunDepartureFacts const& facts)
     return GuildRunDeparture::TeleportOut;
 }
 
+bool GuildRunTankGoesFree(GuildRunTankFacts const& facts)
+{
+    return facts.ownMaster && !facts.familyCharacter && !facts.playedByAPerson &&
+           !facts.inGroup;
+}
+
 bool GuildFinderIsPug(GuildFinderRequest const& request, std::string const& name)
 {
     std::string const lower = LowerName(name);

@@ -30615,6 +30615,22 @@ struct GuildRunDepartureFacts
 
 GuildRunDeparture GuildRunDepartureOf(GuildRunDepartureFacts const& facts);
 
+// THE TANK OF A RUN THAT IS OVER IS NO LONGER ITS OWN MASTER. The run made it
+// so; the bot module's own clean-up frees only a random bot, and a bot that is
+// its own master does not count as one.
+struct GuildRunTankFacts
+{
+    bool ownMaster{false};
+    // On a family's roster: its master is KeepRosterFollowing's to set.
+    bool familyCharacter{false};
+    // A person who plays with the bot's help is its own master by choice.
+    bool playedByAPerson{false};
+    // In a group again: who leads there is that group's matter.
+    bool inGroup{false};
+};
+
+bool GuildRunTankGoesFree(GuildRunTankFacts const& facts);
+
 // Is `name` one of the request's pugs (names compare without case, as the
 // core's own lookups do).
 bool GuildFinderIsPug(GuildFinderRequest const& request, std::string const& name);
