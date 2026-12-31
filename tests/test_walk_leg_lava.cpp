@@ -62,18 +62,29 @@ int main()
     std::vector<RoutePoint> const drawn{feet, step};
 
     Check("the measured leg is a drawn line and is refused",
-          Crosses(WayTheMoverTakes(feet, step, drawn, true)));
+          Crosses(WayTheMoverTakes(feet, step, drawn, drawn)));
     Check("so it is when the core says there is no path",
-          Crosses(WayTheMoverTakes(feet, step, {feet, {-7733.f, -700.f, 141.f}, step}, false)));
+          Crosses(WayTheMoverTakes(feet, step, {}, {})));
     Check("a path over the bed of the lake is refused",
           Crosses(WayTheMoverTakes(
-              feet, step, {feet, {-7640.f, -890.f, 163.f}, {-7500.f, -920.f, 163.f}, step}, true)));
+              feet, step, {feet, {-7640.f, -890.f, 163.f}, {-7500.f, -920.f, 163.f}, step}, {})));
 
     std::vector<RoutePoint> const round{
         feet, {-7733.f, -860.f, 170.f}, {-7480.f, -860.f, 170.f}, {-7480.f, -925.f, 170.f}, step};
     Check("a path round the lake is the way taken, not the line",
-          WayTheMoverTakes(feet, step, round, true).size() == round.size());
-    Check("and it is walked", !Crosses(WayTheMoverTakes(feet, step, round, true)));
+          WayTheMoverTakes(feet, step, round, {}).size() == round.size());
+    Check("and it is walked", !Crosses(WayTheMoverTakes(feet, step, round, {})));
+
+    // A path that stops short of the step, its last point put on the step by force.
+    std::vector<RoutePoint> const dryPart{
+        feet, {-7733.f, -860.f, 170.f}, {-7660.f, -860.f, 170.f}, {-7655.f, -865.f, 170.f}};
+    std::vector<RoutePoint> forcedEnd = dryPart;
+    forcedEnd.back() = step;
+    Check("a forced last stretch through the lake is seen",
+          Crosses(WayTheMoverTakes(feet, step, forcedEnd, dryPart)));
+    Check("a forced way that is only a line gives way to the plain path",
+          WayTheMoverTakes(feet, step, drawn, dryPart).size() == dryPart.size() &&
+              !Crosses(WayTheMoverTakes(feet, step, drawn, dryPart)));
     Check("a bridge over the lake is walked",
           !Crosses({{-7700.f, -900.f, 190.f}, {-7450.f, -900.f, 190.f}}));
     Check("a character in the lake may leave it",
@@ -91,5 +102,11 @@ int main()
     Check("the core's own way is what is asked about",
           Between(source, "static bool WalkLegCrossesLava(", "\n    }\n")
                   .find("D::WayTheMoverTakes(") != std::string::npos);
+    std::string const question =
+        Between(source, "static bool WalkLegCrossesLava(", "\n    }\n");
+    Check("it is asked as the mover asks, first by force and then without",
+          question.find("coreWay(true)") != std::string::npos &&
+              question.find("coreWay(false)") != std::string::npos &&
+              question.find("step.GetPositionZ(), forced)") != std::string::npos);
     return failures ? 1 : 0;
 }

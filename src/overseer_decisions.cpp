@@ -2065,10 +2065,13 @@ bool RoutedPathGoesWhereAsked(bool noRouteAtAll, bool endIsOffTheMesh,
 }
 
 std::vector<RoutePoint> WayTheMoverTakes(RoutePoint const& feet, RoutePoint const& step,
-                                         std::vector<RoutePoint> const& path, bool isPath)
+                                         std::vector<RoutePoint> const& forced,
+                                         std::vector<RoutePoint> const& plain)
 {
-    if (isPath && path.size() > 2)
-        return path;
+    if (forced.size() > 2)
+        return forced;
+    if (plain.size() >= 2)
+        return plain;
     return {feet, step};
 }
 

@@ -16607,12 +16607,17 @@ bool RouteCrossesLethalLiquid(std::vector<RoutePoint> const& points, float sampl
     return false;
 }
 
-// THE WAY THE CORE'S MOVER TAKES TO A STEP (#1573), for the check above. It follows
-// the core's path only when that has more than two points and is a path at all;
-// otherwise it runs the straight line (PointMovementGenerator.cpp:66-92). `path` is
-// what PathGenerator answered, and `isPath` whether its type was not PATHFIND_NOPATH.
+// THE WAY THE CORE'S MOVER TAKES TO A STEP (#1573), for the check above. MovePoint
+// asks for a path that is forced to the step: one that stops short gets the step as its
+// last point, and that last stretch is a straight line. Has the forced path only two
+// points, the mover asks again without force and walks what it gets, also a part of the
+// way (PointMovementGenerator.cpp:64-83, MoveSplineInit.cpp:221-232). Without any path
+// it runs the straight line. A way of 74 points of four yards or more is thrown away by
+// the core for the straight line (PathGenerator.cpp, BuildPointPath), so both answers
+// are two points then. `forced` and `plain` are empty where the core has no path.
 std::vector<RoutePoint> WayTheMoverTakes(RoutePoint const& feet, RoutePoint const& step,
-                                         std::vector<RoutePoint> const& path, bool isPath);
+                                         std::vector<RoutePoint> const& forced,
+                                         std::vector<RoutePoint> const& plain);
 
 // Why a route was not planned. Kept apart rather than collapsed into a bool,
 // because they call for completely different things: NoGraph is a realm whose

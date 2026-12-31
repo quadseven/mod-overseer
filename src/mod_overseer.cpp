@@ -96066,17 +96066,24 @@ private:
     static bool WalkLegCrossesLava(Player* who, WorldPosition const& step)
     {
         namespace D = OverseerDecisions;
-        PathGenerator path(who);   // PathGenerator.h:61
-        bool const isPath = path.CalculatePath(step.GetPositionX(), step.GetPositionY(),
-                                               step.GetPositionZ()) &&
-                            !(path.GetPathType() & PATHFIND_NOPATH);
-        std::vector<D::RoutePoint> points;
-        points.reserve(path.GetPath().size());
-        for (G3D::Vector3 const& point : path.GetPath())
-            points.push_back({point.x, point.y, point.z});
+        auto const coreWay = [who, &step](bool forced)
+        {
+            std::vector<D::RoutePoint> points;
+            PathGenerator path(who);   // PathGenerator.h:61
+            if (!path.CalculatePath(step.GetPositionX(), step.GetPositionY(),
+                                    step.GetPositionZ(), forced) ||
+                (path.GetPathType() & PATHFIND_NOPATH))
+                return points;
+            points.reserve(path.GetPath().size());
+            for (G3D::Vector3 const& point : path.GetPath())
+                points.push_back({point.x, point.y, point.z});
+            return points;
+        };
+        std::vector<D::RoutePoint> const forced = coreWay(true);
         std::vector<D::RoutePoint> const way = D::WayTheMoverTakes(
             {who->GetPositionX(), who->GetPositionY(), who->GetPositionZ()},
-            {step.GetPositionX(), step.GetPositionY(), step.GetPositionZ()}, points, isPath);
+            {step.GetPositionX(), step.GetPositionY(), step.GetPositionZ()}, forced,
+            forced.size() > 2 ? std::vector<D::RoutePoint>{} : coreWay(false));
         if (!D::RouteCrossesLethalLiquid(
                 way, TRAVEL_GROUND_SAMPLE_YARDS, TRAVEL_GROUND_DROP_YARDS,
                 [who](float x, float y, float from, float& out, bool& lethal)
