@@ -3777,6 +3777,16 @@ std::vector<std::string> DungeonRunOtherCopy(std::vector<DungeonRunEntryState> c
 bool DungeonRunEntryReady(std::vector<DungeonRunEntryState> const& members,
                           float doorstepYards);
 
+// Who may go through the EXIT door now, without the rest (#1427). Together is
+// the rule for going in, and for leaving while the leader is inside: nobody
+// walks out of a fight he stands in. Once he is out, or cannot be found, one
+// member short of the doorstep kept everybody who stood on it inside until the
+// backstop fired. Then each living member on the doorstep and out of combat
+// goes through alone. A leader who is dead inside still counts as inside.
+std::vector<std::string> DungeonExitMayGoAlone(std::vector<DungeonRunEntryState> const& members,
+                                               std::string const& leaderName,
+                                               float doorstepYards);
+
 // Is the crossing finished? Separate from the readiness predicate above
 // because "everybody is through" and "everybody may be knocked" are
 // different questions with different answers on every poll in between, and
