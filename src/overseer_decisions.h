@@ -27631,6 +27631,11 @@ struct HeadTravelFacts
     bool familyMemberInsideInstance{false};
     bool runStaging{false};  // the coordinator is RESET, GATHERING, BARRIER or ENTER
     bool bagBlocked{false};  // a member is at or below the town trip's bag floor
+    // The head is on a raid run, in any phase (RaidRunKeepsItsPeople). The run walks
+    // each seat to the door by itself, so the head has nobody to gather: the regroup
+    // wait and the walk back for a member stand down. A raid does not yield to bag
+    // room as a dungeon campaign does, so `bagBlocked` can hold beside it.
+    bool raidRun{false};
     // How far the head stands from a town stop's counter, or below zero when
     // nobody has measured it. Read only for HeadErrand::TownStop (#639).
     float stopYards{-1.f};

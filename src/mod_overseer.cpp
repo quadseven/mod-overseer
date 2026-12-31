@@ -32083,6 +32083,9 @@ private:
     // with no coordinator, or an idle one, has no run.
     OverseerDecisions::FetchRunPhase FetchRunPhaseFor(std::string const& leaderName)
     {
+        // A raid run keeps its head, in every phase, as a dungeon run inside does.
+        if (OnARaidRunNow(leaderName))
+            return OverseerDecisions::FetchRunPhase::Committed;
         auto const coord = _dungeonRunCoordinators.find(FamilyOfCharacter(leaderName));
         if (coord == _dungeonRunCoordinators.end())
             return OverseerDecisions::FetchRunPhase::NoRun;
@@ -33723,6 +33726,13 @@ private:
     bool InARaidRun(Player* bot, std::string const& name) const
     {
         return OverseerDecisions::RaidRunKeepsItsPeople(RaidPhaseOf(bot, name));
+    }
+
+    // The same by name alone, false for one that is not in the world.
+    bool OnARaidRunNow(std::string const& name) const
+    {
+        Player* const player = ObjectAccessor::FindPlayerByName(name);
+        return player && InARaidRun(player, name);
     }
 
     // WHICH FAMILIES ARE LINKED THIS POLL, for the roam grant (#1518): the
@@ -45968,6 +45978,7 @@ private:
             else if (raid->second != OverseerDecisions::RaidRunPhase::Idle)
                 facts.runStaging = true;
         }
+        facts.raidRun = OnARaidRunNow(name);
         facts.bagBlocked = !BagHeldFamilyOf(name).empty();
         return facts;
     }

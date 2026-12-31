@@ -75,6 +75,17 @@ void TheWayBackIsWalkedToo()
     }
 }
 
+void TheRaidKeepsItsHead()
+{
+    for (RaidRunPhase const phase :
+         {RaidRunPhase::Form, RaidRunPhase::Assemble, RaidRunPhase::Restage, RaidRunPhase::Enter,
+          RaidRunPhase::Hold, RaidRunPhase::Clear, RaidRunPhase::Recover})
+        Check("the head is the raid's in every phase of its run", RaidRunKeepsItsPeople(phase));
+    Check("and free without one", !RaidRunKeepsItsPeople(RaidRunPhase::Idle));
+    Check("a head the raid keeps goes back for nobody",
+          RunLetsTheLeaderFetch(FetchRunPhase::Committed) == FetchRunAnswer::Refuse);
+}
+
 void WhoLeftTheRaidDoesNotWalkToIt()
 {
     Check("a member that was put out of the raid gets nothing for its walk",
@@ -168,6 +179,19 @@ void ThePlacesThatAsk()
                       "                member.onItsOwnErrand = true;") == 2);
     Check("a walk back under way ends for it",
           text.find("!WalksToItsRaid(fetch.target)") != std::string::npos);
+    std::string const on = Body(text, "    bool OnARaidRunNow(std::string const& name) const");
+    Check("a head that is not in the world is on no raid run",
+          on.find("return player && InARaidRun(player, name);") != std::string::npos);
+    std::string const facts =
+        Body(text, "    OverseerDecisions::HeadTravelFacts HeadTravelFactsFor(");
+    Check("the regroup wait is told that the head is on a raid run",
+          facts.find("facts.raidRun = OnARaidRunNow(name);") != std::string::npos);
+    std::string const fetch =
+        Body(text, "    OverseerDecisions::FetchRunPhase FetchRunPhaseFor(");
+    std::size_t const asksRaid = fetch.find("if (OnARaidRunNow(leaderName))");
+    Check("and the walk back reads the raid before the dungeon run",
+          asksRaid != std::string::npos &&
+              asksRaid < fetch.find("_dungeonRunCoordinators.find("));
 }
 }  // namespace
 
@@ -175,6 +199,7 @@ int main()
 {
     OnlyOnTheRaidsOwnWalk();
     TheWayBackIsWalkedToo();
+    TheRaidKeepsItsHead();
     WhoLeftTheRaidDoesNotWalkToIt();
     OnlyTheLoanIsTakenBack();
     TheHeadDoesNotStopForIt();
