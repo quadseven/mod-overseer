@@ -99789,6 +99789,41 @@ private:
         who->GetSession()->HandlePetCastSpellOpcode(raw);
     }
 
+    // WHERE THE TIME OF A FLIGHT GOES (wow-overseer#3666). The core flies a new Eye
+    // down by its own script and hands it over with an aura at the end. A flight
+    // that is lost or runs out of time says neither how far that came nor what held
+    // it. One line every five seconds does. It reads and changes nothing.
+    static constexpr uint32 EYE_SAY_EVERY_MS = 5000;
+    static constexpr uint32 EYE_ROOT_AURA = 51860;   // the script's own root
+    static constexpr uint32 EYE_BOOST_AURA = 51923;  // on while it flies down
+
+    static void SayWhereTheEyeIs(Player* who, Unit* eye, EyeFlight const& flight,
+                                 uint32 elapsedMs, float yardsToHover)
+    {
+        if (flight.waitedMs / EYE_SAY_EVERY_MS == (flight.waitedMs - elapsedMs) / EYE_SAY_EVERY_MS)
+            return;
+        bool const channel = who->HasAura(flight.errand->controlSpell);
+        if (!eye)
+        {
+            LOG_INFO("module.overseer",
+                     "overseer: the eye of '{}' at {}ms: none held (seen before {}, channel {})",
+                     flight.targetName, flight.waitedMs, flight.eyeSeen, channel);
+            return;
+        }
+        LOG_INFO("module.overseer",
+                 "overseer: the eye of '{}' at {}ms: map {} ({:.1f}, {:.1f}, {:.1f}), {:.1f} yards "
+                 "to the next building, {:.1f} from its owner; root state {} flag {}, "
+                 "auras root {} boost {} flight {}, motion {} spline done {}, client moves it {}, "
+                 "channel {}",
+                 flight.targetName, flight.waitedMs, eye->GetMapId(), eye->GetPositionX(),
+                 eye->GetPositionY(), eye->GetPositionZ(), yardsToHover, eye->GetExactDist(who),
+                 eye->HasUnitState(UNIT_STATE_ROOT), eye->HasUnitMovementFlag(MOVEMENTFLAG_ROOT),
+                 eye->HasAura(EYE_ROOT_AURA), eye->HasAura(EYE_BOOST_AURA),
+                 eye->HasAura(flight.errand->flightAura),
+                 uint32(eye->GetMotionMaster()->GetCurrentMovementGeneratorType()),
+                 eye->movespline->Finalized(), eye->GetClientControlling() != nullptr, channel);
+    }
+
     void ResolveEyeFlights(uint32 elapsedMs)
     {
         namespace D = OverseerDecisions;
@@ -99840,6 +99875,7 @@ private:
                 facts.eyeMoving = !eye->movespline->Finalized();
                 facts.eyeChanneling = eye->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr;
             }
+            SayWhereTheEyeIs(who, eye, flight, elapsedMs, facts.yardsToHover);
             facts.siphonsHere = next ? next->siphons : 0;
             facts.recalls = flight.recalls;
             facts.cuts = flight.cuts;
