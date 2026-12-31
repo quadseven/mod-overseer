@@ -114,6 +114,8 @@ run_decisions() {
   python3 -B tests/test_decisions_ci_parity.py
   # check.adapter.yml runs its compile command as an argv, not through eval.
   python3 -B tests/test_adapter_ci_argv.py
+  # build.yml restores ccache read-only on pull requests and saves only on main.
+  python3 -B tests/test_build_ccache_split.py
 
   # The migration replay needs a MySQL server. check.decisions.yml starts one
   # and sets OVERSEER_MYSQL_REPLAY=1; a lane machine has none, so it skips
