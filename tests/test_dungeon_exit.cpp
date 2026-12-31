@@ -484,6 +484,34 @@ void AStoneBoundAwayFromTheLeadersLandingIsWithheld()
     CheckBool("a reason is given", !effects.members[1].impossibleReason.empty(), true);
 }
 
+// A guildmate stood in for a family member and was left inside when the walk to
+// the exit door failed: the stone was refused because the guest's inn is far
+// from where the leader had come out, on the same continent (#1427).
+void AStandinGuestGoesHomeWhereverTheLeaderComesOut()
+{
+    OverseerDecisions::ExitReading reading;
+    reading.leaderName = "Lead";
+    reading.leaderBind = {true, 0, 0, 0.f, 0.f, 0.f};
+    reading.leaderStanding = {true, 0, 0, 0.f, 0.f, 0.f};
+    reading.maxWalkYards = 1500.f;
+    reading.episodeSeconds = 0;
+    reading.doorMapKnown = true;
+    reading.doorMapId = 0;
+    reading.members.push_back(ReadyMember("Lead"));
+    reading.members[0].facts.onInsideMap = false;
+    reading.members.push_back(ReadyMember("Guest"));
+    reading.members[1].bind = {true, 0, 0, 6500.f, 0.f, 0.f};
+    reading.members[1].facts.standinGuest = true;
+    reading.members.push_back(ReadyMember("Follower"));
+    reading.members[2].bind = {true, 0, 0, 6500.f, 0.f, 0.f};
+
+    OverseerDecisions::ExitEffects const effects = OverseerDecisions::ExitStep(reading);
+    CheckBool("the guest's stone is cast, however far its inn is from the leader",
+              effects.members[1].step == OverseerDecisions::ExitHearthStep::Cast, true);
+    CheckBool("a family member bound at the same inn is still held for the walk",
+              effects.members[2].step == OverseerDecisions::ExitHearthStep::Impossible, true);
+}
+
 void ALeaderWhoStaysIsMeasuredWhereItStands()
 {
     OverseerDecisions::ExitReading reading = ReadingWithLeaderCasting();
@@ -631,6 +659,7 @@ int main()
     AnUnformattableDoorAimIsRefusedByEveryAdapter();
     ACastMemberIsCastFor();
     AStoneBoundAwayFromTheLeadersLandingIsWithheld();
+    AStandinGuestGoesHomeWhereverTheLeaderComesOut();
     ALeaderWhoStaysIsMeasuredWhereItStands();
     TheDoorsContinentReachesEveryMember();
     AFinderMembersStoneIsMeasuredWhereItComesOut();

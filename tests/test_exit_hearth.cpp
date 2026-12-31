@@ -125,6 +125,14 @@ int main()
                   ExitFailureHearthStep(split), ExitHearthStep::Impossible);
         CheckText("and says why it is withheld", ExitHearthImpossibleReason(split),
                   "hearth landing is outside the leader's walking catch-up range");
+
+        // A stand-in guest does not walk on with the leader: its own inn is
+        // where it belongs, however far from him (#1427).
+        ExitHearthFacts guest = split;
+        guest.standinGuest = true;
+        CheckStep("a stand-in guest is cast for, however far its inn is",
+                  ExitFailureHearthStep(guest), ExitHearthStep::Cast);
+        CheckText("and nothing is impossible about it", ExitHearthImpossibleReason(guest), "");
     }
 
     {
