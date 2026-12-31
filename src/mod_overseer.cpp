@@ -60428,7 +60428,9 @@ private:
             memo.jobStart = now;
         if (now < memo.jobTouched)
             memo.jobTouched = now;
-        if (now - memo.jobStart > time_t(CROSSING_BACKSTOP_SECONDS))
+        // ONE WHO IS AT THE BERTH OR ON THE DECK HAS THE TIME OF ONE MORE SHIP, by the
+        // place the last poll read (CrossClockEnds).
+        if (D::CrossClockEnds(now - memo.jobStart, CROSSING_BACKSTOP_SECONDS, memo.jobPlace.leg))
         {
             FinishCrossJob(name, D::CrossEnd::TimedOut, D::CrossRefusal::TimedOut, true);
             return false;
@@ -60859,7 +60861,9 @@ private:
             memo.rideSameMap ? memo.rideY : ((leaderThere || classTrainerThere) ? goalY : 0.f),
             memo.rideSameMap,
             memo.rideFromX, memo.rideFromY);
-        if (memo.crossingSince &&
+        // A JOB'S OWN CLOCK HAS RUN ABOVE (StepCrossJobClock) and leaves it time by
+        // the ship. This one starts later, at its walk, and must not end it first.
+        if (!memo.jobRow && memo.crossingSince &&
             std::time(nullptr) - memo.crossingSince > time_t(CROSSING_BACKSTOP_SECONDS))
             route.world.overdue = true;
         route.world.leaderWaitSeconds =

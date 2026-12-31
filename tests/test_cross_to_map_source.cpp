@@ -108,5 +108,18 @@ int main(int argc, char** argv)
     Check("the memo is stored only on the verifying path",
           started != std::string::npos && memo != std::string::npos && started < memo);
 
+    // TIME FOR ONE MORE SHIP. A row has two clocks, its own and the crossing's that
+    // starts at the walk; the second must not end what the first has let go on.
+    std::string const clock =
+        Between(source, "bool StepCrossJobClock(", "\n    }\n");
+    Check("a row's clock asks where the last poll read it",
+          clock.find("D::CrossClockEnds(now - memo.jobStart, CROSSING_BACKSTOP_SECONDS, "
+                     "memo.jobPlace.leg)") != std::string::npos);
+    std::string const drive =
+        Between(source, "void DriveLoneCrossing(", "route.world.leaderWaitSeconds");
+    Check("the crossing's clock leaves a row to its own",
+          drive.find("if (!memo.jobRow && memo.crossingSince &&") != std::string::npos &&
+              drive.find("route.world.overdue = true;") != std::string::npos);
+
     return failures ? 1 : 0;
 }
