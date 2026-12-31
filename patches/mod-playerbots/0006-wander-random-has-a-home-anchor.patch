@@ -382,7 +382,7 @@ index 1216b81c..b0e653d7 100644
      struct DoQuest
 @@ -115,7 +119,7 @@ struct NewRpgInfo
      void ChangeToWanderNpc();
-     // infra#2783: the aimable form. See WanderNpc above.
+     // a private tracker item: the aimable form. See WanderNpc above.
      void ChangeToWanderNpc(uint32 npcEntry, WorldPosition pos);
 -    void ChangeToWanderRandom();
 +    void ChangeToWanderRandom(WorldPosition anchor);

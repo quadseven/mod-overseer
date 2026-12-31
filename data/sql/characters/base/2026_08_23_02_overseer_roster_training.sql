@@ -1,4 +1,4 @@
--- Let the roster learn what a character of its level would know (infra#2757).
+-- Let the roster learn what a character of its level would know (a private tracker item).
 --
 -- WHY THE FAMILY NEEDED THIS. mod-playerbots already does the whole job on
 -- levelup - AutoMaintenanceOnLevelupAction picks talents and learns every spell

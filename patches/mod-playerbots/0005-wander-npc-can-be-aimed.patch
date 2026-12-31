@@ -105,7 +105,7 @@ index d4bfafe7..4f188205 100644
          return false;
      auto& data = *dataPtr;
 +
-+    // infra#2783: AN AIMED WANDER. `npcEntry` is only ever set by a caller that
++    // a private tracker item: AN AIMED WANDER. `npcEntry` is only ever set by a caller that
 +    // named the NPC (NewRpgInfo::ChangeToWanderNpc(entry, pos)); a wander the
 +    // bot chose for itself leaves it 0 and falls straight through to the block
 +    // below, byte for byte the behaviour this status always had.
@@ -156,7 +156,7 @@ index 0e432055..13f778a4 100644
      data = WanderNpc{};
  }
  
-+// infra#2783. The same bookkeeping as the no-argument form - `startT` is the
++// a private tracker item. The same bookkeeping as the no-argument form - `startT` is the
 +// status clock the five-minute WANDER_NPC lease is measured against
 +// (statusWanderNpcDuration, checked in NewRpgStatusUpdateAction) - plus the
 +// target the bot was sent to. Writing the variant WITHOUT this would leave
@@ -178,7 +178,7 @@ index 0e432055..13f778a4 100644
          else if constexpr (std::is_same_v<T, WanderNpc>)
          {
              out << "WANDER_NPC";
-+            // infra#2783: which NPC it was SENT to, 0 when it is choosing
++            // a private tracker item: which NPC it was SENT to, 0 when it is choosing
 +            // for itself. Without this an aimed and an unaimed wander look
 +            // identical in `rpg status`, and telling those two apart is the
 +            // whole diagnostic.
@@ -194,7 +194,7 @@ index 84feab56..1216b81c 100644
      {
          ObjectGuid npcOrGo{};
          uint32 lastReach{0};
-+        // infra#2783. AN AIMED WANDER. Both default to "unset", which is the
++        // a private tracker item. AN AIMED WANDER. Both default to "unset", which is the
 +        // self-selecting wander this status has always been; set together they
 +        // name the NPC the bot was SENT to, and NewRpgWanderNpcAction walks
 +        // there instead of picking for itself. Entry-plus-position rather than
@@ -212,7 +212,7 @@ index 84feab56..1216b81c 100644
      void ChangeToGoGrind(WorldPosition pos);
      void ChangeToGoCamp(WorldPosition pos);
      void ChangeToWanderNpc();
-+    // infra#2783: the aimable form. See WanderNpc above.
++    // a private tracker item: the aimable form. See WanderNpc above.
 +    void ChangeToWanderNpc(uint32 npcEntry, WorldPosition pos);
      void ChangeToWanderRandom();
      void ChangeToDoQuest(uint32 questId, Quest const* quest);

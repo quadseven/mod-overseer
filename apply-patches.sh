@@ -21,7 +21,7 @@
 #     `core.autocrlf=false` is forced for the same reason: a runner with CRLF
 #     conversion on must not silently rewrite the tree under the patch.
 #
-# WHERE THIS SCRIPT PREVIOUSLY LIED TO US (infra#2849). The two bullets above
+# WHERE THIS SCRIPT PREVIOUSLY LIED TO US (a private tracker item). The two bullets above
 # used to be followed by a third, claiming `git apply` has "HONEST EXIT CODES"
 # and is "all-or-nothing per invocation, exits non-zero on any rejected hunk".
 # That is TRUE for a rejected hunk and FALSE for a SKIPPED file, and the
@@ -113,7 +113,7 @@ effective_prefix() {
 
 # Every `git apply` in this script goes through here. GIT_CEILING_DIRECTORIES
 # stops repository discovery from climbing out of $1 into whatever encloses it,
-# which is the whole of infra#2849.
+# which is the whole of a private tracker item.
 git_apply() {
     local target="$1"; shift
     GIT_CEILING_DIRECTORIES="$(dirname "$target")" \
@@ -192,7 +192,7 @@ skip_is_fatal() { # tree_name  patch_name  git_output
     echo "::error::it resolved the patch's paths against a DIFFERENT repository"
     echo "::error::than $tree_name, so those paths fell outside the directory it"
     echo "::error::was pointed at. It then exits 0. Nothing was modified."
-    echo "::error::This is infra#2849. If it is back, the ceiling that stops git"
+    echo "::error::This is a private tracker item. If it is back, the ceiling that stops git"
     echo "::error::walking up out of the target tree has stopped working - see"
     echo "::error::the WHY block at the top of apply-patches.sh. Do NOT relax the"
     echo "::error::matching and do NOT wave this through to get a build out."
@@ -252,13 +252,13 @@ main() {
         # Defence 2. If git still considers $target a SUBDIRECTORY of some
         # repository, every path in every patch below is about to be resolved
         # against that repository's root instead of this tree - which is
-        # infra#2849 exactly. Stop here, before anything is half-applied.
+        # a private tracker item exactly. Stop here, before anything is half-applied.
         prefix=$(effective_prefix "$target")
         if [ -n "$prefix" ]; then
             echo "::error::git resolves paths inside $target against an enclosing"
             echo "::error::repository (prefix '$prefix'), not against the tree itself."
             echo "::error::Patch paths would be silently skipped rather than applied."
-            echo "::error::This is infra#2849; see the WHY block in apply-patches.sh."
+            echo "::error::This is a private tracker item; see the WHY block in apply-patches.sh."
             exit 1
         fi
 
@@ -350,7 +350,7 @@ main() {
                         echo "::error::git said it applied this patch and the file did not move."
                         echo "::error::Whatever the mechanism, the fix this patch carries is NOT"
                         echo "::error::in this tree and must not be compiled as if it were."
-                        echo "::error::This check exists because of infra#2849, where three"
+                        echo "::error::This check exists because of a private tracker item, where three"
                         echo "::error::patches were reported applied for days without ever"
                         echo "::error::modifying a single byte of any binary that shipped."
                         exit 1

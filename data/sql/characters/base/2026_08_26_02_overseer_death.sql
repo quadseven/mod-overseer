@@ -1,5 +1,5 @@
 -- A death recorded with the context that explains it, at the moment it
--- happens (infra#2912, part of infra#2912's parent epic).
+-- happens (a private tracker item, part of a private tracker item's parent epic).
 --
 -- WHY THIS TABLE EXISTS AND overseer_event IS NOT ENOUGH. Twice on 2026-08-26
 -- the family drifted into a lethal high-level zone - Searing Gorge, then
@@ -86,7 +86,7 @@
 -- this file later rather than adding a new dated ALTER would otherwise be a
 -- silent no-op against every database that already ran it once.
 --
--- OUT OF SCOPE, ON PURPOSE (infra#2912 is one slice of the epic infra#2912
+-- OUT OF SCOPE, ON PURPOSE (a private tracker item is one slice of the epic a private tracker item
 -- describes). This table and its C++ reader ship in mod-overseer, the same
 -- module every realm's worldserver already runs - nothing here is scoped to
 -- a namespace, a MySQL instance, or a realm id, because which characters
@@ -166,4 +166,4 @@ CREATE TABLE IF NOT EXISTS `overseer_death` (
     KEY `idx_killer` (`killer_type`, `killer_entry`, `created_at`),
     KEY `idx_zone_created` (`zone`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-  COMMENT='One row per roster-character death, with the context acore_characters is too stale to hold (infra#2912)';
+  COMMENT='One row per roster-character death, with the context acore_characters is too stale to hold (a private tracker item)';

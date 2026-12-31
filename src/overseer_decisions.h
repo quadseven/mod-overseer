@@ -10291,7 +10291,7 @@ char const* ExtendedCostRefusal(ExtendedCostShape const& cost, BuyRequest const&
 // WHAT WAS MOVING THIS CHARACTER, AND TOWARD WHAT (#188).
 //
 // THE GAP THIS CLOSES. `overseer_death` has held the victim's own position,
-// health and aim since infra#2912, and that has been enough to say WHERE a
+// health and aim since a private tracker item, and that has been enough to say WHERE a
 // character died and not once enough to say WHY. Two separate investigations
 // have now stopped at the same wall: #231 was filed on a plausible mechanism
 // for the falls and then refuted from the sources, because nothing recorded
@@ -14094,7 +14094,7 @@ struct TravelTargetChoice
 //
 // THE RIGHT ANSWER IS OFTEN FARTHER AWAY AND THAT IS NOT A REASON TO REJECT
 // IT. The usable counter for the family this was written for is about 1,470
-// yards from the dungeon door while the unusable one is 510, and infra#3359
+// yards from the dungeon door while the unusable one is 510, and a private tracker item
 // measured both before this existed. Distance only ever breaks a tie among
 // spawns that passed the gate; the index breaks a tie in distance, so the
 // answer never depends on the order a spawn sweep happened to produce.
@@ -14894,7 +14894,7 @@ bool ErrandOverspent(ErrandSpend const& spend, ErrandBudgetLimits const& limits)
 // they may take, by an escort of another family.
 int64_t ErrandPollSeconds(uint32_t sinceLastPollMs, uint32_t slowestPollMs);
 
-// DOES THE BUDGET ABOVE EVEN APPLY TO THIS CHARACTER (infra#3613,
+// DOES THE BUDGET ABOVE EVEN APPLY TO THIS CHARACTER (a private tracker item,
 // mod-overseer's own sibling of #435/#438)?
 //
 // THE QUESTION ErrandBudgetLimits ANSWERS IS "IS A TOWN TRIP EATING THE TIME
@@ -22211,7 +22211,7 @@ struct RecruitBand
 // What the guild recruits by. Deployment configuration, not a measurement, and
 // not derived from the roster.
 //
-// WHY THIS REPLACED A BAND BUILT ROUND THE ROSTER (infra#3744). Until this
+// WHY THIS REPLACED A BAND BUILT ROUND THE ROSTER (a private tracker item). Until this
 // struct existed the band was `[min(member level) - spread, max + spread]`,
 // which reads sensibly and fails in a way nothing reports. Measured on the live
 // realm 2026-09-13: the family stood at 43/45/47/47/48, so the band was
@@ -22395,7 +22395,7 @@ struct GuildNeeds
 // THE TWO HALVES COME FROM DIFFERENT PLACES ON PURPOSE. What the guild is SHORT
 // OF is a fact about its members and is computed here. What the guild is AIMING
 // AT is a decision a person made and arrives as `policy`. Deriving the second
-// from the first is what infra#3744 is about.
+// from the first is what a private tracker item is about.
 GuildNeeds GuildNeedsFrom(std::vector<GuildMemberFacts> const& members,
                           unsigned teamId, RecruitPolicy const& policy);
 
@@ -22536,7 +22536,7 @@ struct RecruitDiscovery
 };
 RecruitDiscovery RecruitDiscoveryFrom(std::vector<RecruitCandidate> const& found);
 
-// -- the raid, and the eight groups it is made of (infra#3763) ---------------
+// -- the raid, and the eight groups it is made of (a private tracker item) ---------------
 //
 // WHAT A RAID IS, IN THE CORE'S OWN TERMS, BECAUSE IT IS NOT A BIGGER PARTY. A
 // `Group` at 3.3.5a is one object with two shapes. As a party it holds at most
@@ -22567,7 +22567,7 @@ constexpr unsigned RAID_SUBGROUPS = 8;       // the core's MAX_RAID_SUBGROUPS
 constexpr unsigned RAID_SUBGROUP_SIZE = 5;   // the core's MAXGROUPSIZE
 constexpr unsigned RAID_SIZE = RAID_SUBGROUPS * RAID_SUBGROUP_SIZE;  // MAXRAIDSIZE
 
-// WHICH ROSTER THIS IS ABOUT, AND WHY IT IS NOT `overseer_roster` (infra#3764).
+// WHICH ROSTER THIS IS ABOUT, AND WHY IT IS NOT `overseer_roster` (a private tracker item).
 //
 // Every drive in this module censuses `overseer_roster`, a table that holds
 // five rows. DriveDungeonRun, DriveDungeonClear and the party former all run
@@ -22600,7 +22600,7 @@ constexpr unsigned RAID_SIZE = RAID_SUBGROUPS * RAID_SUBGROUP_SIZE;  // MAXRAIDS
 // a roster has, so the guild is the honest place to ask. Making recruits
 // drivable - jobs, dungeons, gathering - is a different and larger question,
 // and it is a question about KeepRosterAttended's second class of character
-// rather than about this file. It is infra#3764 and it stays there.
+// rather than about this file. It is a private tracker item and it stays there.
 
 // The one job a character is seated to do, as the layout sees it.
 //
@@ -22642,7 +22642,7 @@ char const* RaidSeatName(RaidSeat seat);
 //     retribution stands in the melee. The alternative, holy, is a healer seat
 //     and the picker has already had its chance at that.
 //   SHAMAN -> Melee, and this is the one line with a MEASURED fact behind it.
-//     infra#3763 counted 66 unguilded Draenei shamans on this realm, race 11
+//     a private tracker item counted 66 unguilded Draenei shamans on this realm, race 11
 //     class 7, so Alliance melee groups here can have a Windfury totem, which
 //     is not true of stock 3.3.5a Alliance. A shaman's totems are the canonical
 //     party-scoped effect of the era, so a shaman seated among casters spends
@@ -22700,7 +22700,7 @@ struct RaidShape
 // AN OPERATOR WHO DISAGREES CHANGES A CONFIG KEY, NOT THIS FILE. See
 // `Overseer.Raid.Tanks` and `Overseer.Raid.Healers` in
 // conf/mod_overseer.conf.dist - the same shape the recruit policy already has,
-// and for the same reason infra#3744 gave: how a guild wants to be composed is
+// and for the same reason a private tracker item gave: how a guild wants to be composed is
 // deployment-specific, and a source edit, a pin bump, an image build and a
 // promote is too much ceremony for changing your mind about a number.
 constexpr unsigned RAID_TANKS_DEFAULT = 4;
@@ -24192,7 +24192,7 @@ enum class GuildVerb : std::uint8_t
     // `tabard <style> <colour> <borderStyle> <borderColour> <background>` -
     // five integers in the order the `guild` table stores them, which is the
     // order `EmblemInfo::LoadFromDB` reads them in. Positional rather than
-    // named because the family decides all five together (infra#2831) and a
+    // named because the family decides all five together (a private tracker item) and a
     // partial tabard is not a thing the core can store.
     Tabard,
     // `bank deposit <copper>` - move gold from the acting character's own
@@ -24219,7 +24219,7 @@ enum class GuildVerb : std::uint8_t
     // `bank deposit-item guid:<item_instance.guid>` or `bank deposit-item
     // entry:<item id>` - move one carried item (the whole stack found, no
     // partial split in v1) into the guild's bank tab 0. DEPOSIT ONLY, and
-    // TAB 0 ONLY (infra#3647 v1 narrowing - see mod-overseer/docs/design/
+    // TAB 0 ONLY (a private tracker item v1 narrowing - see mod-overseer/docs/design/
     // guild-bank-deposit.md): unlike gold, an item deposit DOES go through
     // the core's own per-rank permission gate
     // (`Guild::MemberHasTabRights(..., GUILD_BANK_RIGHT_DEPOSIT_ITEM)`,
@@ -24260,7 +24260,7 @@ enum class GuildVerb : std::uint8_t
     // `raid` - the seating plan for the whole guild: who tanks, who heals, and
     // which of groups 1 through 8 each member stands in. READ-ONLY: it forms
     // nothing, moves nobody and changes no row, exactly the way `shortlist` is
-    // read-only beside `invite`. It is also the half of infra#3763 that works
+    // read-only beside `invite`. It is also the half of a private tracker item that works
     // TODAY, because it plans over `guild_member` rather than over the world
     // and therefore does not care that thirty-five of the forty are offline.
     Raid,
@@ -24840,7 +24840,7 @@ DrowningHoldAction DrowningHoldDecision(DrowningHoldFacts const& facts,
 // switching the eviction off cannot silently start spawning the characters
 // that have clients coming.
 //
-// Since infra#4835 the either/or is decided per moment rather than per name: a
+// Since a private tracker item the either/or is decided per moment rather than per name: a
 // listed character makes way while a client is coming for it. See
 // HeadlessMakesWayForAClient.
 
@@ -25003,7 +25003,7 @@ bool RosterCharacterIsSteerable(bool clientAttached, bool inWorld,
                                 bool requireClient,
                                 std::vector<std::string> const& headless);
 
-// A HEADLESS CHARACTER MAKES WAY FOR A REAL CLIENT (infra#4835).
+// A HEADLESS CHARACTER MAKES WAY FOR A REAL CLIENT (a private tracker item).
 //
 // The family heads used to be kept off Overseer.HeadlessRoster, because a real
 // client logging in as a character already in the world as a bot is the crash
@@ -30223,7 +30223,7 @@ bool SummonRowFinished(std::string const& status);
 // in its own conf.
 constexpr bool RUN_RECOVERY_FINDER_DEFAULT = false;
 
-// THE DUNGEON FINDER AS THE WAY IN (infra#4762, 2026-09-27). The operator chose
+// THE DUNGEON FINDER AS THE WAY IN (a private tracker item, 2026-09-27). The operator chose
 // the finder as the ordinary way a family enters its dungeon: queue, accept, and
 // the core teleports the group in. Off unless a realm's conf turns on
 // Overseer.DungeonFinder.Default; the walk, the crossing and the staging all stay

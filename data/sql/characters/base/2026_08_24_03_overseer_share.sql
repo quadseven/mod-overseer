@@ -1,5 +1,5 @@
--- Put a quest one family member is carrying into another's log (infra#2778,
--- part of infra#2597).
+-- Put a quest one family member is carrying into another's log (a private tracker item,
+-- part of a private tracker item).
 --
 -- WHY. Five characters quest together and hold five DIFFERENT quest logs, so
 -- the same fight pays two of them nothing. Read live:

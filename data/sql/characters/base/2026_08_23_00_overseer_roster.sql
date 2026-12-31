@@ -1,5 +1,5 @@
 -- The characters the overseer keeps logged in and playing with nobody at the
--- keyboard (infra#2656).
+-- keyboard (a private tracker item).
 --
 -- WHY A TABLE AND NOT A CONFIG. The set changes as characters are created and
 -- retired, and a conf change costs a worldserver restart - which takes the

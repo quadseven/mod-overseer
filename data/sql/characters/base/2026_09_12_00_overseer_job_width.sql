@@ -87,7 +87,7 @@ SET @roster_job_present = (
 );
 SET @widen_roster_job = IF(
     @roster_job_present,
-    "ALTER TABLE `overseer_roster` MODIFY COLUMN `job` VARCHAR(32) NOT NULL DEFAULT 'quest' COMMENT 'Job-schedule mode (infra#2834): quest, farm, dungeon, grind, gear hunt, craft, town run, train, rest, bank, reputation, guild business. A dungeon run may also name its dungeon as dungeon:<keyword> - for example dungeon:scarlet-cathedral - which is what widened this column to 32 (#429).'",
+    "ALTER TABLE `overseer_roster` MODIFY COLUMN `job` VARCHAR(32) NOT NULL DEFAULT 'quest' COMMENT 'Job-schedule mode (a private tracker item): quest, farm, dungeon, grind, gear hunt, craft, town run, train, rest, bank, reputation, guild business. A dungeon run may also name its dungeon as dungeon:<keyword> - for example dungeon:scarlet-cathedral - which is what widened this column to 32 (#429).'",
     "SELECT 1"
 );
 PREPARE widen_roster_job_stmt FROM @widen_roster_job;

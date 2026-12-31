@@ -1,10 +1,10 @@
--- The craft errand (infra#440, job='craft'). A DriveCraft is the C++ verb;
+-- The craft errand (a private tracker item, job='craft'). A DriveCraft is the C++ verb;
 -- this is the ONE column it reads and clears - same shape as `learn_skill`
 -- for the trainer errand.
 --
 -- WHY A SPELL ID AND NOT A SKILL ID. `learn_skill` names a SKILL because
 -- Trainer::CanTeachSpell resolves which spell that implies. Crafting has no
--- such resolver here - the Python planner (infra#2757's sibling) is the one
+-- such resolver here - the Python planner (a private tracker item's sibling) is the one
 -- that decides WHICH recipe, per character, per skill bracket, and hands
 -- this module the exact spell to cast. mod-overseer never picks a recipe;
 -- it only ever executes the one it was told, through the core's own

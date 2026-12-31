@@ -1,4 +1,4 @@
--- Hand an item from one living character to another (infra#2597).
+-- Hand an item from one living character to another (a private tracker item).
 --
 -- WHY. A party rolls on everything, so loot lands on whoever won the roll and
 -- not on whoever can use it. The priest is carrying a two-handed axe she can

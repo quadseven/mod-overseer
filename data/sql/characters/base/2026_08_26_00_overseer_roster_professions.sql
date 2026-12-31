@@ -1,5 +1,5 @@
 -- The trades a character is meant to hold, and the one it is being sent to
--- settle right now (infra#2757).
+-- settle right now (a private tracker item).
 --
 -- WHAT WAS MISSING. The decision has existed for days and works: professions.py
 -- holds the family's assignment with its reasoning, `professions.plan()` picks

@@ -205,7 +205,7 @@ void AFamilyWithNoSummonerGoesStraightToTheFinder()
     Check("still not before the streak", RunRecoveryFinderOpen(f), false);
 }
 
-// THE FINDER AS THE REALM'S WAY IN (infra#4762): open from the first failure,
+// THE FINDER AS THE REALM'S WAY IN (a private tracker item): open from the first failure,
 // never when the family cannot queue, and one finder attempt per run number.
 void TheFinderAsTheWayIn()
 {

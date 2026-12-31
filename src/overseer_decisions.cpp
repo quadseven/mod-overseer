@@ -18652,7 +18652,7 @@ RecruitBand RecruitBandFrom(RecruitPolicy const& policy)
     // the pair can be got the wrong way round; left alone, the two gates in
     // RecruitVerdictFor would then refuse every candidate alive, and the only
     // symptom would be an empty shortlist - which is the exact failure
-    // infra#3744 spent a day diagnosing. Dropping the ceiling turns a typo into
+    // a private tracker item spent a day diagnosing. Dropping the ceiling turns a typo into
     // "recruits too widely", which somebody notices, instead of "recruits
     // nobody", which nobody does.
     if (band.lowest != 0 && band.highest != 0 && band.lowest > band.highest)
@@ -26057,7 +26057,7 @@ bool RunRecoveryFinderOpen(RunFailureFacts const& facts)
 {
     if (!facts.dungeonFinderReady)
         return false;
-    // THE REALM'S WAY IN (infra#4762): open from the first failure, with no
+    // THE REALM'S WAY IN (a private tracker item): open from the first failure, with no
     // summon rung to wait for.
     if (facts.finderIsDefault)
         return true;

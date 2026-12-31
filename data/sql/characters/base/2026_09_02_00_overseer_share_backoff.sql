@@ -1,4 +1,4 @@
--- Index for the share backoff read (infra#2892, infra PR #3152).
+-- Index for the share backoff read (a private tracker item, a private tracker pull request).
 --
 -- questshare backs off a share the worldserver keeps refusing for a
 -- permanent reason. To decide, the bridge reads every answered share row

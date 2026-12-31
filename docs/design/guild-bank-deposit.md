@@ -1,4 +1,4 @@
-# Guild bank deposit/withdraw — design (infra#2831)
+# Guild bank deposit/withdraw — design (a private tracker item)
 
 ## Where this sits today (verified 2026-09-12)
 
@@ -95,7 +95,7 @@ this project's own memory warns about repeatedly ("confident WRONG guidance beat
 missing guidance for danger") — better to hand the next implementer a specific,
 narrow, verified-safe target than a guess that reads as done.
 
-## Update 2026-09-13 (infra#3647): item deposit MECHANISM shipped
+## Update 2026-09-13 (a private tracker item): item deposit MECHANISM shipped
 
 A real AzerothCore core checkout was reachable this session via `gh api` against
 the pinned SHA (`AC_CORE_SHA` in `UPSTREAM-PINS.env`,
@@ -156,7 +156,7 @@ mistake this doc already warned about for the API itself. Also not shipped:
 withdraw (per-rank slot budget, unchanged reasoning above), multi-tab
 selection (needs a real read of which tabs the guild has purchased - tab 0
 is a placeholder, not a decision), and wiring this into an automatic loop
-the way `_guild_bank_once` does for gold. See infra#3647 for the follow-up
+the way `_guild_bank_once` does for gold. See a private tracker item for the follow-up
 issue this is filed against.
 
 **Update 2026-09-24: tabs, and the witness read from memory (#684, #496).**

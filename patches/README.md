@@ -59,7 +59,7 @@ the modules above.
    `scripts/check-locally.sh adapter`) lays out the build's exact tree and
    performs a **real** apply, which is the only step that proves the patch
    **changes bytes**: a dry run cannot tell "would change this file" from
-   "never looked at this file" (see infra#2849 below).
+   "never looked at this file" (see a private tracker item below).
 
 ## What every patch must carry
 
@@ -79,7 +79,7 @@ as the template:
 The build fails. On purpose. See the header of `apply-patches.sh` for why
 `git apply` was chosen for exactly this property, and never `patch -p1`.
 
-> **That was not true between 2026-08-17 and 2026-08-25 (infra#2849).**
+> **That was not true between 2026-08-17 and 2026-08-25 (a private tracker item).**
 > `git apply` resolves a patch's paths against the top level of the repository
 > it *discovers*, not the directory it is pointed at with `-C`. The build
 > deletes each module's `.git`, so git walked up, found the **core's**

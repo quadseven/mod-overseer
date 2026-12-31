@@ -1,4 +1,4 @@
--- Ask a living character what it is actually doing (infra#2759).
+-- Ask a living character what it is actually doing (a private tracker item).
 --
 -- WHY. Every check on this family so far has gone through acore_characters,
 -- and that table is up to fifteen minutes stale: PlayerSaveInterval is 900000

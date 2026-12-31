@@ -104,7 +104,7 @@ FactionStance HordeGuard()
 }
 
 // Template 69, faction 470. creature_template.faction for every one of the
-// vendors infra#3359 named in the goblin town: 3658, 3491, 3492, 3493, and the
+// vendors a private tracker item named in the goblin town: 3658, 3491, 3492, 3493, and the
 // innkeeper 6791. Note what is NOT here: no ourMask, no friendlyMask, no
 // hostileMask, and a friend list naming only itself. This template is friendly
 // to nobody and hostile to nobody.
@@ -260,7 +260,7 @@ void TheChoiceSkipsTheNearOnesItCannotUse()
 
 void FarAwayIsNotAReasonToRejectTheOnlyUsableTarget()
 {
-    // infra#3359 measured the usable town at 1,465 to 1,509 yards from the
+    // a private tracker item measured the usable town at 1,465 to 1,509 yards from the
     // dungeon door and the useless counter at 510. The correct answer being
     // three times farther is not a tie-break, it is the answer.
     std::vector<TravelTargetCandidate> const fromTheDoor = {

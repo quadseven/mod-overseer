@@ -1,5 +1,5 @@
 -- What the family is currently trying to do: the RimWorld-style job schedule
--- (infra#2834). The operator's own words: "i should be able to be like, its farming
+-- (a private tracker item). The operator's own words: "i should be able to be like, its farming
 -- time, sort of like rim world job schedule times, they should quest, farm,
 -- dungeon, level, grind, try to get specific gear from something".
 --
@@ -11,7 +11,7 @@
 --
 -- ONE COLUMN, WHOLE FAMILY, ON PURPOSE. A job is not a per-character aim the
 -- way `drive_quest` is: mod-overseer keeps `new rpg` on the party leader
--- alone (the "ONLY THE TRAVELLER" rule in mod_overseer.cpp, infra#2812 -
+-- alone (the "ONLY THE TRAVELLER" rule in mod_overseer.cpp, a private tracker item -
 -- 937 yards of scatter the first time this was violated), so a mode that
 -- differed per character would put an independent travel intent back on
 -- more than one bot. `production/scripts/wow-overseer/jobs.py` writes this
@@ -44,7 +44,7 @@
 -- drive: DriveQuests treats an unreadable column exactly like every row
 -- reading 'quest' - the default this column itself declares - so a stale
 -- worldserver keeps today's behaviour rather than freezing the family.
--- MADE IDEMPOTENT AFTER THE FACT (infra#2912 background). AzerothCore's
+-- MADE IDEMPOTENT AFTER THE FACT (a private tracker item background). AzerothCore's
 -- updater hashes this whole FILE, comments included - a later commit that
 -- only redacted a name out of a comment above changed the hash without
 -- changing this statement at all, and the updater's own "the file changed,
@@ -67,7 +67,7 @@ SET @job_column_missing = (
 );
 SET @add_job_column = IF(
     @job_column_missing,
-    "ALTER TABLE `overseer_roster` ADD COLUMN `job` VARCHAR(20) NOT NULL DEFAULT 'quest' COMMENT 'Job-schedule mode (infra#2834): quest, farm, dungeon, grind, gear hunt, craft, town run, train, rest, bank, reputation, guild business. Only quest is wired to a behaviour change today; every other value stands the quest drive down and nothing yet replaces it.'",
+    "ALTER TABLE `overseer_roster` ADD COLUMN `job` VARCHAR(20) NOT NULL DEFAULT 'quest' COMMENT 'Job-schedule mode (a private tracker item): quest, farm, dungeon, grind, gear hunt, craft, town run, train, rest, bank, reputation, guild business. Only quest is wired to a behaviour change today; every other value stands the quest drive down and nothing yet replaces it.'",
     "SELECT 1"
 );
 PREPARE add_job_column_stmt FROM @add_job_column;

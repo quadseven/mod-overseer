@@ -4,7 +4,7 @@
 // ONE ADAPTER, TWO UPSTREAM PIN SETS (wow-overseer#826).
 //
 // The adapter compiles against the pinned core + mod-playerbots in build.yml,
-// and it must also compile against the heads the upstream catch-up (infra#5655)
+// and it must also compile against the heads the upstream catch-up (a private tracker item)
 // moves to, so the pins can move without a flag day. Between the two:
 //
 //   - core #27533 renamed WorldSession::IsBot() to IsHeadless();
@@ -82,7 +82,7 @@ bool SessionIsHeadless(Session const& session)
 // The heads core moved spell cooldowns off Unit into SpellHistory and removed
 // Unit::HasSpellCooldown with it; the trial of the heads core turned every
 // cooldown ask in the adapter into `no member named 'HasSpellCooldown' in
-// 'Player'` (infra#6512). SpellHistory::HasCooldown(id) with the default item
+// 'Player'` (a private tracker item). SpellHistory::HasCooldown(id) with the default item
 // and category arguments is the successor ask on that core. The old branch
 // keeps the pinned core's call exactly as every call site made it before this
 // shim existed.
