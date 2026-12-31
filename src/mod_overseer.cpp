@@ -94324,6 +94324,14 @@ private:
         // progress whatever the straight line says; its length sizes the clock.
         OverseerDecisions::RouteMark routeMark{};
         bool routeClockSet{false};
+        // It was seen in the air on this flight leg; it has landed from one, and
+        // what `waitedMs` read then: the clock for what is left begins there
+        // (FarWalkClockAfterFlight). A flight that was refused or given up on the
+        // ground gives no new clock, or a walk refused again and again would hold
+        // its place on the realm for the whole hour.
+        bool inAirThisLeg{false};
+        bool landed{false};
+        uint32 landedAtMs{0};
         // A raid seat's walk (wow-overseer ticket 2571): the way that was left
         // when its clock was last set, -1 when not known, and how often it was
         // given more time.
@@ -97128,9 +97136,11 @@ private:
                         ev.routeClockSet = true;
                         if (check.id == D::RAID_SEAT_WALK_ROW)
                             ev.wayAtClock = RaidWalkWayLeft(bot, ev);
+                        float const routeYards = D::RouteLengthYards(ev.travel.route);
                         uint32 const routeMs =
-                            D::FarWalkRouteTimeoutSeconds(D::RouteLengthYards(ev.travel.route)) *
-                            1000u;
+                            ev.landed ? D::FarWalkClockAfterFlight(ev.timeoutMs, ev.landedAtMs,
+                                                                   ev.nowYards, routeYards)
+                                      : D::FarWalkRouteTimeoutSeconds(routeYards) * 1000u;
                         if (routeMs > ev.timeoutMs)
                         {
                             LOG_INFO("module.overseer",
@@ -97293,6 +97303,8 @@ private:
                 PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
                 bool const onLeg = bot->IsInFlight() ||
                                    (botAI && botAI->rpgInfo.GetStatus() == RPG_TRAVEL_FLIGHT);
+                if (bot->IsInFlight())
+                    ev.inAirThisLeg = true;
                 if (onLeg)
                 {
                     if (bot->IsInFlight() ||
@@ -97322,6 +97334,17 @@ private:
                 ev.travel.routePlanned = false;
                 ev.travel.route.clear();
                 ev.travel.routeCursor = D::RouteCursor{};
+                // ...and a new clock for it, from here, when it really flew. A raid
+                // seat's walk has more time given by its own rule (RaidWalkMoreSeconds).
+                bool const flew = std::exchange(ev.inAirThisLeg, false);
+                if (flew && check.id != D::RAID_SEAT_WALK_ROW)
+                {
+                    ev.landed = true;
+                    ev.landedAtMs = ev.waitedMs;
+                    ev.routeClockSet = false;
+                    ev.timeoutMs = D::FarWalkClockAfterFlight(ev.timeoutMs, ev.waitedMs,
+                                                              ev.nowYards, 0.f);
+                }
                 ev.bestYards = ev.nowYards;
                 ev.sinceProgressMs = 0;
                 ev.groundRefusals = 0;

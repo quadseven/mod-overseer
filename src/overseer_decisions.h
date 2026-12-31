@@ -26687,6 +26687,16 @@ uint32_t FarWalkTimeoutSeconds(float yards);
 // route cannot take time away.
 uint32_t FarWalkRouteTimeoutSeconds(float routeYards);
 
+// THE CLOCK OF A WALK THAT HAS JUST LANDED, in milliseconds from its start. The
+// clock was taken once, from the route the walk had before it flew, so the time
+// in the air and the new route on the ground were both paid out of it: a walk
+// ran out 90 yards before its aim with 259 of its 665 seconds spent flying. The
+// time for what is left (`yardsLeft` in a line, `routeYards` of the new route, 0
+// while there is none) is counted from `waitedMs`. Never less than `clockMs`,
+// and the whole walk stays under FAR_WALK_ROUTE_TIMEOUT_CEILING_SECONDS.
+uint32_t FarWalkClockAfterFlight(uint32_t clockMs, uint32_t waitedMs, float yardsLeft,
+                                 float routeYards);
+
 // THE LENGTH OF A ROUTE in yards, flat, summed leg by leg.
 float RouteLengthYards(std::vector<RoutePoint> const& route);
 

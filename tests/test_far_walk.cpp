@@ -150,6 +150,29 @@ void TheRouteClock()
     Check("no route has no length", RouteLengthYards({}) == 0.f, true);
 }
 
+// THE CLOCK AFTER A FLIGHT. A walk took its clock once, from the route it had
+// before it flew: 665 seconds, 259 of them gone in the air when a new route of
+// 3,163 yards began on the ground.
+void TheClockAfterAFlight()
+{
+    // 259 + 60 + 3163 / 5 = 951.
+    CheckNumber("the new route's time begins at the landing",
+                FarWalkClockAfterFlight(665000, 259000, 715.f, 3163.f), 951000);
+    // 259 + 60 + 1400 / 3.5 = 719.
+    CheckNumber("no route yet: the line that is left, from the landing",
+                FarWalkClockAfterFlight(665000, 259000, 1400.f, 0.f), 719000);
+    CheckNumber("a landing beside the aim takes no time away",
+                FarWalkClockAfterFlight(665000, 259000, 20.f, 0.f), 665000);
+    // 259 + 60 + 3500 / 3.5 = 1319, past the 459 the short route alone would give.
+    CheckNumber("a route shorter than the line's clock does not shorten it",
+                FarWalkClockAfterFlight(665000, 259000, 3500.f, 700.f), 1319000);
+    CheckNumber("the whole walk stays under the hour",
+                FarWalkClockAfterFlight(1800000, 1700000, 9000.f, 14000.f),
+                FAR_WALK_ROUTE_TIMEOUT_CEILING_SECONDS * 1000);
+    CheckNumber("a clock already past the hour is left alone",
+                FarWalkClockAfterFlight(3700000, 100000, 9000.f, 14000.f), 3700000);
+}
+
 void TheFarClock()
 {
     CheckNumber("a far walk's floor", FarWalkTimeoutSeconds(0.f), MAIL_WALK_TIMEOUT_FLOOR_SECONDS);
@@ -387,6 +410,7 @@ int main()
     FarIsPastTheNearCap();
     TheFarClock();
     TheRouteClock();
+    TheClockAfterAFlight();
     TheBudget();
     AFightPausesTheWalk();
     TheWalksOwnFlight();
