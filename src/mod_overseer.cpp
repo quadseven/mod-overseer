@@ -94114,6 +94114,10 @@ private:
         bool onPadLeg{false};
         uint32 padSpawn{0};
         uint32 padCarries{0};
+        // Where the walker stood at the last poll on the walk's map: a walk that
+        // fails on the way names it (#1961).
+        bool placeKnown{false};
+        OverseerDecisions::MailWalkPoint place;
     };
 
     // FAR WALKS STARTED, per bot, for the budget (#633). World thread only,
@@ -94312,7 +94316,8 @@ private:
           << ",\"timeout_ms\":" << ev.timeoutMs
           << ",\"waited_ms\":" << ev.waitedMs
           << ",\"legs\":" << ev.legs
-          << ",\"ground_refusals\":" << ev.groundRefusals;
+          << ",\"ground_refusals\":" << ev.groundRefusals
+          << D::WalkEndJson(ev.legs, ev.placeKnown, ev.place);
         // The way to the gryphon as it was judged before the walk (#1961): a
         // refusal says which leg failed and where that leg began.
         if (ev.gryphonWay.legs)
@@ -96782,6 +96787,8 @@ private:
                 // By way of a pad when the destination is on another level of
                 // the map (2026-10-09).
                 ev.nowYards = WalkYardsLeft(bot, check);
+                ev.place = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+                ev.placeKnown = true;
                 if (check.id == D::RAID_SEAT_WALK_ROW && facts.alive && ev.travel.route.empty())
                     ReadDoorWay(bot, ev);
                 else if (!ev.far && (ev.byFoundWay || ev.onDoorWay))
