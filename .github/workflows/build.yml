@@ -44,9 +44,14 @@ name: Build against the pinned core
 # throwaway container (no Dockerfile change needed), and `actions/cache`
 # persists that directory across runs the normal way. ccache itself hashes
 # preprocessed source content, not the Docker layer that produced it, so it
-# still hits even though `modules/mod-overseer` differs on every build. Both
-# caches are keyed on the two pinned SHAs, so a version bump correctly starts
-# cold rather than silently reusing a stale cache.
+# still hits even though `modules/mod-overseer` differs on every build. The
+# buildx layer cache is keyed on the two pinned SHAs so a version bump starts
+# it cold rather than reusing a stale layer. The ccache key uses that same
+# pin-pair prefix plus the base branch commit on a pull request and the pushed
+# commit on main, so a main push saves the objects it compiled instead of the
+# fixed key hitting and skipping the save forever; restore-keys falls back to
+# the pin-pair prefix, and ccache's own content, compiler and flag hashes still
+# decide every hit.
 #
 # PUBLISHES TO GHCR (2026-08-27, the operator's explicit ask). The compile-check build
 # above stays exactly as it was - proven, unchanged, --load into a local-only
@@ -227,12 +232,27 @@ jobs:
       # runs post-hooks in reverse step order, so registering restore first and
       # inject/extract second is what makes extraction land before the save
       # instead of racing it.
+      # The ccache key ends with the base commit on a pull request and the
+      # pushed commit on main, under the pin-pair prefix. The old fixed key
+      # restored hit on every run and actions/cache logged "Cache hit occurred
+      # on the primary key ..., not saving cache", so the cache stayed frozen
+      # at the first build of the pin pair. A pull request now restores main's
+      # latest cache under its base commit and saves nothing when that key
+      # exists; a main push saves one new entry for the commit it built, and
+      # restore-keys brings back the previous pin-pair cache to hit unchanged
+      # objects. ccache still hashes preprocessed content, compiler and flags
+      # itself, so a prefix hit cannot serve a stale object; no sloppiness is
+      # switched on. One entry is bounded by the pinned Dockerfile's
+      # CCACHE_MAXSIZE=1000MB (archives measured 433-454 MB); the last save on
+      # 2026-10-24 ran 3 s in its post step and restored in 5 s on the next run.
       - name: Restore ccache (BuildKit cache-mount contents)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: ccache
         with:
           path: /tmp/buildkit-ccache-mount
-          key: buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}
+          key: buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}
 
       # Copies /tmp/buildkit-ccache-mount into the buildx builder's /ccache
       # cache mount now (main step) and copies it back out after the build
