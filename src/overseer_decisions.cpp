@@ -18164,6 +18164,12 @@ bool IsLearnRow(std::string const& command)
     return !words.empty() && words[0] == "use";
 }
 
+bool IsOutfitRow(std::string const& command)
+{
+    std::vector<std::string> const words = LearnWords(command);
+    return !words.empty() && (words[0] == "wear-outfit" || words[0] == "outfit-back");
+}
+
 bool IsWeaponTrainRow(std::string const& command)
 {
     std::vector<std::string> const words = LearnWords(command);

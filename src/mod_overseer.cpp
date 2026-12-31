@@ -358,6 +358,7 @@
 #include "overseer_loot_council.h"
 #include "overseer_raid_prep_gates.h"
 #include "overseer_disenchant.h"
+#include "overseer_outfit_hold.h"
 #include "overseer_faction_home.h"
 #include "overseer_disenchant_store.h"
 #include "overseer_crash.h"
@@ -8602,6 +8603,14 @@ void HoldBrdBarOnKill(Creature* killed)
     ApplyBrdBar(killed->GetMap(), true);
 }
 
+// Every outfit hold (#2003). Changed by the world thread only; the hook below
+// asks it from the map threads.
+static OverseerOutfit::Register& OutfitHolds()
+{
+    static OverseerOutfit::Register holds;
+    return holds;
+}
+
 class OverseerEventScript : public PlayerScript
 {
 public:
@@ -8654,7 +8663,29 @@ public:
         PLAYERHOOK_ON_PLAYER_ENTER_COMBAT,
         PLAYERHOOK_ON_PLAYER_LEAVE_COMBAT,
         PLAYERHOOK_ON_SPELL_CAST,
+        // #2003: a held outfit stays on. Asked for every worn piece that is
+        // about to move, and returns on one atomic read while nobody is held.
+        PLAYERHOOK_CAN_UNEQUIP_ITEM,
     }) {}
+
+    // THE OUTFIT HOLD'S WALL (#2003). Player::CanUnequipItem asks this first,
+    // and Player::SwapItem asks that before a worn piece moves, so the gear
+    // sweep and the bots' own upgrade pass both meet it here.
+    [[nodiscard]] bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool /*swap*/) override
+    {
+        if (!OutfitHolds().Any() || !player || !Player::IsEquipmentPos(pos))
+            return true;
+        Item* const item = player->GetItemByPos(pos);
+        if (!item)
+            return true;
+        OverseerOutfit::MoveFacts move;
+        move.slot = static_cast<uint8>(pos & 0xFF);
+        move.wornGuid = item->GetGUID().GetCounter();
+        move.broken = item->IsBroken();
+        move.loading = !player->IsInWorld();
+        move.person = !GET_PLAYERBOT_AI(player);
+        return OutfitHolds().MayMove(player->GetGUID().GetCounter(), move);
+    }
 
     // A FAMILY MEMBER BEING WALKED OUT OF THE BLACKROCK DEPTHS ENTERED COMBAT.
     // Names every attacker, with the faction it has now against the faction its
@@ -9657,6 +9688,7 @@ public:
         RestoreFamilyRunFinderDungeons();
         RestoreTravelRefusals();
         ResetWatchState();
+        RestoreOutfitHolds();
     }
 
     // THE CAMERA'S CONFIRMED VIEW REACHES THE SITE (#1889). The Watcher card
@@ -10153,6 +10185,7 @@ public:
         if (_gearTimer >= GEAR_POLL_MS)
         {
             _gearTimer = 0;
+            DriveOutfitHolds();
             DriveGear();
         }
         // The loot council runs after the gear drive, whose AnswerOpenRolls
@@ -15647,6 +15680,7 @@ private:
     enum class SchemaColumns : uint8 { Unknown, Absent, Present };
     SchemaColumns _runCapColumns{SchemaColumns::Unknown};
     SchemaColumns _watchStateColumns{SchemaColumns::Unknown};
+    SchemaColumns _outfitColumns{SchemaColumns::Unknown};
     SchemaColumns _runAccountingColumns{SchemaColumns::Unknown};
 
     // `columns` is a SQL list literal written at this call site and never built
@@ -23573,6 +23607,9 @@ private:
     // and reads the hands as they now are.
     bool TradeTwoHanderForShield(Player* bot, OverseerDecisions::GearWearer const& who)
     {
+        if (OutfitHoldsSlot(bot, EQUIPMENT_SLOT_MAINHAND) ||
+            OutfitHoldsSlot(bot, EQUIPMENT_SLOT_OFFHAND))
+            return false;
         Item* const held = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
         ItemTemplate const* heldProto = held ? held->GetTemplate() : nullptr;
         bool const twoHander = heldProto && heldProto->InventoryType == INVTYPE_2HWEAPON;
@@ -23707,6 +23744,8 @@ private:
     // bags leaves it on, said once.
     bool ShedSecondTrinketCopy(Player* bot, OverseerDecisions::GearWearer const& who)
     {
+        if (OutfitHoldsSlot(bot, EQUIPMENT_SLOT_TRINKET2))
+            return false;
         unsigned const first = GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET1);
         unsigned const second = GearWornEntry(bot, EQUIPMENT_SLOT_TRINKET2);
         if (!OverseerDecisions::GearIsSecondCopyOfTrinket(true, second, first))
@@ -23886,12 +23925,20 @@ private:
                 uint8 const other = static_cast<uint8>(found + 1);
                 OverseerDecisions::GearIncumbentScore const second =
                     GearWornIncumbent(bot, who, other);
-                if (second.score < incumbent.score)
+                if (!OutfitHoldsSlot(bot, other) &&
+                    (second.score < incumbent.score || OutfitHoldsSlot(bot, found)))
                 {
                     target = other;
                     incumbent = second;
                 }
             }
+
+            // A HELD SLOT IS NOT THIS SWEEP'S (#2003). The server would refuse the
+            // swap anyway; asked for it, the sweep would count the refusals as
+            // another writer and stand down on the slot after the raid too.
+            if (OutfitHoldsSlot(bot, target) ||
+                (emptiesTheOffHand && OutfitHoldsSlot(bot, EQUIPMENT_SLOT_OFFHAND)))
+                continue;
 
             // A TRINKET IS WORN ONCE (wow-overseer#2358). Checked for the slot
             // the piece will actually go into, in EITHER trinket slot. The core
@@ -24277,6 +24324,318 @@ private:
         chosen.index = indexes[at];
         chosen.detail = OverseerDecisions::QuestRewardDetail(options[at], pick);
         return chosen;
+    }
+
+    // ------------------------------------------------ the outfit hold (#2003)
+    // The rules are overseer_outfit_hold.h; this is the character and the row.
+
+    static bool OutfitHoldsSlot(Player* bot, uint8 slot)
+    {
+        OverseerOutfit::Hold hold;
+        if (!bot || !OutfitHolds().Any() ||
+            !OutfitHolds().Find(bot->GetGUID().GetCounter(), &hold))
+            return false;
+        Item* const item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        return item && !item->IsBroken() &&
+               OverseerOutfit::Holds(hold, slot, item->GetGUID().GetCounter());
+    }
+
+    bool OutfitTablePresent()
+    {
+        // Asked again while absent: the table can arrive after the module.
+        if (_outfitColumns != SchemaColumns::Present)
+            _outfitColumns = SchemaHasColumns("overseer_outfit_hold",
+                                              "'owner_guid','name','family','pieces','former',"
+                                              "'hold_until','returning_gear'",
+                                              7)
+                                 ? SchemaColumns::Present
+                                 : SchemaColumns::Absent;
+        return _outfitColumns == SchemaColumns::Present;
+    }
+
+    void RestoreOutfitHolds()
+    {
+        if (!OutfitTablePresent())
+            return;
+        QueryResult result = CharacterDatabase.Query(
+            "SELECT owner_guid, name, family, pieces, former, hold_until, returning_gear "
+            "FROM overseer_outfit_hold");
+        if (!result)
+            return;
+        do
+        {
+            Field* row = result->Fetch();
+            OverseerOutfit::Hold hold;
+            hold.owner = row[0].Get<uint32>();
+            hold.name = row[1].Get<std::string>();
+            hold.family = row[2].Get<std::string>();
+            hold.until = row[5].Get<int64>();
+            hold.returning = row[6].Get<uint8>() != 0;
+            if (!OverseerOutfit::DecodePieces(row[3].Get<std::string>(), hold.pieces) ||
+                !OverseerOutfit::DecodePieces(row[4].Get<std::string>(), hold.former))
+            {
+                LOG_ERROR("module.overseer",
+                          "overseer: the outfit hold of '{}' cannot be read and is not restored",
+                          hold.name);
+                continue;
+            }
+            OutfitHolds().Put(hold);
+            LOG_INFO("module.overseer", "overseer: the outfit hold of '{}' was read back{}",
+                     hold.name, hold.returning ? ", its former set still owed" : "");
+        } while (result->NextRow());
+    }
+
+    // Written at once and in order: the row must be there before a piece moves.
+    static void StoreOutfitHold(OverseerOutfit::Hold const& hold)
+    {
+        CharacterDatabase.DirectExecute(OverseerOutfit::UpsertSql(hold));
+        OutfitHolds().Put(hold);
+    }
+
+    static void ForgetOutfitHold(OverseerOutfit::Hold const& hold)
+    {
+        CharacterDatabase.DirectExecute(OverseerOutfit::DeleteSql(hold.owner));
+        OutfitHolds().Erase(hold.owner);
+    }
+
+    static OverseerOutfit::Worn OutfitWorn(Player* bot)
+    {
+        OverseerOutfit::Worn worn{};
+        for (uint8 slot = 0; slot < OverseerOutfit::SLOTS; ++slot)
+            if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                worn[slot] = item->GetGUID().GetCounter();
+        return worn;
+    }
+
+    // Worn or in the bags. The bank does not count as carried.
+    static Item* OutfitItem(Player* bot, uint32 guid)
+    {
+        Item* const item = bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(guid));
+        return item && !Player::IsBankPos(item->GetPos()) ? item : nullptr;
+    }
+
+    // Does a raid order stand for this family? A run that is still letting go
+    // counts as standing.
+    OverseerOutfit::Raid OutfitRaid(std::string const& family,
+                                    std::vector<OverseerDecisions::FamilyRoster> const& rosters,
+                                    std::map<std::string, std::string> const& jobs) const
+    {
+        for (OverseerDecisions::FamilyRoster const& roster : rosters)
+        {
+            if (roster.family != family)
+                continue;
+            auto const run = _raidRuns.find(family);
+            if (run != _raidRuns.end() &&
+                run->second.phase != OverseerDecisions::RaidRunPhase::Idle)
+                return OverseerOutfit::Raid::Stands;
+            auto const job = jobs.find(roster.leader);
+            bool const ordered =
+                job != jobs.end() && !OverseerDecisions::RaidKeywordForJob(job->second).empty();
+            bool const ended = run != _raidRuns.end() && run->second.quorumEnded;
+            return ordered && !ended ? OverseerOutfit::Raid::Stands : OverseerOutfit::Raid::Over;
+        }
+        return OverseerOutfit::Raid::Unknown;
+    }
+
+    // The character the outfit's two loops move gear on.
+    struct OutfitBody
+    {
+        Player* bot;
+
+        static uint16 At(uint8 slot)
+        {
+            return static_cast<uint16>((static_cast<uint16>(INVENTORY_SLOT_BAG_0) << 8) | slot);
+        }
+        uint32 WornIn(uint8 slot) const
+        {
+            Item* const item = bot->GetItemByPos(At(slot));
+            return item ? item->GetGUID().GetCounter() : 0;
+        }
+        bool Carries(uint32 guid) const { return OutfitItem(bot, guid) != nullptr; }
+        void PutOn(uint32 guid, uint8 slot)
+        {
+            if (Item* const item = OutfitItem(bot, guid))
+                bot->SwapItem(item->GetPos(), At(slot));
+        }
+        void TakeOff(uint8 slot)
+        {
+            Item* const worn = bot->GetItemByPos(At(slot));
+            ItemPosCountVec room;
+            if (worn &&
+                bot->CanStoreItem(NULL_BAG, NULL_SLOT, room, worn, false) == EQUIP_ERR_OK &&
+                !room.empty())
+                bot->SwapItem(At(slot), room.front().pos);
+        }
+    };
+
+    static void GiveOutfitBack(Player* bot, OverseerOutfit::Hold& hold)
+    {
+        OutfitBody body{bot};
+        for (OverseerOutfit::Piece const& gone : OverseerOutfit::GiveBack(body, hold))
+            LOG_WARN("module.overseer",
+                     "overseer: '{}' no longer carries item {} it wore in the {} slot before its "
+                     "outfit, so that slot is left as it is",
+                     hold.name, gone.guid, GearSlotName(gone.slot));
+    }
+
+    // `wear-outfit <slot>:<item guid> ... for <family>` and `outfit-back`.
+    // Returns the refusal, or an empty text; `rowResult` says what is worn now.
+    std::string DoOutfit(Player* bot, std::string const& command, char const*& status,
+                         std::string& rowResult)
+    {
+        status = "error";
+        if (!bot)
+            return "the character is not in the world";
+        OverseerOutfit::Order const order = OverseerOutfit::ParseOrder(command);
+        if (!order.refusal.empty())
+            return order.refusal;
+
+        uint32 const owner = bot->GetGUID().GetCounter();
+        OverseerOutfit::Hold hold;
+        bool const standing = OutfitHolds().Find(owner, &hold);
+
+        if (order.verb == OverseerOutfit::Verb::Back)
+        {
+            if (!standing)
+                return "no outfit is held for this character";
+            std::vector<OverseerOutfit::Piece> const former = hold.former;
+            hold.returning = true;
+            StoreOutfitHold(hold);
+            if (GET_PLAYERBOT_AI(bot) && bot->IsInWorld() && bot->IsAlive() && !bot->IsInCombat())
+            {
+                GiveOutfitBack(bot, hold);
+                if (hold.former.empty())
+                    ForgetOutfitHold(hold);
+                else
+                    StoreOutfitHold(hold);
+            }
+            bool const done = hold.former.empty();
+            rowResult = OverseerOutfit::AnswerJson(former, OutfitWorn(bot),
+                                                   done ? "returned" : "returning");
+            if (!done)
+                return "not every former piece is on yet; the module goes on trying";
+            status = "delivered";
+            return "";
+        }
+
+        OverseerOutfit::WearFacts facts;
+        facts.inWorld = bot->IsInWorld();
+        facts.alive = bot->IsAlive();
+        facts.inCombat = bot->IsInCombat();
+        facts.person = !GET_PLAYERBOT_AI(bot);
+        facts.storeReady = OutfitTablePresent();
+        facts.raid = OutfitRaid(order.family, LoadFamilyRosters(), LoadJobs());
+        facts.worn = OutfitWorn(bot);
+        for (OverseerOutfit::Piece const& piece : order.pieces)
+        {
+            Item* const item = bot->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(piece.guid));
+            if (!item)
+                continue;
+            OverseerOutfit::Carried carried;
+            carried.guid = piece.guid;
+            if (Player::IsBankPos(item->GetPos()))
+                carried.place = OverseerOutfit::Place::Bank;
+            else if (Player::IsEquipmentPos(item->GetPos()))
+            {
+                carried.place = OverseerOutfit::Place::Worn;
+                carried.slot = item->GetSlot();
+            }
+            ItemTemplate const* const proto = item->GetTemplate();
+            // Without Titan's Grip. With it a second weapon may stay on, and
+            // remembering the off hand as it is costs nothing.
+            carried.emptiesOffHand = proto && proto->InventoryType == INVTYPE_2HWEAPON;
+            facts.carried.push_back(carried);
+        }
+        std::string const refusal =
+            OverseerOutfit::WearRefusal(order.pieces, facts, standing ? &hold : nullptr);
+        if (!refusal.empty())
+        {
+            rowResult = OverseerOutfit::AnswerJson(order.pieces, facts.worn, "refused");
+            return refusal;
+        }
+
+        // The same order again finishes a swap that was cut short; what is owed
+        // back stays what it was the first time.
+        if (!standing)
+        {
+            hold.owner = owner;
+            hold.name = bot->GetName();
+            hold.family = order.family;
+            hold.pieces = order.pieces;
+            hold.former = OverseerOutfit::FormerSet(order.pieces, facts);
+            hold.until = std::time(nullptr) + OverseerOutfit::LIMIT_SECONDS;
+            StoreOutfitHold(hold);
+        }
+        OutfitBody body{bot};
+        OverseerOutfit::WearPieces(body, owner, order.pieces);
+        // SwapItem returns nothing, so the slots are read back.
+        OverseerOutfit::Worn const worn = OutfitWorn(bot);
+        bool const all = OverseerOutfit::AllWorn(order.pieces, worn);
+        rowResult = OverseerOutfit::AnswerJson(order.pieces, worn, all ? "worn" : "partial");
+        LOG_INFO("module.overseer", "overseer: '{}' was told to wear {} named piece(s): {}",
+                 hold.name, order.pieces.size(), all ? "all are on" : "the server refused some");
+        if (!all)
+            return "the server refused at least one piece; see the slots, and send the same order "
+                   "again or outfit-back";
+        status = "delivered";
+        return "";
+    }
+
+    void DriveOutfitHolds()
+    {
+        if (!OutfitHolds().Any())
+            return;
+        std::vector<OverseerDecisions::FamilyRoster> const rosters = LoadFamilyRosters();
+        std::map<std::string, std::string> const jobs = LoadJobs();
+        for (OverseerOutfit::Hold hold : OutfitHolds().All())
+        {
+            Player* const bot = ObjectAccessor::FindPlayer(
+                ObjectGuid::Create<HighGuid::Player>(hold.owner));
+            OverseerOutfit::StepFacts facts;
+            facts.now = std::time(nullptr);
+            facts.present = bot && bot->IsInWorld();
+            if (facts.present)
+            {
+                facts.ready = bot->IsAlive() && !bot->IsInCombat();
+                facts.person = !GET_PLAYERBOT_AI(bot);
+            }
+            facts.raid = OutfitRaid(hold.family, rosters, jobs);
+            OverseerOutfit::Step const step = OverseerOutfit::StepHold(hold, facts);
+            if (step.action == OverseerOutfit::Action::Drop)
+            {
+                LOG_WARN("module.overseer",
+                         "overseer: the outfit hold of '{}' ends with {} slot(s) not given back - {}",
+                         hold.name, hold.former.size(), step.why);
+                ForgetOutfitHold(hold);
+                continue;
+            }
+            if (step.action == OverseerOutfit::Action::BeginReturn)
+            {
+                LOG_INFO("module.overseer", "overseer: '{}' gets its former set back - {}",
+                         hold.name, step.why);
+                hold.returning = true;
+                StoreOutfitHold(hold);
+                continue;
+            }
+            if (step.action == OverseerOutfit::Action::Return)
+            {
+                std::size_t const before = hold.former.size();
+                GiveOutfitBack(bot, hold);
+                if (hold.former.empty())
+                {
+                    LOG_INFO("module.overseer", "overseer: '{}' has its former set back",
+                             hold.name);
+                    ForgetOutfitHold(hold);
+                    continue;
+                }
+                if (hold.former.size() != before)
+                {
+                    StoreOutfitHold(hold);
+                    continue;
+                }
+            }
+            OutfitHolds().Put(hold);  // the counts StepHold moved
+        }
     }
 
     void DriveGear()
@@ -75800,6 +76159,11 @@ private:
                 detail = DoGuild(player, command, targetArg, status, rowResult);
             else if (kind == "bot" && command == "open items")
                 detail = DoOpenLockboxes(player, status, rowResult);
+            else if (kind == "bot" && OverseerDecisions::IsOutfitRow(command))
+            {
+                leaderRefusal = DoOutfit(player, command, status, rowResult);
+                detail = leaderRefusal.c_str();
+            }
             // NATURAL ONLY (2026-10-12): a playerbots verb that grants - gear,
             // consumables, spells, cheats, a summon - is refused for every
             // character and every source. See GrantingBotCommandRefusal.
