@@ -23251,8 +23251,8 @@ bool RaidKeepsGhostFromHealer(bool walkGoesOn, bool runBack, bool clearing, bool
 // with the same bounded busy hold) is regrouped: back to HOLD with the brain
 // told to let go, rested and rebuffed, and armed again from a clean state. Two
 // regroups that do not restart it are followed by one `dc skip`, and the ladder
-// starts again. Progress resets it. There is no rung that ends the run: the
-// order stands until the operator ends it.
+// starts again. Progress resets it. No rung of it ends the run; the dungeon module's
+// own word that every try is spent does (RaidStopIsTriesSpent).
 constexpr unsigned RAID_CLEAR_REGROUPS = 2;
 
 enum class RaidClearStallAction : std::uint8_t
@@ -23327,6 +23327,29 @@ RaidClearRearmStep RaidClearRearmNext(RaidClearRearmFacts const& facts);
 // the first one with any text: the head can carry the words of an older stop of
 // another kind while the tank the module elected carries the wait.
 bool RaidStopIsPartyWait(std::string const& stopReason);
+
+// A RAID WHOSE TRIES ARE SPENT GOES HOME (wow-overseer#2571). The dungeon module
+// keeps count of a raid's tries at each boss, and when none is left it stops and
+// names who still stands. Nothing here read that, so the raid would have stood in
+// the instance, regrouped and skipped, until the order's own ceiling hours later.
+// The order ends instead and is not formed again until it is given anew.
+//
+// A tank who led another raid can still carry the text of that one, so the words
+// alone end nothing: the raid must also have stood this long without a fight, a
+// credited boss or a way walked, which a raid that is still clearing never does.
+constexpr long RAID_TRIES_SPENT_SECONDS = 2 * 60;
+bool RaidStopIsTriesSpent(std::string const& stopReason);
+
+struct RaidTriesSpentFacts
+{
+    std::string stopReason;   // of a member inside, empty when none carries the words
+    bool insideCombat{false};
+    std::time_t advancedAt{0};  // the last boss credited or way walked, 0 = not marked
+    std::time_t since{0};       // what the last poll answered
+    std::time_t now{0};
+};
+// Since when the raid stands with its tries spent; 0 when it does not.
+std::time_t RaidTriesSpentSince(RaidTriesSpentFacts const& facts);
 
 char const* RaidRunPhaseName(RaidRunPhase phase);
 
@@ -23459,6 +23482,10 @@ struct RaidRunFacts
     // A previous attempt of this order ended for want of a quorum; the order
     // does not re-form until it is given again.
     bool quorumEnded{false};
+    // CLEAR: how long the raid has stood with its tries at the bosses spent
+    // (RaidTriesSpentSince), and whether an attempt of this order ended on that.
+    long triesSpentSeconds{0};
+    bool triesSpentEnded{false};
     // Raid members in the world on a map that is neither the door's outside
     // map nor its inside map: they still have a crossing to make (#765).
     unsigned awayOnOtherMap{0};
@@ -23559,6 +23586,8 @@ struct RaidRunStep
     std::string shortfall;
     // The release is the quorum ending the order (#1457).
     bool quorumEnds{false};
+    // The release is the spent tries ending the order (wow-overseer#2571).
+    bool triesSpentEnds{false};
     char const* why{""};
 };
 
