@@ -18583,6 +18583,33 @@ char const* SummonApproachWord(SummonApproach approach);
 SummonApproach ReadSummonApproach(bool inReach, float nearestYards, float walkYards,
                                   uint32_t walkedMs, uint32_t ceilingMs);
 
+// ------------------------------- where the second clicker has to stand (#2062) --
+//
+// The portal opens beside the SUMMONER, and the second click is measured from
+// the portal and not from the stone. A large stone is in reach of two members on
+// two sides of it, too far from each other: the summon opened the portal and was
+// refused, each time the same. So the second clicker is walked to the place where
+// the portal will open, before the stone is clicked.
+//
+// `reachesPortalPlace` is the executor's: the core's own answer to where it would
+// put the portal now, and the click's own distance. It moves with the summoner,
+// so it counts only once the summoner is at the stone, and so does the clock.
+enum class SecondClicker
+{
+    ToTheStone,   // the summoner is still on its way: both walk to the stone
+    Waits,        // at the stone, and the summoner is not yet
+    ToThePortal,  // the summoner is there: walk to where the portal will open
+    Ready,        // in reach of the portal's place: the stone may be clicked
+    OutOfTime,    // walked for `ceilingMs` and is still out of reach
+};
+SecondClicker ReadSecondClicker(bool summonerAtStone, bool clickerAtStone,
+                                bool reachesPortalPlace, uint32_t walkedMs,
+                                uint32_t ceilingMs);
+
+// Whether a summon row that failed may end the channel its summoner is in: only
+// the spell the row's own click started. 0 is "none" on either side.
+bool MayEndSummonChannel(uint32_t startedSpell, uint32_t currentSpell);
+
 // ----------------- the portal does not exist yet when the stone is clicked --
 //
 // THE THIRD WAIT, AND IT IS THE ONE THAT WAS MISSING ENTIRELY (#365). The verb
