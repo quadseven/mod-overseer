@@ -87765,6 +87765,55 @@ private:
         if (who->InArena())
             return refuse("character is in an arena");
 
+        // THE STONE IS ASKED ABOUT BEFORE THE FEET (#1338). A refusal for moving
+        // places a hold, and the hold casts the stone once the character stands.
+        // With the stone on cooldown, or with none, that hold can cast nothing: it
+        // stopped the character for nothing, and the row named the wrong reason, so
+        // the sender asked again.
+        //
+        // A RECALL IS REFUSED (natural only, 2026-10-12). It cast the stone's
+        // spell for a character that had lost the stone, which no player can
+        // do: a player without one gets a new one from an innkeeper.
+        Item* stone = who->GetItemByEntry(HEARTHSTONE_ITEM_ENTRY);
+        if (request.verb == HearthVerb::Recall)
+            return refuse(stone ? "character carries a hearthstone; use it"
+                                : "a recall casts the hearthstone without the stone, which no "
+                                  "player can do; it gets a new stone from an innkeeper");
+        if (!stone)
+            return refuse("character carries no hearthstone");
+        ev.itemEntry = stone->GetEntry();
+
+        ItemTemplate const* proto = stone->GetTemplate();
+        if (!proto)
+            return refuse("the hearthstone has no template");
+
+        // THE SPELL COMES OFF THE ITEM. Player::CastItemUseSpell casts whatever
+        // proto->Spells[] carries with ITEM_SPELLTRIGGER_ON_USE, so reading the
+        // same field is the only way this module is asking for the same spell
+        // the core is going to run.
+        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+        {
+            if (proto->Spells[i].SpellId > 0
+                && proto->Spells[i].SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
+            {
+                ev.spellId = static_cast<uint32>(proto->Spells[i].SpellId);
+                break;
+            }
+        }
+        if (!ev.spellId)
+            return refuse("the hearthstone has no on-use spell");
+
+        SpellInfo const* spell = sSpellMgr->GetSpellInfo(ev.spellId);
+        if (!spell)
+            return refuse("the core does not know that spell");
+
+        // Two independent gates in the core answer this with
+        // SPELL_FAILED_NOT_READY, and both of them report it to a client
+        // (Player.cpp:7635 and Spell.cpp:5688). Asked here so the row says
+        // `later` instead of `stayed`.
+        if (OverseerCompat::SpellOnCooldown(*who, ev.spellId))
+            return refuse("hearthstone is on cooldown");
+
         // Spell::update cancels a cast with SPELL_INTERRUPT_FLAG_MOVEMENT on
         // the next tick that finds the caster moving (Spell.cpp:4410), and
         // Spell::prepare refuses one outright (Spell.cpp:3560).
@@ -87823,49 +87872,6 @@ private:
 
         if (who->GetTransport())
             return refuse("character is on a transport");
-
-        // A RECALL IS REFUSED (natural only, 2026-10-12). It cast the stone's
-        // spell for a character that had lost the stone, which no player can
-        // do: a player without one gets a new one from an innkeeper.
-        Item* stone = who->GetItemByEntry(HEARTHSTONE_ITEM_ENTRY);
-        if (request.verb == HearthVerb::Recall)
-            return refuse(stone ? "character carries a hearthstone; use it"
-                                : "a recall casts the hearthstone without the stone, which no "
-                                  "player can do; it gets a new stone from an innkeeper");
-        if (!stone)
-            return refuse("character carries no hearthstone");
-        ev.itemEntry = stone->GetEntry();
-
-        ItemTemplate const* proto = stone->GetTemplate();
-        if (!proto)
-            return refuse("the hearthstone has no template");
-
-        // THE SPELL COMES OFF THE ITEM. Player::CastItemUseSpell casts whatever
-        // proto->Spells[] carries with ITEM_SPELLTRIGGER_ON_USE, so reading the
-        // same field is the only way this module is asking for the same spell
-        // the core is going to run.
-        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
-        {
-            if (proto->Spells[i].SpellId > 0
-                && proto->Spells[i].SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
-            {
-                ev.spellId = static_cast<uint32>(proto->Spells[i].SpellId);
-                break;
-            }
-        }
-        if (!ev.spellId)
-            return refuse("the hearthstone has no on-use spell");
-
-        SpellInfo const* spell = sSpellMgr->GetSpellInfo(ev.spellId);
-        if (!spell)
-            return refuse("the core does not know that spell");
-
-        // Two independent gates in the core answer this with
-        // SPELL_FAILED_NOT_READY, and both of them report it to a client
-        // (Player.cpp:7635 and Spell.cpp:5688). Asked here so the row says
-        // `later` instead of `stayed`.
-        if (OverseerCompat::SpellOnCooldown(*who, ev.spellId))
-            return refuse("hearthstone is on cooldown");
 
         ev.home = ReadHomeBind(who);
         ev.from = ReadStandingPlace(who);
