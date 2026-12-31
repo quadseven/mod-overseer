@@ -63648,9 +63648,12 @@ private:
             std::string const name = member->GetName();
             // Past its window the ghost is the ordinary revival's again.
             auto const since = _raidGhostSince.find(name);
-            if (since != _raidGhostSince.end() &&
-                !OverseerDecisions::RaidGhostMayBeWalked(long(std::time(nullptr) - since->second)))
-                continue;
+            if (since != _raidGhostSince.end())
+            {
+                if (!OverseerDecisions::RaidGhostWalkGoesOn(since->second, std::time(nullptr)))
+                    continue;
+                OverseerDecisions::RaidGhostWalkBegins(since->second, std::time(nullptr));
+            }
             ++walking;
             walked.insert(name);
             if (rosterNames.count(name))
@@ -63668,9 +63671,36 @@ private:
             if (member->isMoving() &&
                 motion->GetMotionSlotType(MOTION_SLOT_ACTIVE) == POINT_MOTION_TYPE)
                 continue;
-            motion->MovePoint(RAID_RUNBACK_POINT_ID, trigger->x, trigger->y,
-                              RaidDoorFloor(member->GetMap(), door, trigger),
-                              FORCED_MOVEMENT_NONE, 0.f, 0.f,
+            // THE STEP THE LIVING TAKE (#1573). The core's own path to the Molten
+            // Core door ends 40 yards short, and a straight finish from there
+            // leads into the lava lake. There a refused step moves nobody and the
+            // next poll asks again; at any other door the plain path still serves.
+            WorldPosition const want(door->outsideMapId, trigger->x, trigger->y,
+                                     RaidDoorFloor(member->GetMap(), door, trigger));
+            WorldPosition step;
+            if (!GroundedStep(member, want, step))
+            {
+                if (OverseerDecisions::AimOnMoltenCoreWalkway(
+                        want.GetMapId(), want.GetPositionX(), want.GetPositionY(),
+                        want.GetPositionZ()))
+                {
+                    std::time_t& said = _raidGhostRefusedSaid[name];
+                    if (std::time(nullptr) - said >= 60)
+                    {
+                        said = std::time(nullptr);
+                        LOG_INFO("module.overseer",
+                                 "overseer: the ghost of '{}' stands at ({:.1f}, {:.1f}, {:.1f}) "
+                                 "and no grounded step toward {}'s door is proved; it stays and "
+                                 "is asked again (#1573)",
+                                 name, member->GetPositionX(), member->GetPositionY(),
+                                 member->GetPositionZ(), door->name);
+                    }
+                    continue;
+                }
+                step = want;
+            }
+            motion->MovePoint(RAID_RUNBACK_POINT_ID, step.GetPositionX(), step.GetPositionY(),
+                              step.GetPositionZ(), FORCED_MOVEMENT_NONE, 0.f, 0.f,
                               /*generatePath*/ true, /*forceDestination*/ false);
         }
         return walking;
@@ -63678,17 +63708,20 @@ private:
     static constexpr uint32 RAID_RUNBACK_POINT_ID = 0;
     // Characters whose dead engine had `stay` taken off for the run-back.
     std::set<std::string> _raidRunBackStayLeased;
-    // When the run first saw each raid ghost, for its run-back window.
-    std::map<std::string, time_t> _raidGhostSince;
+    // Each raid ghost's walk: when it began and where it last got along.
+    std::map<std::string, OverseerDecisions::RaidGhostWalk> _raidGhostSince;
+    // When a ghost without a proved step was last named in the log.
+    std::map<std::string, std::time_t> _raidGhostRefusedSaid;
 
     // Is the raid run-back walking `name` now: a ghost the raid drive saw
-    // released, still inside RaidGhostMayBeWalked's window. Past it the ghost
+    // released, whose walk goes on (RaidGhostWalkGoesOn). After it the ghost
     // is the ordinary recoveries' again (WalkRaidGhostsBack skips it too).
     bool RaidRunBackWalks(std::string const& name, int64 now) const
     {
         auto const since = _raidGhostSince.find(name);
         return since != _raidGhostSince.end() &&
-               OverseerDecisions::RaidGhostMayBeWalked(long(now - since->second));
+               OverseerDecisions::RaidGhostWalkGoesOn(since->second,
+                                                      static_cast<std::time_t>(now));
     }
 
     // Hand `stay` back to every ghost that is alive again, gone, or no longer
@@ -64825,20 +64858,23 @@ private:
                     // the run-back after a wipe (#1165).
                     if (member->HasAura(15007))
                         facts.membersSick = true;
-                    // A GHOST WALKING BACK (#640), timed per ghost from when the
-                    // run first saw it released; the window is
-                    // RaidGhostMayBeWalked's.
+                    // A GHOST WALKING BACK (#640), timed per ghost; how long is
+                    // RaidGhostWalkGoesOn's answer.
                     if (RaidGhostOf(member, door))
                     {
-                        time_t const since =
-                            _raidGhostSince.emplace(member->GetName(), std::time(nullptr))
-                                .first->second;
-                        if (OverseerDecisions::RaidGhostMayBeWalked(
-                                long(std::time(nullptr) - since)))
+                        OverseerDecisions::RaidGhostWalk& walk =
+                            _raidGhostSince[member->GetName()];
+                        OverseerDecisions::RaidGhostWalkSeen(
+                            walk, member->GetPositionX(), member->GetPositionY(),
+                            member->GetPositionZ(), std::time(nullptr));
+                        if (OverseerDecisions::RaidGhostWalkGoesOn(walk, std::time(nullptr)))
                             ++facts.ghosts;
                     }
                     else
+                    {
                         _raidGhostSince.erase(member->GetName());
+                        _raidGhostRefusedSaid.erase(member->GetName());
+                    }
                     if (member->GetMapId() == door->insideMapId)
                     {
                         ++facts.inside;

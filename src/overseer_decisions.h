@@ -23017,6 +23017,31 @@ constexpr unsigned RAID_WIPE_PCT = 90;
 constexpr long RAID_RUNBACK_WAIT_SECONDS = 15 * 60;
 bool RaidGhostMayBeWalked(long ghostSeconds);
 
+// THE WALK OF ONE GHOST (#1573). The window above begins when the run-back first
+// walks the ghost, not when it was seen released: until then nothing took it
+// anywhere. A ghost that nothing walks is let go after the same window.
+//
+// Past the window a ghost goes on while it still gets along its way: it stood
+// RAID_GHOST_WALK_GAIN_YARDS from its last mark within the last
+// RAID_GHOST_WALK_IDLE_SECONDS. The yards are measured from the mark and not to
+// the door, because the way winds down inside the mountain. The ceiling ends
+// one that walks in circles.
+constexpr float RAID_GHOST_WALK_GAIN_YARDS = 30.f;
+constexpr long RAID_GHOST_WALK_IDLE_SECONDS = 2 * 60;
+constexpr long RAID_GHOST_WALK_CEILING_SECONDS = 45 * 60;
+struct RaidGhostWalk
+{
+    std::time_t since{0};     // first seen released, then the walk's begin
+    bool begun{false};
+    float markX{0.f};
+    float markY{0.f};
+    float markZ{0.f};
+    std::time_t markedAt{0};
+};
+void RaidGhostWalkSeen(RaidGhostWalk& walk, float x, float y, float z, std::time_t now);
+void RaidGhostWalkBegins(RaidGhostWalk& walk, std::time_t now);
+bool RaidGhostWalkGoesOn(RaidGhostWalk const& walk, std::time_t now);
+
 // CLEAR'S STALL LADDER. A raid that has credited no boss and not moved its head
 // for DUNGEON_CLEAR_STALL_SECONDS (the dungeon watchdog's own window and yards,
 // with the same bounded busy hold) is regrouped: back to HOLD with the brain

@@ -19705,6 +19705,39 @@ bool RaidGhostMayBeWalked(long ghostSeconds)
     return ghostSeconds < RAID_RUNBACK_WAIT_SECONDS;
 }
 
+void RaidGhostWalkSeen(RaidGhostWalk& walk, float x, float y, float z, std::time_t now)
+{
+    if (!walk.since)
+        walk.since = now;
+    float const dx = x - walk.markX;
+    float const dy = y - walk.markY;
+    float const dz = z - walk.markZ;
+    if (walk.markedAt &&
+        dx * dx + dy * dy + dz * dz < RAID_GHOST_WALK_GAIN_YARDS * RAID_GHOST_WALK_GAIN_YARDS)
+        return;
+    walk.markX = x;
+    walk.markY = y;
+    walk.markZ = z;
+    walk.markedAt = now;
+}
+
+void RaidGhostWalkBegins(RaidGhostWalk& walk, std::time_t now)
+{
+    if (walk.begun)
+        return;
+    walk.begun = true;
+    walk.since = now;
+}
+
+bool RaidGhostWalkGoesOn(RaidGhostWalk const& walk, std::time_t now)
+{
+    long const walked = static_cast<long>(now - walk.since);
+    if (RaidGhostMayBeWalked(walked))
+        return true;
+    return walk.begun && walked < RAID_GHOST_WALK_CEILING_SECONDS &&
+           now - walk.markedAt < RAID_GHOST_WALK_IDLE_SECONDS;
+}
+
 RaidClearStallAction RaidClearStallDecision(bool stalled, unsigned regroupsSinceProgress,
                                             unsigned maximumRegroups)
 {
