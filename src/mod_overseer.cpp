@@ -2462,6 +2462,8 @@ constexpr uint32 TRAVEL_ROUTE_LINK_TRANSPORT = 3;
 // margin and bounds the work; a route that has not settled by then keeps the
 // last plan, which is today's behaviour.
 constexpr unsigned TRAVEL_ROUTE_GUARDED_PASSES = 6;
+// Which legs of the survey climb through the rock, and what they cost (#1534).
+constexpr OverseerDecisions::RouteLeapLimits ROUTE_LEAP_LIMITS{};
 // HOW MANY SURVEY NODES A ROUTE MAY REFUSE AS ITS WAY IN (2026-09-23), one per
 // navmesh check on a node the character cannot walk to. Three is the nearest
 // three nodes; past that the character is standing somewhere the survey does
@@ -26789,6 +26791,10 @@ private:
         // else and is thrown away rather than reused.
         std::set<std::uint64_t> measuredLegs;
         uint32 forOurMask{0};
+        // THE LEGS THAT LEAP UP THROUGH THE ROCK (#1534), priced on `links`
+        // when their points are read. A fact about the ground and not about a
+        // side, so `forOurMask` clears nothing here and no leg is priced twice.
+        OverseerDecisions::RouteLeaps leaps;
         // WHICH ZONE EACH SURVEY NODE STANDS IN (#1243), read off the map once
         // per map per process, and only once some zone on that map is dangerous
         // to somebody. A node's zone never changes.
@@ -27594,11 +27600,24 @@ private:
             DangerSpawnsNear(bot, mapId, points, TRAVEL_DANGER_GATHER_YARDS, groundRule,
                              false, dangerous);
 
-        bool learnedSomethingGuarded = false;
+        bool learnedSomething = false;
         for (std::size_t i = 0; i < legs.size(); ++i)
         {
             survey.measuredLegs.insert(LegKey(legs[i].first, legs[i].second));
             survey.measuredLegs.insert(LegKey(legs[i].second, legs[i].first));
+            if (OverseerDecisions::PriceRouteLeap(
+                    survey.links, survey.leaps, legs[i].first, legs[i].second,
+                    OverseerDecisions::ReadRouteLeap(legPoints[i], ROUTE_LEAP_LIMITS),
+                    ROUTE_LEAP_LIMITS))
+            {
+                learnedSomething = true;
+                LOG_INFO("module.overseer",
+                         "overseer: the survey leg {} to {} climbs more than {:.0f} yards "
+                         "within {:.0f} yards of ground, which nobody can walk; it is priced "
+                         "at {:.0f} yards more, so any way round is taken (#1534)",
+                         legs[i].first, legs[i].second, ROUTE_LEAP_LIMITS.riseYards,
+                         ROUTE_LEAP_LIMITS.withinYards, ROUTE_LEAP_LIMITS.priceYards);
+            }
             if (!guarded[i])
                 continue;
             OverseerDecisions::GroundDanger const danger =
@@ -27608,7 +27627,7 @@ private:
             // a node is counted by both rules, and one creature is one fight.
             float const worth = std::max(danger.detourYards, density[i].detourYards);
             MarkLegGuarded(survey, legs[i].first, legs[i].second, worth);
-            learnedSomethingGuarded = true;
+            learnedSomething = true;
             // SAID PER LEG AND ONLY FOR A LEG THAT COST SOMETHING, because this
             // is where the number a route is about to be decided on is actually
             // produced, and a budget that appears at the decision with no
@@ -27637,7 +27656,7 @@ private:
                          density[i].spawns, densityRule.reachPadYards,
                          densityRule.threshold, density[i].exposedYards);
         }
-        return learnedSomethingGuarded;
+        return learnedSomething;
     }
 
     // A MEASURED STAGING CORRIDOR IS WALKED INSTEAD OF A ROUTE (#342).
@@ -28288,6 +28307,18 @@ private:
                          OverseerDecisions::RoutePlanVerdictName(plan.verdict));
             NavmeshExitRoute(bot, want, name, target, route);
             return route;
+        }
+
+        // A PRICE IS NOT A DISTANCE (#1534): a plan with no way round a leap
+        // carries that leg's price in its yards, and what reads them wants yards.
+        if (std::uint32_t const leaps =
+                OverseerDecisions::RouteLeapsOnPlan(plan.nodes, survey.leaps))
+        {
+            plan.yards -= static_cast<float>(leaps) * ROUTE_LEAP_LIMITS.priceYards;
+            LOG_WARN("module.overseer",
+                     "overseer: '{}' is sent to '{}' and {} leg(s) of its route climb through "
+                     "the rock, with no way round in the survey (#1534)",
+                     name, target, leaps);
         }
 
         // EACH LEG'S SHARE OF THE POINTS IS KEPT (#502), so a death can be read
