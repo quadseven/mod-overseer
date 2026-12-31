@@ -16992,6 +16992,26 @@ HoldGroundVerdict HoldGroundStep(HoldGroundWait& wait, HoldGroundFacts const& fa
     return HoldGroundVerdict::PlaceOverdue;
 }
 
+HoldGroundVerdict RefusedWalkStep(RefusedWalk& walk, HoldGroundFacts const& facts, float x,
+                                  float y, float furthestYards,
+                                  HoldGroundLimits const& limits, int64_t now)
+{
+    int64_t const before = walk.wait.since;
+    HoldGroundVerdict const verdict = HoldGroundStep(walk.wait, facts, limits, now);
+    if (verdict != HoldGroundVerdict::Wait)
+        return verdict;
+    if (walk.wait.since != before)
+    {
+        walk.x = x;
+        walk.y = y;
+        return HoldGroundVerdict::Wait;
+    }
+    if (WithinRadius(walk.x, walk.y, x, y, furthestYards))
+        return HoldGroundVerdict::Wait;
+    walk = RefusedWalk{};
+    return HoldGroundVerdict::PlaceOverdue;
+}
+
 FinderGroundVerdict FinderGroundStep(HoldGroundWait& wait,
                                      std::vector<FinderGroundMember> const& family,
                                      float floorReachYards, int64_t now)

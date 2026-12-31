@@ -11823,6 +11823,18 @@ private:
             ground.onNavmesh = HasLocalNavmesh(who);
     }
 
+    // Is a walk carrying this character, and over what. On a transport or a
+    // vehicle the ship is the floor, and a flyer needs none.
+    static OverseerDecisions::HoldGroundFacts WalkGround(Player* who)
+    {
+        OverseerDecisions::HoldGroundFacts ground;
+        ground.walking = who->movespline && !who->movespline->Finalized() &&
+                         !who->GetTransport() && !who->GetVehicle() && !who->CanFly();
+        if (ground.walking)
+            ReadGroundUnder(who, ground);
+        return ground;
+    }
+
     // ASK THE CHARACTER TO STAND STILL, and re-assert if it is already held.
     //
     // RE-ASSERTION IS THE POINT OF CALLING THIS TWICE. A strategy set is not
@@ -11981,16 +11993,11 @@ private:
         // NOR IS A WALK STOPPED OVER NOTHING. See HoldGroundStep: the walk is
         // all that carries it there, and a stop drops it out of the world. The
         // answer is the taxi's: no hold is recorded, and the caller asks again.
-        // On a transport or a vehicle the ship is the floor, and a flyer needs
-        // none. The memory is bounded the way the taxi's is.
+        // The memory is bounded the way the taxi's is.
         static std::map<std::string, OverseerDecisions::HoldGroundWait> groundWaits;
         if (groundWaits.size() >= FLIGHT_REFUSAL_SAID_MAX)
             groundWaits.clear();
-        OverseerDecisions::HoldGroundFacts ground;
-        ground.walking = who->movespline && !who->movespline->Finalized() &&
-                         !who->GetTransport() && !who->GetVehicle() && !who->CanFly();
-        if (ground.walking)
-            ReadGroundUnder(who, ground);
+        OverseerDecisions::HoldGroundFacts const ground = WalkGround(who);
         OverseerDecisions::HoldGroundWait& groundWait = groundWaits[name];
         bool const firstWait = groundWait.since == 0;
         OverseerDecisions::HoldGroundVerdict const onGround = OverseerDecisions::HoldGroundStep(
@@ -33585,17 +33592,79 @@ private:
             it = seen.count(it->first) ? std::next(it) : _roamRefusalSaid.erase(it);
     }
 
+    // The walks StopRefusedWalk has not stopped yet, by name, with the spline
+    // that was running: another spline is another walk and is left alone.
+    static constexpr float REFUSED_WALK_YARDS = 60.f;
+    struct RefusedWalkRecord
+    {
+        OverseerDecisions::RefusedWalk walk;
+        uint32 splineId{0};
+    };
+    static std::map<std::string, RefusedWalkRecord>& RefusedWalks()
+    {
+        static std::map<std::string, RefusedWalkRecord> walks;
+        return walks;
+    }
+
+    // Asked once a second. Does nothing for a character with no refused walk.
+    static void WatchRefusedWalk(Player* bot)
+    {
+        auto const walk = RefusedWalks().find(bot->GetName());
+        if (walk == RefusedWalks().end() || !bot->movespline ||
+            bot->movespline->GetId() != walk->second.splineId)
+            return;
+        PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+        StopRefusedWalk(bot, botAI);
+    }
+
     // Stop a character whose next step the ground gate refused: clear the
     // MotionMaster and the unit's movement, idle the rpg status and take
     // `new rpg` off, so neither the walk in flight nor upstream's own status
     // update moves it on. The errand's own re-issue grants `new rpg` again once
     // a step is found.
+    //
+    // NOT WHILE THE WALK RUNS OVER NOTHING (#1970). See RefusedWalkStep: a stop
+    // there drops the character out of the world. WatchRefusedWalk asks again
+    // every second, so the first ground under the walk stops it, and
+    // REFUSED_WALK_YARDS end it anywhere. Lava and a ledge both have a floor
+    // under them, so there it stops at once, as before.
     static void StopRefusedWalk(Player* bot, PlayerbotAI* botAI)
     {
         if (!bot)
             return;
-        bot->GetMotionMaster()->Clear();
-        bot->StopMoving();
+        auto& walks = RefusedWalks();
+        // Bounded the way the holds' own memory is.
+        if (walks.size() >= FLIGHT_REFUSAL_SAID_MAX)
+            walks.clear();
+        RefusedWalkRecord& record = walks[bot->GetName()];
+        bool const firstWait = record.walk.wait.since == 0;
+        OverseerDecisions::HoldGroundVerdict const onGround = OverseerDecisions::RefusedWalkStep(
+            record.walk, WalkGround(bot), bot->GetPositionX(), bot->GetPositionY(),
+            REFUSED_WALK_YARDS, HOLD_GROUND_LIMITS, static_cast<int64_t>(time(nullptr)));
+        if (onGround != OverseerDecisions::HoldGroundVerdict::Wait)
+        {
+            walks.erase(bot->GetName());
+            bot->GetMotionMaster()->Clear();
+            bot->StopMoving();
+        }
+        else
+            record.splineId = bot->movespline->GetId();
+        if (firstWait && onGround == OverseerDecisions::HoldGroundVerdict::Wait)
+            LOG_WARN("module.overseer",
+                     "overseer: '{}' is walking at map {} position ({:.1f}, {:.1f}, {:.1f}) "
+                     "with no floor and no navmesh under it, so its refused walk is not "
+                     "stopped yet - a stop here would drop it out of the world. It is stopped "
+                     "on the first ground, and after {:.0f} yards at the latest (#1970)",
+                     bot->GetName(), static_cast<uint32>(bot->GetMapId()),
+                     bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                     REFUSED_WALK_YARDS);
+        else if (onGround == OverseerDecisions::HoldGroundVerdict::PlaceOverdue)
+            LOG_ERROR("module.overseer",
+                      "overseer: '{}' has run {:.0f} yards on a refused walk with no floor and "
+                      "no navmesh under it and is stopped now, at map {} position ({:.1f}, "
+                      "{:.1f}, {:.1f}) - it may fall out of the world here (#1970)",
+                      bot->GetName(), REFUSED_WALK_YARDS, static_cast<uint32>(bot->GetMapId()),
+                      bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         if (!botAI)
             return;
         botAI->rpgInfo.ChangeToIdle();  // NewRpgInfo.h:110
@@ -36097,6 +36166,7 @@ private:
             // was in, so the bound above counts CONSECUTIVE refusals and never
             // a total (#312).
             OverseerDecisions::FootingHeld(state.footing);
+            RefusedWalks().erase(bot->GetName());
             // And a measured corridor leg whose walk leaves the leg says
             // which point and which walk (#759).
             if (!moverEntry)
@@ -38366,6 +38436,9 @@ private:
                     standDown |= OverseerDecisions::FALL_GUARD_DESCENDING;
                 RememberStandDown(name, standDown);
             }
+
+            // A REFUSED WALK LEFT RUNNING IS STOPPED ON ITS FIRST GROUND (#1970).
+            WatchRefusedWalk(bot);
 
             // A FAR WALKER GETS THE BASELINE GUARD ABOVE AND NOTHING BELOW (#633).
             if (!onRoster)
