@@ -13250,6 +13250,43 @@ enum class CanopyTriggerLeg
 };
 CanopyTriggerLeg CanopyTriggerLegFor(float yardsToTrigger, float knockYards);
 
+// THE ROOM A MAGE'S PORTAL INTO STORMWIND LANDS IN (#2077). Its floor is an island
+// in the navmesh: no path joins it to the city. The way out is the game's own gate
+// in that room, area trigger 702, which sets a player down on top of the tower,
+// and from there the whole city can be walked. A client reports the gate when its
+// character steps in; a character with no client walks there and the module reports
+// it through the same handler.
+namespace PortalRoom
+{
+constexpr std::uint32_t MAP = 0;
+constexpr std::uint32_t GATE_TRIGGER = 702;
+// The gate on the room's floor. The trigger's middle is four yards above it.
+constexpr float GATE_X = -9023.26f;
+constexpr float GATE_Y = 892.398f;
+constexpr float GATE_Z = 29.5f;
+// Inside the trigger's own reach of seven yards round its middle.
+constexpr float GATE_REPORT_YARDS = 5.f;
+// Reports in one errand that left the walker in the room before it is given up.
+constexpr std::uint32_t GATE_REPORTS = 5;
+// The room and the few yards past its floor's edge where a walker can stand.
+// Nothing else that can be walked lies in this box.
+constexpr float MIN_X = -9035.f, MAX_X = -8965.f;
+constexpr float MIN_Y = 828.f, MAX_Y = 905.f;
+constexpr float MIN_Z = 22.f, MAX_Z = 48.f;
+}  // namespace PortalRoom
+
+enum class PortalRoomStep
+{
+    None,   // not in the room, or the aim is in it too: the walk is the ordinary one
+    Walk,   // to the gate
+    Report, // stands in the gate
+    GiveUp  // stands in the gate and was reported GATE_REPORTS times without leaving
+};
+// Why the errand is given up then: the sender may choose another way out.
+constexpr char const* PortalRoomGateRefused = "the gate of the portal room did not take it";
+PortalRoomStep PortalRoomStepFor(std::uint32_t mapId, float x, float y, float z, float aimX,
+                                 float aimY, float aimZ, std::uint32_t reports);
+
 // ------------------------ a member stranded on another continent (#274) --
 //
 // THE CROSSING ABOVE ONLY EVER MOVED A DUNGEON RUN'S LEADER, so a follower on
