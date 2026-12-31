@@ -23334,11 +23334,18 @@ bool RaidStopIsPartyWait(std::string const& stopReason);
 // the instance, regrouped and skipped, until the order's own ceiling hours later.
 // The order ends instead and is not formed again until it is given anew.
 //
-// A tank who led another raid can still carry the text of that one, so the words
-// alone end nothing: the raid must also have stood this long without a fight, a
-// credited boss or a way walked, which a raid that is still clearing never does.
+// The words alone end nothing: the raid must also have stood this long without a
+// fight, a credited boss or a way walked. A rest for mana can last longer than that,
+// so the words must be this raid's own (RaidTriesSpentSaid).
 constexpr long RAID_TRIES_SPENT_SECONDS = 2 * 60;
 bool RaidStopIsTriesSpent(std::string const& stopReason);
+
+// A tank who led another raid carries the text of that one until it is armed again.
+// So a member's words count only once this order has seen that member without them.
+// `said` is the name and the stop text of each member inside; `seenWithout` is the
+// order's memory, added to here. Empty when nobody's words count.
+std::string RaidTriesSpentSaid(std::vector<std::pair<std::string, std::string>> const& said,
+                               std::set<std::string>& seenWithout);
 
 struct RaidTriesSpentFacts
 {

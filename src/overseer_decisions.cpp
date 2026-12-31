@@ -19890,6 +19890,20 @@ bool RaidStopIsTriesSpent(std::string const& stopReason)
     return stopReason.find("The raid stops, its tries are spent.") != std::string::npos;
 }
 
+std::string RaidTriesSpentSaid(std::vector<std::pair<std::string, std::string>> const& said,
+                               std::set<std::string>& seenWithout)
+{
+    std::string counts;
+    for (auto const& [name, reason] : said)
+    {
+        if (!RaidStopIsTriesSpent(reason))
+            seenWithout.insert(name);
+        else if (counts.empty() && seenWithout.count(name))
+            counts = reason;
+    }
+    return counts;
+}
+
 std::time_t RaidTriesSpentSince(RaidTriesSpentFacts const& facts)
 {
     if (!RaidStopIsTriesSpent(facts.stopReason) || facts.insideCombat)
