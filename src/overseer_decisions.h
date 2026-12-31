@@ -9978,6 +9978,7 @@ struct QuestUseReadBack
     bool counterMoved{false};   // QuestLogCounter differs from the one taken before
     bool itemConsumed{false};   // fewer of the item than before (use-item-on)
     bool lootOpened{false};     // a loot window is open on the character
+    bool lootTaken{false};      // the opener's loot reached the bags, the window closed since
     bool onCooldown{false};     // the item's spell cooldown started (use-item-on)
     bool petGained{false};      // a pet the character did not have (QuestUsePetGained)
 };

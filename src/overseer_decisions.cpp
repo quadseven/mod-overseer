@@ -31222,7 +31222,7 @@ QuestUseOutcome JudgeQuestUse(QuestUseReadBack const& read)
         return QuestUseOutcome::Unreadable;
     if (read.counterMoved || read.petGained)
         return QuestUseOutcome::Progressed;
-    if (read.itemConsumed || read.lootOpened || read.onCooldown)
+    if (read.itemConsumed || read.lootOpened || read.lootTaken || read.onCooldown)
         return QuestUseOutcome::Spent;
     return QuestUseOutcome::Nothing;
 }

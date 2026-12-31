@@ -99112,7 +99112,15 @@ public:
     static void NoteChestOpen(std::string const& name, ObjectGuid chest)
     {
         std::lock_guard<std::mutex> guard(ChestOpensLock());
-        ChestOpens()[name] = chest.GetRawValue();
+        ChestOpens()[name] = {chest.GetRawValue(), 0};
+    }
+
+    // How many items of that chest reached the bags of `name` (TakeChestLoot).
+    static uint32 ChestItemsTaken(std::string const& name)
+    {
+        std::lock_guard<std::mutex> guard(ChestOpensLock());
+        auto const it = ChestOpens().find(name);
+        return it == ChestOpens().end() ? 0 : it->second.taken;
     }
 
     static void ForgetChestOpen(std::string const& name)
@@ -99135,7 +99143,7 @@ public:
             std::lock_guard<std::mutex> guard(ChestOpensLock());
             auto const it = ChestOpens().find(who->GetName());
             if (it != ChestOpens().end())
-                opened = it->second;
+                opened = it->second.chest;
         }
         std::vector<uint8> const slots = OverseerDecisions::ChestLootSlots(
             opened, lootGuid.GetRawValue(), loot.items.size(), loot.quest_items.size());
@@ -99178,6 +99186,12 @@ public:
         for (auto const& [entry, held] : before)
             if (who->GetItemCount(entry) > held)
                 ++taken;
+        {
+            std::lock_guard<std::mutex> guard(ChestOpensLock());
+            auto const it = ChestOpens().find(who->GetName());
+            if (it != ChestOpens().end() && it->second.chest == opened)
+                it->second.taken += taken;
+        }
         LOG_INFO("module.overseer",
                  "overseer: '{}' takes the loot of chest {} it opened as the window opens: {} "
                  "slot(s) asked, quest items first, {} item(s) reached the bags - "
@@ -99196,9 +99210,14 @@ private:
         static std::mutex lock;
         return lock;
     }
-    static std::map<std::string, uint64>& ChestOpens()
+    struct ChestOpen
     {
-        static std::map<std::string, uint64> opens;
+        uint64 chest{0};
+        uint32 taken{0};
+    };
+    static std::map<std::string, ChestOpen>& ChestOpens()
+    {
+        static std::map<std::string, ChestOpen> opens;
         return opens;
     }
 
@@ -99609,6 +99628,9 @@ private:
                 D::QuestUsePetGained(check.ev.petBefore, bot->GetPetGUID().GetRawValue());
             read.petGained = check.ev.petGained;
             read.lootOpened = !check.ev.lootOpenBefore && !bot->GetLootGUID().IsEmpty();
+            // A chest is emptied and shut long before its use is judged, and an
+            // item the quest only uses moves no counter (wow-overseer#4431).
+            read.lootTaken = check.ev.gameObject && ChestItemsTaken(check.targetName) != 0;
 
             ReleaseHold(check.targetName, bot, "the quest use row ended", QUEST_USE_HOLD_VERB);
             ForgetChestOpen(check.targetName);
