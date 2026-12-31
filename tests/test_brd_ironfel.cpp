@@ -214,9 +214,9 @@ void TheAdapterWiresIt()
            "the corpse offers Ironfel when its quest slot is unlooted and the member may take it");
     Expect(src.find("HuntLootCorpse(wanter, corpse)", step) != std::string::npos,
            "the member opens the corpse with the hunt's corpse looter");
-    Expect(src.find("EscortToward(member->GetName(), aim.str(), \"FINEOUS DARKVIRE'S CORPSE\"",
+    Expect(src.find("StepInsideOnFoot(member, corpse->GetPositionX(), corpse->GetPositionY(),",
                     step) != std::string::npos,
-           "the party is escorted to the corpse");
+           "the party walks to the corpse by direct steps");
     std::size_t const end = src.find("    void DriveDungeonRunFor(", step);
     Expect(src.find("AddQuestAndCheckCompletion", step) > end && src.find("RewardQuest", step) > end &&
                src.find("StoreNewItem", step) > end,

@@ -8,7 +8,8 @@
  * Horde has Stonard Grunts (65), a Stonard Orc (50) and Zun'dartha (60); its
  * townspeople are immune to NPCs and defend nobody. What each case must answer
  * is the ticket's: a Horde member is walked there, an Alliance member is not, and
- * a camp with no guards of the walker's own is still refused.
+ * a camp with no guards of the walker's own is still refused. The near straight
+ * line asks that same rule, so miners standing in the town do not close the way.
  *
  * Compiled against src/overseer_decisions.cpp and nothing else, plus a read of
  * the module source for the wiring.
@@ -77,6 +78,19 @@ void ACampIsStillTheOtherSides()
     Check("nobody of the other side, nothing to refuse", !DestinationIsTheOtherSides(0, 0, {}));
 }
 
+void ACivilianClosesNoGround()
+{
+    // The other side's flight master in a neutral town, and a guard of theirs.
+    DangerSpawn flightMaster;
+    flightMaster.canBeFought = true;
+    flightMaster.level = 65;
+    flightMaster.civilian = true;
+    Check("a civilian starts no fight", !SpawnCanAggro(flightMaster));
+    DangerSpawn guard = flightMaster;
+    guard.civilian = false;
+    Check("a guard does", SpawnCanAggro(guard));
+}
+
 std::string Between(std::string const& text, char const* start, char const* end)
 {
     std::size_t const a = text.find(start);
@@ -94,6 +108,14 @@ void TheAdapterIsWired()
     std::string const src = all.str();
     Check("mod_overseer.cpp was read", !src.empty());
 
+    std::string const sweep = Between(src, "static void HostileSpawnsNearEach(", "\n}\n");
+    Check("the sweep reads the civilian mark",
+          sweep.find("answers.civilian = (tmpl->flags_extra & CREATURE_FLAG_EXTRA_CIVILIAN)") !=
+              std::string::npos);
+    std::size_t const asks = sweep.find("if (!OverseerDecisions::SpawnCanAggro(answers))");
+    Check("...and leaves such a spawn out before it counts one",
+          asks != std::string::npos && asks < sweep.find("++threat.count;"));
+
     std::string const mark = Between(src, "static void OtherSidesDestinations(", "\n}\n");
     Check("the destination sweep asks the rule with the walker's own fighters",
           mark.find("OwnSidesFightersNearEach(") != std::string::npos &&
@@ -109,6 +131,17 @@ void TheAdapterIsWired()
     std::string const say = Between(src, "static void SayWhoHoldsTheNearest(", "\n}\n");
     Check("...by the spawn's name and level",
           say.find("threat.name, threat.level);") != std::string::npos);
+
+    // The destination already accepts Stonard for a Horde walker. The near
+    // straight line used to refuse it on the first other-side spawn, which is
+    // Nethergarde Miners, level 48, standing in that town.
+    std::string const line =
+        Between(src, "A FAR WALK DOES NOT GO WHERE THE LINE GOES", "ev.timeoutMs");
+    Check("the near line was found", !line.empty());
+    Check("the near line asks the own-town rule",
+          line.find("OtherSidesDestinations(") != std::string::npos);
+    Check("the near line does not use the raw other-side sweep",
+          line.find("HostileSpawnsNearEach(") == std::string::npos);
 }
 
 }  // namespace
@@ -118,6 +151,7 @@ int main()
     AHordeMemberIsWalkedToStonard();
     AnAllianceMemberIsNot();
     ACampIsStillTheOtherSides();
+    ACivilianClosesNoGround();
     TheAdapterIsWired();
     if (failures)
     {

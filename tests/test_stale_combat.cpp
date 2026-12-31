@@ -25,6 +25,7 @@ using OverseerDecisions::DecideStaleCombat;
 using OverseerDecisions::ForgetStaleCombat;
 using OverseerDecisions::PetFightFacts;
 using OverseerDecisions::ReleaseEndsPetFight;
+using OverseerDecisions::ReleaseLetsGoOfTarget;
 using OverseerDecisions::ReleaseSendsHome;
 using OverseerDecisions::SayStaleCombatHeld;
 using OverseerDecisions::STALE_COMBAT_BLINK_SECONDS;
@@ -533,6 +534,26 @@ void WhoGoesHomeOnARelease()
     Check("aimed at somebody else: stays", !ReleaseSendsHome(false, false, true));
 }
 
+// The core's combat stop does not reach the bot AI's own target (#1944): a
+// hunter 95 yards under an owlbeast had the same target and the fight back
+// seconds after a release, a hunter's mark reaching 100 yards. Expected values
+// are from that stand and the ticket.
+void ATargetOutOfReachIsLetGo()
+{
+    Check("an owlbeast 95 yards off: let go", ReleaseLetsGoOfTarget(true, false, 95.f));
+    Check("just past the reach: let go",
+          ReleaseLetsGoOfTarget(true, false, STALE_COMBAT_REACH_YARDS + 0.1f));
+}
+
+void OtherTargetsAreKept()
+{
+    Check("no target: nothing to let go", !ReleaseLetsGoOfTarget(false, false, 95.f));
+    Check("a target in reach: a fight it may still have", !ReleaseLetsGoOfTarget(true, false, 12.f));
+    Check("at the edge of the reach: kept",
+          !ReleaseLetsGoOfTarget(true, false, STALE_COMBAT_REACH_YARDS));
+    Check("a player's: kept", !ReleaseLetsGoOfTarget(true, true, 95.f));
+}
+
 }  // namespace
 
 int main()
@@ -561,6 +582,8 @@ int main()
     ARealPetFightIsLeftAlone();
     NoPetFightIsNothingToEnd();
     WhoGoesHomeOnARelease();
+    ATargetOutOfReachIsLetGo();
+    OtherTargetsAreKept();
 
     if (failures)
     {

@@ -428,9 +428,9 @@ void TheAdapterWiresIt()
                src.find("DriveGameObjectUse(session, chest->GetGUID())", step) !=
                    std::string::npos,
            "the member opens the chest as a client does and the opener takes the loot");
-    Expect(src.find("EscortToward(member->GetName(), aim.str(), \"THE CORE FRAGMENT CHEST\"",
-                    step) != std::string::npos,
-           "the party is escorted to the chest");
+    Expect(src.find("StepInsideOnFoot(member, spot.x, spot.y, spot.z, fights);", step) !=
+               std::string::npos,
+           "the party walks to the chest by direct steps");
     Expect(src.find("D::BrdCoreFragmentLine(", step) != std::string::npos,
            "each member's line is the rules' line");
     std::size_t const end = src.find("    // BLACKROCK DEPTHS' UPPER CITY (overseer_brd_wing.h", step);

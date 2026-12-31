@@ -225,6 +225,32 @@ void ATargetThatCannotBeACharacterNameIsRefusedAsOne()
               CastRefusal::BadTargetName);
 }
 
+// A CAST ON LEAVE (wow-overseer#4431): the caster's own teleport, and how long it
+// may stay away from its leader's map.
+void ALeaveIsReadInMinutes()
+{
+    CastRequest const none = ParseCastRequest("18960");
+    Check("a bare cast has no leave", none.ok && none.leaveMinutes == 0, true);
+    CastRequest const r = ParseCastRequest("18960 leave:75");
+    Check("a leave parses", r.ok, true);
+    Check("with its minutes", r.leaveMinutes == 75, true);
+    Check("at the caster itself", r.target == CastTargetKind::Self && r.targetName.empty(), true);
+    Check("ninety is the longest", ParseCastRequest("18960 leave:90").leaveMinutes == 90, true);
+    for (char const* bad : {"18960 leave:", "18960 leave:0", "18960 leave:91", "18960 leave:-5",
+                            "18960 leave:100", "18960 leave:7x"})
+    {
+        CastRequest const b = ParseCastRequest(bad);
+        Check(bad, b.ok, false);
+        CheckWord(bad, b.error, CastRefusal::BadLeave);
+        Check("and no minutes", b.leaveMinutes == 0, true);
+    }
+    CastRequest const three = ParseCastRequest("18960 on:self leave:75");
+    CheckWord("one word after the spell", three.error, CastRefusal::BadTarget);
+    CheckRetry("a leave that cannot be read", CastRefusal::BadLeave, TownRetry::Never);
+    CheckRetry("a leave for one who can have none", CastRefusal::NoLeave, TownRetry::Never);
+    CheckRetry("a family on a run", CastRefusal::LeaveCampaign, TownRetry::Later);
+}
+
 // ---------------------------------------------------------------- verdicts --
 
 // THE PORTAL, WHICH IS THE ROW THIS VERB WAS BUILT FOR. The object the spell
@@ -564,6 +590,7 @@ int main()
     AnAbsurdSpellIdIsRefusedRatherThanWrapped();
     ATrailingWordThatIsNotATargetIsRefused();
     ATargetThatCannotBeACharacterNameIsRefusedAsOne();
+    ALeaveIsReadInMinutes();
 
     AnObjectThatIsStandingThereIsMade();
     AnObjectThatIsNotThereIsNothing();

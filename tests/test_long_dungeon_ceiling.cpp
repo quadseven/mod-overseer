@@ -56,6 +56,38 @@ void ABlackfathomRunGetsTimeForSevenBosses()
           GuildRunNext(p) == GuildRunVerdict::TimedOut);
 }
 
+// Scholomance, thirteen bosses (wow-overseer#3972). Over thirty days a clear
+// took 151 minutes on average, 51 of 59 took more than the 120 of the base
+// ceiling, and 102 of 279 runs were ended by the clock. After the second boss
+// comes the chamber of Marduk and Vectus, whose students alone took 20 to 40
+// minutes to clear: longer than the 30 minutes since a kill that the progress
+// window forgives.
+void AScholomanceRunGetsTimeForTheStudentsChamber()
+{
+    Check("Scholomance, thirteen bosses, gets 11160 s",
+          GuildRunCeilingForMap(289, true, 13) == 11160);
+
+    GuildRunPoll p = Inside();
+    p.bossesTotal = 13;
+    p.bossesDone = 2;
+    p.bossKilled = true;
+    p.secondsSinceKill = 32 * 60;
+    p.ceilingSeconds = GuildRunCeilingForMap(289, true, 13);
+    p.secondsInside = 7200;
+    Check("two bosses down at 7200 s, the last 32 minutes ago, is still running",
+          GuildRunNext(p) == GuildRunVerdict::Running);
+    p.secondsInside = 11159;
+    Check("and still at 11159 s", GuildRunNext(p) == GuildRunVerdict::Running);
+    p.secondsInside = 11160;
+    Check("and is timed out at 11160 s", GuildRunNext(p) == GuildRunVerdict::TimedOut);
+
+    p.wipeLimit = 5;
+    p.wipesSinceKill = 5;
+    p.secondsInside = 7200;
+    Check("the wipe limit still ends it before the ceiling",
+          GuildRunNext(p) == GuildRunVerdict::Wiped);
+}
+
 void EveryOtherDungeonKeepsItsCeiling()
 {
     Check("Deadmines keeps 7200 s", GuildRunCeilingForMap(36, true, 6) == GUILD_RUN_CEILING_SECONDS);
@@ -63,6 +95,10 @@ void EveryOtherDungeonKeepsItsCeiling()
           GuildRunCeilingForMap(43, true, 7) == GUILD_RUN_CEILING_SECONDS);
     Check("a map with no bosses read keeps 7200 s",
           GuildRunCeilingForMap(48, true, 0) == GUILD_RUN_CEILING_SECONDS);
+    Check("Scholomance with no bosses read keeps 7200 s",
+          GuildRunCeilingForMap(289, true, 0) == GUILD_RUN_CEILING_SECONDS);
+    Check("Stratholme, thirteen bosses, keeps 7200 s",
+          GuildRunCeilingForMap(329, true, 13) == GUILD_RUN_CEILING_SECONDS);
     Check("a wing row keeps the per-boss rule",
           GuildRunCeilingForMap(230, false, 15) == GuildRunCeilingSeconds(false, 15));
 }
@@ -88,6 +124,7 @@ void ABossInCombatBuysOneBoundedExtension()
 int main()
 {
     ABlackfathomRunGetsTimeForSevenBosses();
+    AScholomanceRunGetsTimeForTheStudentsChamber();
     EveryOtherDungeonKeepsItsCeiling();
     ABossInCombatBuysOneBoundedExtension();
     std::printf("%d failure(s)\n", failures);

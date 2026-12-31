@@ -1,0 +1,154 @@
+Subject: [PATCH] playerbots: a long move without a path names its mover
+
+WHY THIS PATCH EXISTS
+
+Patch 0029 refuses a long ground move whose path is only a drawn line, where
+MovementAction::MoveTo launches it. Characters still run such lines, some of
+several hundred yards and into lava. Something else starts them, and neither
+their positions nor the death table can name it.
+
+WHAT IT DOES
+
+Each update of a bot reads the leg of the spline it is running. A leg longer
+than 100 yards writes one line, on the channel module.overseer.drawnline: who,
+from where to where, the movement generator, the last aim MoveTo recorded, the
+last actions, and whether the bot swims, flies, fights or is in a group. A bot
+writes at most one such line in ten minutes.
+
+It asks for no path and changes no move. For a bot that runs no long leg the
+cost is a few flags and one distance. A taxi flight, a ship, a vehicle and a
+fall are left out.
+
+WHAT IT DOES NOT SAY
+
+The action is the last one the engine recorded when the line was first seen, a
+strong hint and not a proof. "mover" is the core's MovementGeneratorType.
+
+WHAT WOULD LET THIS PATCH BE DELETED
+
+The mover is known and its move is mended.
+
+APPLIES TO
+
+    mod-playerbots @ 40884e9c135c1daf27ffd894a6047502a5701130, after patches
+    0001 to 0035 of this directory
+    src/Bot/PlayerbotAI.cpp, PlayerbotAI::UpdateAI
+    src/Bot/PlayerbotAI.h
+    src/Bot/DrawnLineWatch.h, new
+
+Proven by tests/replay_drawn_line_watch.py.
+
+diff --git a/src/Bot/DrawnLineWatch.h b/src/Bot/DrawnLineWatch.h
+new file mode 100644
+index 00000000..949ca784
+--- /dev/null
++++ b/src/Bot/DrawnLineWatch.h
+@@ -0,0 +1,42 @@
++/*
++ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license, you may redistribute it
++ * and/or modify it under version 3 of the License, or (at your option), any later version.
++ */
++
++#ifndef _PLAYERBOT_DRAWNLINEWATCH_H
++#define _PLAYERBOT_DRAWNLINEWATCH_H
++
++#include <cmath>
++#include <cstdint>
++#include <optional>
++
++// A route the navmesh carries is made of short legs. One leg this long is a line drawn between two points, whatever
++// lies between them. The watch reads the move that is already running: it asks for no path and changes no move.
++namespace DrawnLineWatch
++{
++inline constexpr float LONG_LEG_YARDS = 100.0f;
++inline constexpr uint32_t QUIET_MS = 10 * 60 * 1000;
++
++// The length of the running leg when it is a drawn line and this bot has been quiet long enough; then lastMs is set.
++template <class MoveSpline>
++std::optional<float> LongLeg(MoveSpline const& move, bool carried, uint32_t nowMs, uint32_t& lastMs)
++{
++    if (carried || move.Finalized() || move.isFalling())
++        return std::nullopt;
++
++    int const leg = move._currentSplineIdx();
++    if (leg < move._Spline().first() || leg >= move._Spline().last())
++        return std::nullopt;
++
++    auto const from = move._Spline().getPoint(leg);
++    auto const to = move._Spline().getPoint(leg + 1);
++    float const yards = std::hypot(to.x - from.x, to.y - from.y, to.z - from.z);
++    if (yards <= LONG_LEG_YARDS || (lastMs && nowMs - lastMs < QUIET_MS))
++        return std::nullopt;
++
++    lastMs = nowMs;
++    return yards;
++}
++}  // namespace DrawnLineWatch
++
++#endif
+diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
+index 7c59953b..99cb1c12 100644
+--- a/src/Bot/PlayerbotAI.cpp
++++ b/src/Bot/PlayerbotAI.cpp
+@@ -14,6 +14,7 @@
+ #include "Common.h"
+ #include "CreatureData.h"
+ #include "DBCStores.h"
++#include "DrawnLineWatch.h"
+ #include "EmoteAction.h"
+ #include "Engine.h"
+ #include "EventProcessor.h"
+@@ -276,6 +277,30 @@ void PlayerbotAI::FinishDismountDescent()
+         bot->SendMovementFlagUpdate();
+ }
+ 
++// Reading only. Every mover ends in the one spline a unit runs, so a drawn line is seen here whoever began it.
++void PlayerbotAI::ReportDrawnLine()
++{
++    bool const carried = bot->IsInFlight() || bot->GetTransport() || bot->GetVehicle();
++    std::optional<float> const yards =
++        DrawnLineWatch::LongLeg(*bot->movespline, carried, getMSTime(), lastDrawnLineMs);
++    if (!yards)
++        return;
++
++    auto const& spline = bot->movespline->_Spline();
++    int32 const leg = bot->movespline->_currentSplineIdx();
++    auto const from = spline.getPoint(leg);
++    auto const to = spline.getPoint(leg + 1);
++    LastMovement const& aim = aiObjectContext->GetValue<LastMovement&>("last movement")->Get();
++    LOG_INFO("module.overseer.drawnline",
++             "drawn line: {} runs {:.0f}y without a path on map {}, from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, "
++             "{:.1f}); mover {}, last aim map {} ({:.1f}, {:.1f}, {:.1f}), swims {}, flies {}, in a group {}, "
++             "in combat {}, action {}",
++             bot->GetName(), *yards, bot->GetMapId(), from.x, from.y, from.z, to.x, to.y, to.z,
++             static_cast<uint32>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType()), aim.lastMoveToMapId,
++             aim.lastMoveToX, aim.lastMoveToY, aim.lastMoveToZ, bot->isSwimming(), bot->IsFlying(),
++             bot->GetGroup() != nullptr, bot->IsInCombat(), currentEngine ? currentEngine->GetLastAction() : "none");
++}
++
+ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
+ {
+     // Handle the AI check delay
+@@ -290,6 +315,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
+         return;
+ 
+     FinishDismountDescent();
++    ReportDrawnLine();
+ 
+     // Bots send no movement opcodes, so m_lastFallZ stays frozen and Player::IsFalling() (a Z test
+     // against it) blocks LFG teleports. Unit::IsFalling() is the flag test, so real falls keep theirs.
+diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
+index de0c90bb..f9d51ac4 100644
+--- a/src/Bot/PlayerbotAI.h
++++ b/src/Bot/PlayerbotAI.h
+@@ -673,8 +673,10 @@ protected:
+     uint32 nextTransportCheck = 0;
+     bool spellInterruptRequested = false;
+     bool dismountDescentRunning = false;
++    uint32 lastDrawnLineMs = 0;
+ 
+     void FinishDismountDescent();
++    void ReportDrawnLine();
+ };
+ 
+ #endif

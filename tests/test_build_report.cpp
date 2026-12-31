@@ -310,6 +310,20 @@ void TestATypoNeverReadsAsSafe()
           "and never, under any spelling, as not-the-live-world");
 }
 
+void TestStoneStanderCapability()
+{
+    std::vector<BuildFact> const facts = BuildReport("", {});
+    CheckText(ValueOf(facts, "crossing_leave"), "leave", "crossing_leave literal is leave");
+    CheckText(SourceOf(facts, "crossing_leave"), OverseerDecisions::SOURCE_COMPILED,
+              "crossing_leave source is compiled");
+    Check(Has(facts, "stone_stander"), "build report carries stone_stander");
+    CheckText(SourceOf(facts, "stone_stander"), OverseerDecisions::SOURCE_COMPILED,
+              "stone_stander source is compiled");
+    CheckText(ValueOf(facts, "stone_stander"), OverseerDecisions::STONE_STANDER_CAPABILITY,
+              "stone_stander value matches constant");
+    CheckText(ValueOf(facts, "stone_stander"), "stone", "stone_stander literal is stone");
+}
+
 }  // namespace
 
 int main()
@@ -321,6 +335,7 @@ int main()
     TestReportWithNothingDeclared();
     TestReportKeepsTheDeclarationHonest();
     TestATypoNeverReadsAsSafe();
+    TestStoneStanderCapability();
 
     if (failures)
     {

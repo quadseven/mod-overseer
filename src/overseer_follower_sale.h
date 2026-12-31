@@ -63,6 +63,50 @@ inline bool FollowerBankWalkPasses(bool toBanker, uint32_t freeBagSlots)
     return toBanker && freeBagSlots <= FOLLOWER_BANK_FREE_SLOT_FLOOR;
 }
 
+// THE MEETING-STONE WALK GOES THROUGH WHILE A RAID GATHERS (wow-overseer#2571).
+//
+// While a raid order gathers (FORM, ASSEMBLE or RESTAGE), the bridge sends up
+// to two non-leader raid seats to the door's meeting stone so they can summon
+// far raiders. Once the raid forms, every non-leader seat is a grouped
+// follower, and a family member is also on the roster, so MailWalkGate refused
+// both walls. Only a GAMEOBJECT_TYPE_MEETINGSTONE spawn passes, never the raid
+// leader, only while the raid gathers, and for a family (roster) member only
+// within FAMILY_MEETING_STONE_MAX_YARDS on the same map. Every other wall of
+// MailWalkGate (alive, in combat, in flight, in instance, already walking,
+// held by another verb) still applies; KeepRosterFollowing respects
+// MAIL_WALK_HOLD_VERB while they walk, stand and click.
+constexpr float FAMILY_MEETING_STONE_MAX_YARDS = 200.0f;
+
+// Whether a raid member's spawn walk to a meeting stone passes the follower
+// (and, for a family member, roster) wall.
+inline bool FollowerMeetingStoneWalkPasses(bool isMeetingStone, bool isRaidLeader,
+                                           bool raidGathers, bool onRoster,
+                                           bool sameMap, float distanceYards)
+{
+    if (!isMeetingStone || isRaidLeader || !raidGathers)
+        return false;
+    if (onRoster)
+        return sameMap && distanceYards >= 0.0f &&
+               distanceYards <= FAMILY_MEETING_STONE_MAX_YARDS;
+    return true;
+}
+
+// A SEAT THAT STANDS AT A MEETING STONE FOR THE OTHERS STAYS THERE DURING
+// ASSEMBLE (mod-overseer#2032 / wow-overseer#2571) until its stand ends, the
+// raid goes in, or it is told to let go -- unless the door is short of its
+// quorum by no more than the seats standing at the stone, in which case those
+// last seats walk to the door so the raid reaches its quorum.
+inline bool RaidKeepAtMeetingStone(bool standingAtStone, unsigned seatsAtDoor,
+                                   unsigned quorumSeats, unsigned standingCount)
+{
+    if (!standingAtStone)
+        return false;
+    if (quorumSeats > 0 && seatsAtDoor < quorumSeats &&
+        (quorumSeats - seatsAtDoor) <= standingCount)
+        return false;
+    return true;
+}
+
 }  // namespace OverseerDecisions
 
 #endif  // OVERSEER_FOLLOWER_SALE_H

@@ -140,6 +140,27 @@ int main()
     f.heldByAnother = true;
     expect(!SettlesOnTheDeck(f), "another verb's hold is left alone");
 
+    // ---- the ride up on the gryphon (wow-overseer#3666) ---------------------------
+    expect(GryphonRiderNow(facts, 40000) == GryphonRider::Landed,
+           "a rider that stands on a deck is settled there");
+    f = facts;
+    f.inFlight = true;
+    expect(GryphonRiderNow(f, 40000) == GryphonRider::Riding,
+           "a rider in the air over a deck is not down yet");
+    f = facts;
+    f.onAPaddedLevel = false;
+    expect(GryphonRiderNow(f, 2000) == GryphonRider::Riding,
+           "a click whose seat lands a tick later is waited for");
+    expect(GryphonRiderNow(f, 179999) == GryphonRider::Riding, "just inside the wait");
+    expect(GryphonRiderNow(f, 180000) == GryphonRider::Lost,
+           "a rider that never came to a deck is let go");
+    f = facts;
+    f.alive = false;
+    expect(GryphonRiderNow(f, 2000) == GryphonRider::Lost, "a dead rider is let go");
+    f = facts;
+    f.mapId = 0;
+    expect(GryphonRiderNow(f, 2000) == GryphonRider::Lost, "a rider off the map is let go");
+
     // ---- what lifts it, and what takes it over ----------------------------------
     expect(RowLiftsDeckSettle("quest"), "the next class row lifts the settle");
     expect(RowLiftsDeckSettle("job"), "a walk row lifts the settle");
