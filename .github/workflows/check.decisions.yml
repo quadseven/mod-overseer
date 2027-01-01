@@ -14,6 +14,14 @@
 # files and no include path into a core - if an AzerothCore type ever gets into
 # one of these decisions, this job stops compiling, which is the property being
 # protected. It is not incidental to the test; it IS half of it.
+#
+# SHARDS AND THE FINAL GATE. The compile-and-run loop of 692 tests is the slow
+# part (439-708 s measured on the last ten green pull requests), so four shard
+# jobs run it in equal-length pieces from a list read out of the tests folder at
+# run time. The Python replays, their wiring guards and the one MySQL replay run
+# once in their own job, not once per shard. The final job named `decisions` is
+# the required check: it succeeds only when every shard and the replays job
+# succeeded, and fails when one of them failed, was cancelled or was skipped.
 name: The pure decisions
 
 on:
@@ -30,12 +38,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  decisions:
+  shards:
+    name: decisions shard ${{ matrix.shard }}/${{ matrix.count }}
     runs-on: ubuntu-latest
-    # The compile loop builds one binary per tests/test_*.cpp, one after the
-    # other, and with several hundred of them a run on main takes eight to nine
-    # minutes. A slower runner then crosses a 10-minute bound on the last test
-    # and the job is cancelled with every test passed, so the bound is 20.
+    # The whole loop was 403.8 s on a fast runner and 629.0 s on a slow one
+    # across the measured runs; one quarter is well under this bound, which only
+    # catches a hang.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+        count: [4]
+    # Least privilege: this job clones the repository, compiles and runs tests.
+    permissions:
+      contents: read
+    env:
+      OVERSEER_DECISIONS_PART: shard
+      OVERSEER_DECISIONS_SHARD: ${{ matrix.shard }}
+      OVERSEER_DECISIONS_SHARD_COUNT: ${{ matrix.count }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      # tests/test_disenchant_adapter.cpp runs tests/replay_disenchant.py,
+      # which compiles against sqlite3.h and links -lsqlite3. The shard loop
+      # needs the headers even though the database client and migration replay
+      # stay in the replays job.
+      - name: Install the sqlite headers the replay test compiles against
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+
+      # ONE ENTRY POINT, THE SAME ONE THE LANE CONTRACT RUNS. Every check this
+      # job makes lives in run_decisions in scripts/check-locally.sh; the env
+      # above selects one equal-length shard, and tests/test_decisions_shards.py
+      # proves the shards together are the folder's whole list once each.
+      # tests/test_decisions_ci_parity.py fails if a run step other than an
+      # install comes back.
+      - name: Compile and run
+        run: bash scripts/check-locally.sh decisions
+
+  replays:
+    name: decisions replays
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
       mysql:
@@ -47,32 +90,40 @@ jobs:
         options: >-
           --health-cmd="mysqladmin ping --silent"
           --health-interval=10s --health-timeout=5s --health-retries=6
-    # Least privilege, and it is genuinely the least: this job clones the
-    # repository, compiles two files and runs the binary. It writes nothing
-    # anywhere, so contents: read is the whole of what it needs. Named
-    # explicitly rather than inherited, because the repository default is a
-    # setting somebody can change without ever reading this file.
     permissions:
       contents: read
     # Tells scripts/check-locally.sh this runner has the MySQL service above,
-    # so run_decisions also replays the ledger migration on it. A lane
-    # machine has no such service and leaves this unset.
+    # so the replays part also runs the ledger migration once. A lane machine
+    # has no such service and leaves this unset.
     env:
       OVERSEER_MYSQL_REPLAY: "1"
+      OVERSEER_DECISIONS_PART: replays
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
 
       - name: Install ledger replay database clients
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev default-mysql-client
 
-      # ONE ENTRY POINT, THE SAME ONE THE LANE CONTRACT RUNS. Every check this
-      # job makes (the two version strings agree, the Python replays, and the
-      # compile-once loop over tests/test_*.cpp with -Wall -Wextra and no
-      # include path into a core) lives in run_decisions in
-      # scripts/check-locally.sh, with the reasons beside each. When this file
-      # repeated those commands inline, the two copies drifted and a lane's own
-      # validation passed a change this job then failed.
-      # tests/test_decisions_ci_parity.py fails if a run step other than the
-      # package install above comes back.
       - name: Compile and run
+        run: bash scripts/check-locally.sh decisions
+
+  decisions:
+    # The part name keeps the bare check name `decisions`, the required check.
+    name: decisions
+    needs: [shards, replays]
+    # Always run so a failed, cancelled or skipped dependency is turned into a
+    # red required check instead of letting the gate go missing.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      OVERSEER_DECISIONS_PART: verify
+      OVERSEER_DECISIONS_SHARDS_RESULT: ${{ needs.shards.result }}
+      OVERSEER_DECISIONS_REPLAYS_RESULT: ${{ needs.replays.result }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Verify every shard and replay succeeded
         run: bash scripts/check-locally.sh decisions

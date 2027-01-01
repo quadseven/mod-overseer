@@ -32,6 +32,7 @@
 #include <vector>
 
 using OverseerDecisions::ArrivalReachesTrigger;
+using OverseerDecisions::DungeonExitMayGoAlone;
 using OverseerDecisions::DungeonWrongSide;
 using OverseerDecisions::DungeonRunEntryBlockers;
 using OverseerDecisions::DungeonRunEntryState;
@@ -434,6 +435,95 @@ void AnUnformattableDoorAimIsRefusedByEveryAdapter()
               true);
 }
 
+// THE DOOR ONCE THE LEADER IS OUT (#1427). A leader was out of a dungeon twelve
+// seconds after its EXIT began. Three members stood at the door and a guest
+// eight yards from it, and none of the four was let through for five minutes,
+// twice.
+DungeonRunEntryState AtTheDoor(char const* name, float yards, bool insideDoor)
+{
+    DungeonRunEntryState state;
+    state.name = name;
+    state.seen = true;
+    state.alive = true;
+    state.distanceFromDoor = yards;
+    state.insideDoor = insideDoor;
+    return state;
+}
+
+std::vector<DungeonRunEntryState> LeaderOutAndAGuestShortOfTheDoor()
+{
+    DungeonRunEntryState leader;
+    leader.name = "Lead";
+    leader.seen = true;
+    leader.alive = true;
+    leader.through = true;
+    return {leader, AtTheDoor("One", 1.f, true), AtTheDoor("Guest", 8.f, false),
+            AtTheDoor("Two", 7.f, true), AtTheDoor("Three", 1.f, true)};
+}
+
+void OnceTheLeaderIsOutEachGoesThroughAlone()
+{
+    std::vector<DungeonRunEntryState> party = LeaderOutAndAGuestShortOfTheDoor();
+    CheckNames("the three at the door go, the guest short of it does not",
+               DungeonExitMayGoAlone(party, "Lead", ARRIVED_YARDS), {"One", "Two", "Three"});
+
+    party[1].inCombat = true;
+    party[3].alive = false;
+    CheckNames("nobody who fights or is dead", DungeonExitMayGoAlone(party, "Lead", ARRIVED_YARDS),
+               {"Three"});
+
+    party[4].insideDoor.reset();
+    party[4].distanceFromDoor = ARRIVED_YARDS + 1.f;
+    CheckNames("a door whose shape was not read keeps the doorstep's yards",
+               DungeonExitMayGoAlone(party, "Lead", ARRIVED_YARDS), {});
+}
+
+void WhileTheLeaderIsInsideNobodyLeavesAlone()
+{
+    std::vector<DungeonRunEntryState> party = LeaderOutAndAGuestShortOfTheDoor();
+    party[0].through = false;
+    party[0].distanceFromDoor = 40.f;
+    CheckNames("the leader is still on his way to the door",
+               DungeonExitMayGoAlone(party, "Lead", ARRIVED_YARDS), {});
+    party[0].alive = false;
+    CheckNames("a leader dead inside is not left there",
+               DungeonExitMayGoAlone(party, "Lead", ARRIVED_YARDS), {});
+}
+
+void ALeaderNobodyCanFindHoldsNobody()
+{
+    std::vector<DungeonRunEntryState> party = LeaderOutAndAGuestShortOfTheDoor();
+    party[0].through = false;
+    party[0].seen = false;
+    CheckNames("a leader out of the world", DungeonExitMayGoAlone(party, "Lead", ARRIVED_YARDS),
+               {"One", "Two", "Three"});
+    party.erase(party.begin());
+    CheckNames("a leader who is no longer of the party",
+               DungeonExitMayGoAlone(party, "Lead", ARRIVED_YARDS), {"One", "Two", "Three"});
+    CheckNames("an empty census", DungeonExitMayGoAlone({}, "Lead", ARRIVED_YARDS), {});
+}
+
+// ENTER keeps the whole party together: the crossing asks the rule on the way
+// out alone.
+void OnlyTheWayOutIsTakenAlone()
+{
+    std::ifstream input("src/mod_overseer.cpp");
+    std::string const source{std::istreambuf_iterator<char>(input),
+                             std::istreambuf_iterator<char>()};
+    std::size_t const crossing = source.find("DungeonCrossingResult DriveDungeonCrossing(");
+    std::size_t const guard =
+        source.find("if (purpose == EscortPurpose::LeaveInstance)", crossing);
+    std::size_t const asked = source.find("DungeonExitMayGoAlone(", crossing);
+    std::size_t const together = source.find("for the whole \"", crossing);
+    CheckBool("the crossing asks it behind the way-out guard, before the whole-party knock",
+              crossing != std::string::npos && guard != std::string::npos &&
+                  asked != std::string::npos && together != std::string::npos && guard < asked &&
+                  asked - guard < 400 && asked < together,
+              true);
+    CheckBool("and nothing else asks it",
+              source.find("DungeonExitMayGoAlone(", asked + 1) == std::string::npos, true);
+}
+
 // EXIT STEP MODULE INTERFACE (#1313): a scripted adapter feeds one poll in.
 
 // A member standing inside, able to cast, whose stone lands beside the leader's.
@@ -657,6 +747,10 @@ int main()
     APositionAimFitsTheRosterColumnAtDungeonCoordinates();
     DungeonAndRaidDoorWalksUseTheBoundedFormatter();
     AnUnformattableDoorAimIsRefusedByEveryAdapter();
+    OnceTheLeaderIsOutEachGoesThroughAlone();
+    WhileTheLeaderIsInsideNobodyLeavesAlone();
+    ALeaderNobodyCanFindHoldsNobody();
+    OnlyTheWayOutIsTakenAlone();
     ACastMemberIsCastFor();
     AStoneBoundAwayFromTheLeadersLandingIsWithheld();
     AStandinGuestGoesHomeWhereverTheLeaderComesOut();

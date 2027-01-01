@@ -2809,6 +2809,14 @@ bool DungeonCrossingReachedMap(uint32_t memberMap, uint32_t sourceMap,
     return leaving ? memberMap != sourceMap : memberMap == destinationMap;
 }
 
+// Stands on the doorstep, able to go through the door on this poll.
+static bool ReadyOnDoorstep(DungeonRunEntryState const& member, float doorstepYards)
+{
+    return !member.through && member.seen && member.alive && !member.otherCopy &&
+           !member.inCombat && member.distanceFromDoor >= 0.f &&
+           member.insideDoor.value_or(member.distanceFromDoor <= doorstepYards);
+}
+
 bool DungeonRunEntryReady(std::vector<DungeonRunEntryState> const& members,
                           float doorstepYards)
 {
@@ -2816,22 +2824,24 @@ bool DungeonRunEntryReady(std::vector<DungeonRunEntryState> const& members,
         return false;
 
     for (DungeonRunEntryState const& member : members)
-    {
-        if (member.through)
-            continue;
-        if (!member.seen)
+        if (!member.through && !ReadyOnDoorstep(member, doorstepYards))
             return false;
-        if (!member.alive)
-            return false;
-        if (member.otherCopy)
-            return false;
-        if (member.inCombat)
-            return false;
-        if (member.distanceFromDoor < 0.f ||
-            !member.insideDoor.value_or(member.distanceFromDoor <= doorstepYards))
-            return false;
-    }
     return true;
+}
+
+std::vector<std::string> DungeonExitMayGoAlone(std::vector<DungeonRunEntryState> const& members,
+                                               std::string const& leaderName,
+                                               float doorstepYards)
+{
+    for (DungeonRunEntryState const& member : members)
+        if (member.name == leaderName && member.seen && !member.through)
+            return {};
+
+    std::vector<std::string> alone;
+    for (DungeonRunEntryState const& member : members)
+        if (ReadyOnDoorstep(member, doorstepYards))
+            alone.push_back(member.name);
+    return alone;
 }
 
 bool DungeonRunAllThrough(std::vector<DungeonRunEntryState> const& members)
@@ -9447,6 +9457,34 @@ bool RaidSeatAllowsRpgAction(bool fenced, CrossingRpgAction action, bool issued)
 bool RaidSeatIsFenced(bool inLineup, bool onRoster, std::uint32_t level)
 {
     return inLineup && !onRoster && level >= RAID_SEAT_FENCE_LEVEL;
+}
+
+bool RaidWaitAllowsRpgAction(bool waits, bool onErrand, CrossingRpgAction action, bool issued)
+{
+    if (!waits || action == CrossingRpgAction::Other)
+        return true;
+    return action == CrossingRpgAction::IdleRoll ? onErrand : issued;
+}
+
+bool RaidWaitCallsOff(bool onErrand, bool farAimOfItsOwn)
+{
+    return farAimOfItsOwn && !onErrand;
+}
+
+RaidWaitClock RaidWaitNext(RaidWaitClock const& was, std::string const& order, bool gathers,
+                           bool inside, std::int64_t now)
+{
+    if (order.empty() || inside)
+        return {};
+    RaidWaitClock clock = was.order == order ? was : RaidWaitClock{order, 0};
+    if (gathers && clock.since == 0)
+        clock.since = now;
+    return clock;
+}
+
+bool RaidWaitIsOver(RaidWaitClock const& clock, std::int64_t now)
+{
+    return clock.since != 0 && now - clock.since >= RAID_WAIT_MAX_SECONDS;
 }
 
 bool FlightStatusIsIssuedLeg(bool statusIsTravelFlight, std::uint64_t issuedStamp,
@@ -19909,6 +19947,12 @@ char const* RaidPullBossName(unsigned bossesDone)
 bool RaidRunKeepsItsPeople(RaidRunPhase phase)
 {
     return phase != RaidRunPhase::Idle;
+}
+
+bool RaidGathers(RaidRunPhase phase)
+{
+    return phase == RaidRunPhase::Form || phase == RaidRunPhase::Assemble ||
+           phase == RaidRunPhase::Restage;
 }
 
 RaidRunPhase RaidPhaseOfMember(RaidRunPhase ownFamilys, bool inRaidGroup,
