@@ -60493,21 +60493,24 @@ private:
             owners.escortRejoin = escort->second.rejoin;
             owners.escortHomeBind = escort->second.homeBind;
         }
-        owners.insideRun = InDungeonRun(p);
-        bool familyComesHere = false;
+        std::string leaderJob;
         if (split)
             if (QueryResult job = CharacterDatabase.Query(
                     "SELECT job FROM overseer_roster WHERE name = '{}'", Esc(leader->GetName())))
-            {
-                std::string const leaderJob = job->Fetch()[0].Get<std::string>();
-                // A raid always meets at its door, whatever fills a dungeon.
-                familyComesHere =
-                    OverseerDecisions::RaidDoorIsOnMap(leaderJob, p->GetMapId());
-                if (IsDungeonJob(leaderJob) && !FinderIsDefault())
-                    if (DungeonPortal const* portal =
-                            FindDungeonPortal(DungeonKeywordForJob(leaderJob)))
-                        familyComesHere = portal->outsideMapId == p->GetMapId();
-            }
+                leaderJob = job->Fetch()[0].Get<std::string>();
+        owners.insideRun = InDungeonRun(p) ||
+                           OverseerDecisions::RaidDoorLeadsIntoMap(leaderJob, p->GetMapId());
+        bool familyComesHere = false;
+        if (split)
+        {
+            // A raid always meets at its door, whatever fills a dungeon.
+            familyComesHere =
+                OverseerDecisions::RaidDoorIsOnMap(leaderJob, p->GetMapId());
+            if (IsDungeonJob(leaderJob) && !FinderIsDefault())
+                if (DungeonPortal const* portal =
+                        FindDungeonPortal(DungeonKeywordForJob(leaderJob)))
+                    familyComesHere = portal->outsideMapId == p->GetMapId();
+        }
         owners.familyComesHere = familyComesHere;
         OverseerDecisions::StrandedOwner const owner = OverseerDecisions::WhoOwnsStrandedWay(owners);
         facts.familyOwnsTheWay = owner != OverseerDecisions::StrandedOwner::Nobody;

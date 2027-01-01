@@ -19620,6 +19620,12 @@ bool RaidDoorIsOnMap(std::string const& job, std::uint32_t mapId)
     return door && door->outsideMapId == mapId;
 }
 
+bool RaidDoorLeadsIntoMap(std::string const& job, std::uint32_t mapId)
+{
+    RaidDoor const* const door = RaidDoorFor(RaidKeywordForJob(job));
+    return door && door->insideMapId == mapId;
+}
+
 bool RaidHeadMayLead(bool inWorld, bool clientAttached, bool requireHeadClient)
 {
     return inWorld && (clientAttached || !requireHeadClient);

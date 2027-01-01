@@ -23262,6 +23262,11 @@ std::string RaidKeywordForJob(std::string const& job);
 // waits for its leader instead of sailing off to him.
 bool RaidDoorIsOnMap(std::string const& job, std::uint32_t mapId);
 
+// `job` is a raid whose door leads INTO `mapId`: a family seat already standing
+// on that instance map is inside the raid's own place, not stranded across the
+// world.
+bool RaidDoorLeadsIntoMap(std::string const& job, std::uint32_t mapId);
+
 // Whether the raid's head may lead the run: in the world, and with a game
 // client attached when the realm asks for one (Overseer.Raid.RequireHeadClient,
 // default on). A realm no client can reach turns the requirement off.
