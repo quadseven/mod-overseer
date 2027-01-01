@@ -60160,8 +60160,9 @@ private:
         std::string classTrainerCommand;
         // THE MAP A TELDRASSIL CROSSING IS REALLY FOR (wow-overseer#1401): while
         // the island's boat leg is under way this crossing is a ride to Auberdine
-        // on map 1, and this is the map the row asked for, crossed next.
-        uint32 thenMap{0};
+        // on map 1, and this is the map the row asked for, crossed next. No
+        // number stands for "none": 0 is the Eastern Kingdoms.
+        std::optional<uint32> thenMap;
         // A `ride-to-stop` ROW: a crossing between two stops of one map. The
         // point of the stop it rides to, and where the member stood when the
         // row started, which fixes the stop it boards at while the transport
@@ -61073,13 +61074,13 @@ private:
     // of the second leg.
     void BeginSecondCrossingLeg(std::string const& name, LoneCrossing& memo, Player* p)
     {
-        uint32 const then = memo.thenMap;
+        uint32 const then = *memo.thenMap;
         LOG_INFO("module.overseer",
                  "overseer: cross-to-map {} - '{}' is ashore at Auberdine on map {}; the row's "
                  "crossing to map {} goes on from here",
                  memo.jobRow, name, p->GetMapId(), then);
         CancelCrossBerthWalk(name, p, "the first leg of the crossing is over");
-        memo.thenMap = 0;
+        memo.thenMap.reset();
         memo.rideSameMap = false;
         memo.crossingOriginMap = p->GetMapId();
         memo.crossingDestinationMap = then;
@@ -61206,7 +61207,8 @@ private:
         started.jobStart = std::time(nullptr);
         started.jobTouched = started.jobStart;
         started.rideSameMap = leg.ride;
-        started.thenMap = island.first ? request.map : 0;
+        if (island.first)
+            started.thenMap = request.map;
         started.rideX = leg.x;
         started.rideY = leg.y;
         started.rideFromX = who->GetPositionX();
