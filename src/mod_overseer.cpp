@@ -65952,7 +65952,11 @@ private:
                              Player* member)
     {
         std::string const name = member->GetName();
-        if (!SteerableAI(member) || member->IsInCombat())
+        // The guild's seats too: they are not on the roster the module steers by.
+        if (!OverseerDecisions::RaiderTakesDoorStep(
+                SteerableAI(member) != nullptr, GET_PLAYERBOT_AI(member) != nullptr,
+                ClientAttached(member), OnRoster(name)) ||
+            member->IsInCombat())
             return false;
         MotionMaster* motion = member->GetMotionMaster();
         if (member->isMoving() &&
@@ -66160,6 +66164,15 @@ private:
                     continue;
                 }
                 _raidDoorWalkers.insert(name);
+                // A fight led it off the door: as in ASSEMBLE below, the door's hold is
+                // left alone in the fight and ends before the walk back takes its own.
+                if (!atDoor && HasRaidDoorHold(name))
+                {
+                    if (member->IsInCombat())
+                        continue;
+                    ReleaseHold(name, member, "a fight led it off its raid's door",
+                                RAID_DOOR_HOLD_VERB);
+                }
                 if (atDoor)
                 {
                     // THE LAST STEP, OFF THE TRAVEL COLUMN. The staging point is
@@ -66173,7 +66186,15 @@ private:
                     run.guildReturnExpiredSaid.erase(name);
                     if (RaidSeatWalkUnderWay(name))
                         EndRaidSeatWalk(name, "the raider reached the staging point");
-                    StepOntoRaidTrigger(roster.family, run, door, trigger, member);
+                    bool const stepping =
+                        StepOntoRaidTrigger(roster.family, run, door, trigger, member);
+                    // In HOLD the door still holds it, and its hold's stop is lent for
+                    // the step as in ENTER. Without a hold both are no-ops.
+                    if (stepping)
+                    {
+                        LetHeldCharacterWalk(name, MAIL_WALK_SWEEP_QUIET_SECONDS);
+                        LeaseStayForTheLeg(member, name);
+                    }
                     continue;
                 }
                 // Off-roster guild seats have no overseer_roster travel_npc row,
@@ -67488,10 +67509,9 @@ private:
         namespace D = OverseerDecisions;
         auto const other = HoldsInForce().find(name);
         D::RaidDoorHoldFacts facts;
-        // And through ENTER (#2058): let go there, a raider picked a walk of its own in the
-        // seconds before the raid's, and the head led everybody off the door.
-        facts.assembling =
-            run.phase == D::RaidRunPhase::Assemble || run.phase == D::RaidRunPhase::Enter;
+        // And through ENTER and HOLD (#2058): let go there, a raider picked a walk of its own
+        // in the seconds before the raid's, and the head led everybody off the door.
+        facts.assembling = D::RaidDoorHoldsIn(run.phase);
         facts.playedByAPerson = D::PlayedByAPerson(
             GET_PLAYERBOT_AI(member) != nullptr, ClientAttached(member), OnRoster(name));
         facts.atDoor = member->GetMapId() == door.outsideMapId &&
@@ -67516,8 +67536,8 @@ private:
         for (auto const& [family, run] : _raidRuns)
         {
             D::RaidDoor const* const door = D::RaidDoorFor(run.keyword);
-            bool const entering = run.phase == D::RaidRunPhase::Enter;
-            if ((run.phase != D::RaidRunPhase::Assemble && !entering) || !door)
+            bool const entering = run.phase != D::RaidRunPhase::Assemble;
+            if (!D::RaidDoorHoldsIn(run.phase) || !door)
                 continue;
             Group* const group = RaidGroupOf(run);
             if (!group)
@@ -67533,8 +67553,8 @@ private:
                 if (step == D::RaidDoorHold::LetGo)
                     continue;
                 keep.insert(name);
-                // Asserting it again stops the raider, and in ENTER it is on its last step
-                // (StepRaidThroughDoor).
+                // Asserting it again stops the raider, and from ENTER on it is on its last
+                // step (StepOntoRaidTrigger).
                 if (step == D::RaidDoorHold::Hold && !(entering && HasRaidDoorHold(name)))
                     HoldAtRaidDoor(family, door->name, member, name);
             }

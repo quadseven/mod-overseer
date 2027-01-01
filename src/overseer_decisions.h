@@ -23824,12 +23824,12 @@ struct RaidRunStep
 // deaths recorded beside it are characters standing in magma just below, idle, and
 // none is by a creature within 60 yards.
 //
-// From its arrival until ASSEMBLE ends each raider is held by the module's own
+// From its arrival until the raid clears each raider is held by the module's own
 // register. The hold lets go of a fight, leaves a sitting character eating, and
 // is over for the dead, so that release and revival go their way.
 struct RaidDoorHoldFacts
 {
-    bool assembling{false};     // its raid's run is in ASSEMBLE
+    bool assembling{false};     // its raid's run is in a phase that holds at the door
     bool atDoor{false};         // within RAID_ASSEMBLE_YARDS of the staging point
     bool alive{false};
     bool inLethalLiquid{false};
@@ -23849,6 +23849,17 @@ enum class RaidDoorHold : std::uint8_t
 };
 
 RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts);
+
+// The phases in which who stands at the door is held there. In HOLD too: the head is
+// inside seconds after the raid is sent in, and the rest of a forty are still on their
+// last yards then.
+bool RaidDoorHoldsIn(RaidRunPhase phase);
+
+// WHO IS WALKED ONTO THE DOOR'S TRIGGER. Whom the module steers itself, and every other
+// raider with a bot's mind whom no person plays: a guild seat is not on the roster, and
+// without this it stood at the staging point while the family went in. A roster character
+// the module may not steer now is still left alone.
+bool RaiderTakesDoorStep(bool steerable, bool hasBotAI, bool clientAttached, bool onRoster);
 
 // What becomes of the strategies the hold took from a raider. The hold ends as the
 // raid goes in, so a raider can be between two maps then: still logged in, and in
