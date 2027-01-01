@@ -121,5 +121,19 @@ int main(int argc, char** argv)
           drive.find("if (!memo.jobRow && memo.crossingSince &&") != std::string::npos &&
               drive.find("route.world.overdue = true;") != std::string::npos);
 
+    // THE SECOND BOAT HAS A MAP OR IT HAS NONE. The island's boat comes first and
+    // the map the row asked for after it. Map 0 is the Eastern Kingdoms: kept as a
+    // number with 0 for "none", a row to them ended as arrived at Auberdine.
+    Check("no map number stands for a crossing without a second leg",
+          source.find("std::optional<uint32> thenMap;") != std::string::npos);
+    Check("a row from the island keeps the map it asked for, whatever its number",
+          row.find("if (island.first)\n            started.thenMap = request.map;") !=
+              std::string::npos);
+    std::string const second =
+        Between(source, "void BeginSecondCrossingLeg(", "\n    }\n");
+    Check("the second leg takes that map and leaves none behind",
+          second.find("uint32 const then = *memo.thenMap;") != std::string::npos &&
+              second.find("memo.thenMap.reset();") != std::string::npos);
+
     return failures ? 1 : 0;
 }
