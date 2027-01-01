@@ -6,8 +6,9 @@ miss. That entry is unreadable outside that pull request and the repository's
 shared cache budget is already at its limit, so pull requests must use the
 restore-only action and main or manual runs keep the combined action, both at
 the same place before the buildkit-cache-dance step so the save post-hook still
-runs after the extraction post-hook. The key and restore prefix must match
-between both steps, and no sloppiness option may be added.
+runs after the extraction post-hook. The key and restore prefix (ending with a dash so the old fixed key cannot
+win an exact restore-key match) must match between both steps, and no
+sloppiness option may be added.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ DANCE = "Inject/extract ccache via buildkit-cache-dance"
 PR_STEP = "Restore ccache for pull requests (never saves)"
 MAIN_STEP = "Restore/save ccache on main (BuildKit cache-mount contents)"
 KEY = "key: buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}-${{ github.event.pull_request.base.sha || github.sha }}"
-PREFIX = "buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}"
+PREFIX = "buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}-"
 
 
 def step_block(text: str, name: str) -> str:
@@ -55,7 +56,10 @@ class BuildCcacheSplitTest(unittest.TestCase):
             with self.subTest(block=block.splitlines()[0]):
                 self.assertIn(KEY, block)
                 self.assertIn("restore-keys: |", block)
-                self.assertIn(PREFIX, block.split("restore-keys: |", 1)[1])
+                restore = block.split("restore-keys: |", 1)[1]
+                restore_keys = [line.strip() for line in restore.splitlines() if "buildx-ccache-" in line]
+                self.assertEqual([PREFIX], restore_keys)
+                self.assertTrue(all(key.endswith("-") for key in restore_keys))
                 self.assertIn("path: /tmp/buildkit-ccache-mount", block)
 
     def test_both_steps_come_before_the_dance_so_save_follows_extraction(self):

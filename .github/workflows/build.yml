@@ -49,9 +49,11 @@ name: Build against the pinned core
 # it cold rather than reusing a stale layer. The ccache key uses that same
 # pin-pair prefix plus the base branch commit on a pull request and the pushed
 # commit on main, so a main push saves the objects it compiled instead of the
-# fixed key hitting and skipping the save forever; restore-keys falls back to
-# the pin-pair prefix, and ccache's own content, compiler and flag hashes still
-# decide every hit.
+# fixed key hitting and skipping the save forever. restore-keys is that same
+# pin-pair prefix with a closing dash, so it matches only the commit-suffixed
+# entries and never the old fixed key (an exact restore-key match wins over
+# newer keys that only begin with it); ccache's own content, compiler and flag
+# hashes still decide every hit.
 #
 # PUBLISHES TO GHCR (2026-08-27, the operator's explicit ask). The compile-check
 # build loads the image once, under its local tag and, on a non-pull-request
@@ -241,8 +243,10 @@ jobs:
       # on the primary key ..., not saving cache", so the cache stayed frozen
       # at the first build of the pin pair. A pull request restores main's
       # latest cache under its base commit and saves nothing; a main push saves
-      # one new entry for the commit it built, and restore-keys brings back the
-      # previous pin-pair cache to hit unchanged objects. ccache still hashes
+      # one new entry for the commit it built, and restore-keys is the pin-pair
+      # prefix with a closing dash so it brings back the previous
+      # commit-suffixed cache and never the old fixed key, which an exact
+      # restore-key match would otherwise prefer forever. ccache still hashes
       # preprocessed content, compiler and flags itself, so a prefix hit cannot
       # serve a stale object; no sloppiness is switched on. One entry is
       # bounded by the pinned Dockerfile's CCACHE_MAXSIZE=1000MB (archives
@@ -256,7 +260,7 @@ jobs:
           path: /tmp/buildkit-ccache-mount
           key: buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
-            buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}
+            buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}-
 
       - name: Restore/save ccache on main (BuildKit cache-mount contents)
         if: github.event_name != 'pull_request'
@@ -266,7 +270,7 @@ jobs:
           path: /tmp/buildkit-ccache-mount
           key: buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
-            buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}
+            buildx-ccache-${{ env.CORE_SHA }}-${{ env.MODULE_SHA }}-
 
       # Copies /tmp/buildkit-ccache-mount into the buildx builder's /ccache
       # cache mount now (main step) and copies it back out after the build
