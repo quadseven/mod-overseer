@@ -20730,17 +20730,36 @@ RaidRunStep StepRaidRun(RaidRunPhase current, RaidRunFacts const& facts)
 
         case RaidRunPhase::Enter:
         {
+            if (facts.inside == 0 && facts.heldSeconds >= RAID_ENTER_GIVE_UP_SECONDS)
+            {
+                step.phase = RaidRunPhase::Assemble;
+                step.aimStaging = !facts.headAssembled && headMayWalk;
+                step.headHolds = facts.headAssembled;
+                step.aimSeats = true;
+                step.why = "nobody crossed in five minutes; the raid gathers at the door again";
+                return step;
+            }
             step.phase = RaidRunPhase::Enter;
-            step.aimDoor = true;
             step.knockMembers = true;
-            step.knockHead = facts.othersAssembled == 0 ||
-                             facts.heldSeconds >= RAID_ENTER_WAIT_SECONDS;
-            step.why = step.knockHead
-                           ? (facts.othersAssembled == 0 ? "everyone else at the door has "
-                                                   "crossed; the head goes last"
-                                                 : "the wait at the door is over; the "
-                                                   "head crosses and the rest follow")
-                           : "knocking the raid through the door; the head waits";
+            // FROM THE DOOR AND NOT FROM WHEREVER HE IS (#2058), as in RECOVER: the aim
+            // through the door is a walk of a few yards.
+            if (!facts.headAssembled && headMayWalk)
+            {
+                step.aimStaging = true;
+                step.why = "the head has left the door; he walks back to the door before "
+                           "he goes in";
+                return step;
+            }
+            step.aimDoor = true;
+            // NOBODY AT THE DOOR IS NOT EVERYBODY INSIDE: they may have walked off.
+            bool const othersCrossed =
+                facts.othersAssembled == 0 && (facts.inside > 0 || facts.livingOutside == 0);
+            bool const waited = facts.heldSeconds >= RAID_ENTER_WAIT_SECONDS;
+            step.knockHead = othersCrossed || waited;
+            step.why = othersCrossed ? "everyone else at the door has crossed; the head goes last"
+                       : waited      ? "the wait at the door is over; the head crosses and the "
+                                       "rest follow"
+                                     : "knocking the raid through the door; the head waits";
             return step;
         }
 
@@ -32770,6 +32789,18 @@ bool SpireDoorSearchServes(std::uint32_t mapId, float aimX, float aimY, float ai
     return std::hypot(aimX - door->stageX, aimY - door->stageY) <= S::AIM_RADIUS_YARDS &&
            std::fabs(aimZ - door->stageZ) <= S::AIM_HEIGHT_YARDS &&
            std::hypot(fromX - aimX, fromY - aimY) <= S::REACH_YARDS;
+}
+
+bool SpirePortalAim(float aimX, float aimY, float aimZ)
+{
+    RaidDoor const* const door = RaidDoorFor("ubrs");
+    return door && SpireDoorSearchServes(door->outsideMapId, aimX, aimY, aimZ, aimX, aimY) &&
+           std::hypot(aimX - door->stageX, aimY - door->stageY) >= SpireDoorSearch::SAME_AIM_YARDS;
+}
+
+bool SpirePortalLastYards(float yardsToDoor)
+{
+    return yardsToDoor >= 0.f && yardsToDoor <= SpireDoorSearch::LAST_YARDS;
 }
 
 std::vector<MailWalkPoint> RestOfWay(std::vector<MailWalkPoint> const& way, MailWalkPoint at)

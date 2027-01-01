@@ -88,32 +88,37 @@ int main()
         return Fail("a seat saved to another copy must not be walked to the door");
     if (!Has(doorWalk, "_raidDoorWalkers.insert(name)"))
         return Fail("a raider walked back to the door must be named for the catch-up guard");
-    std::size_t const step = doorWalk.find("motion->MovePoint(");
+    std::size_t const asks =
+        doorWalk.find("StepOntoRaidTrigger(roster.family, run, door, trigger, member);");
+    if (asks == std::string::npos)
+        return Fail("the door walk must hand the last step to StepOntoRaidTrigger");
+    std::string const onto = Body(text, "    bool StepOntoRaidTrigger(");
+    std::size_t const step = onto.find("motion->MovePoint(");
     if (step == std::string::npos)
         return Fail("a raider at the staging point must be stepped onto the trigger");
-    std::size_t const grounded = doorWalk.find("GroundedStep(member, want, step)");
+    std::size_t const grounded = onto.find("GroundedStep(member, want, step)");
     if (grounded == std::string::npos || grounded > step)
         return Fail("the trigger step must pass the grounded-step safety gate");
     std::size_t const refuse =
-        doorWalk.rfind("if (!GroundedStep(member, want, step))", grounded);
-    std::size_t const refusedContinue = doorWalk.find("continue;", grounded);
-    if (refuse == std::string::npos || refusedContinue == std::string::npos ||
-        refusedContinue > step)
+        onto.rfind("if (!GroundedStep(member, want, step))", grounded);
+    std::size_t const refusedReturn = onto.find("return false;", grounded);
+    if (refuse == std::string::npos || refusedReturn == std::string::npos ||
+        refusedReturn > step)
         return Fail("a refused trigger step must leave the seat standing this poll");
-    std::size_t const wanted = doorWalk.rfind(
+    std::size_t const wanted = onto.rfind(
         "WorldPosition const want(door->outsideMapId, trigger->x, trigger->y,", grounded);
     if (wanted == std::string::npos || wanted > grounded ||
-        !Has(doorWalk.substr(wanted, grounded - wanted), "RaidDoorFloor(member->GetMap()"))
+        !Has(onto.substr(wanted, grounded - wanted), "RaidDoorFloor(member->GetMap()"))
         return Fail("the grounded step must target the trigger floor");
-    std::size_t const moveEnd = doorWalk.find(");", step);
+    std::size_t const moveEnd = onto.find(");", step);
     if (moveEnd == std::string::npos)
         return Fail("the grounded trigger point move must be complete");
-    std::string const move = doorWalk.substr(step, moveEnd - step);
+    std::string const move = onto.substr(step, moveEnd - step);
     if (!Has(move, "step.GetPositionX()") || !Has(move, "step.GetPositionY()") ||
         !Has(move, "step.GetPositionZ()") || Has(move, "trigger->x, trigger->y"))
         return Fail("the trigger move must use only the grounded point");
     std::size_t const claim = doorWalk.find("_travelAims.Claim(name, aim,");
-    if (claim == std::string::npos || claim < step)
+    if (claim == std::string::npos || claim < asks)
         return Fail("a raider away from the staging point must be walked there");
     if (Has(doorWalk, "\"+stay\""))
         return Fail("the door walk must not hold a seat with +stay");
