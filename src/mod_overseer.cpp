@@ -2220,6 +2220,13 @@ constexpr float TRAVEL_GROUND_UPHILL_YARDS = 50.0f;
 // over the head and under any beam a character can walk below.
 constexpr float TRAVEL_MESH_HEADROOM_YARDS = 1.0f;
 
+// How far over the way a stride of a walkway step may find the floor before it is looked
+// for again from the way's own height (#2000). Under TRAVEL_GROUND_SNAP_YARDS, for where
+// the way goes round the end of a wall the look from above lands on the wall's top: 4.9
+// yards over the road there, which passed for the floor, and the line of sight to a
+// walker up there runs into the wall. Every step past that corner was refused.
+constexpr float WALKWAY_STRIDE_LOOK_AGAIN_YARDS = 2.0f;
+
 // How much of the remaining distance an ANGLED probe walks. Six tenths because
 // the widest bearing kept (sixty degrees) then lands
 // sqrt(1 + 0.36 - 0.6) = 0.87 of the way, comfortably inside the
@@ -26100,7 +26107,8 @@ private:
             return false;
         float const span = std::hypot(to.x - from.x, to.y - from.y);
         OverseerDecisions::FootingWalkMesh const mesh{to.z, TRAVEL_MESH_HEADROOM_YARDS,
-                                                      TRAVEL_GROUND_SNAP_YARDS};
+                                                      TRAVEL_GROUND_SNAP_YARDS,
+                                                      WALKWAY_STRIDE_LOOK_AGAIN_YARDS};
         OverseerDecisions::FootingWalkResult const walked = OverseerDecisions::WalkFooting(
             from.x, from.y, from.z, to.x, to.y,
             {std::max(span * 0.75f, 0.1f), TRAVEL_GROUND_DROP_YARDS,
