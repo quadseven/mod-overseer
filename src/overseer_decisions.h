@@ -23399,6 +23399,11 @@ bool RaidGhostMayBeWalked(long ghostSeconds);
 // RAID_GHOST_WALK_IDLE_SECONDS. The yards are measured from the mark and not to
 // the door, because the way winds down inside the mountain. The ceiling ends
 // one that walks in circles.
+//
+// ONCE LET GO, A GHOST STAYS LET GO (#2079). The ordinary revival then walks it to
+// the spirit healer, and the first thirty of those yards looked like getting along:
+// the raid took it back to the place it was stuck at, every six minutes, up to the
+// ceiling. The next death has a walk of its own.
 constexpr float RAID_GHOST_WALK_GAIN_YARDS = 30.f;
 constexpr long RAID_GHOST_WALK_IDLE_SECONDS = 2 * 60;
 constexpr long RAID_GHOST_WALK_CEILING_SECONDS = 45 * 60;
@@ -23410,6 +23415,7 @@ struct RaidGhostWalk
     float markY{0.f};
     float markZ{0.f};
     std::time_t markedAt{0};
+    bool ended{false};        // it was let go, for this death
 };
 void RaidGhostWalkSeen(RaidGhostWalk& walk, float x, float y, float z, std::time_t now);
 void RaidGhostWalkBegins(RaidGhostWalk& walk, std::time_t now);
@@ -23454,6 +23460,30 @@ enum class RaidRunPhase : std::uint8_t
     Clear,     // the dungeon brain is armed on the head and the raid clears (#640)
     Recover,   // a wipe, or the head outside: release, run back, walk in (#640)
 };
+
+// A RAIDER WHO FALLS WHILE THE RAID STANDS IS LEFT LYING FOR THE HEALERS (#2079).
+//
+// The dungeon module raises a raid's dead when the fight is over: 180 seconds of
+// quiet, 30 more for each further body, at most 360. The module's own revivals
+// released a body after 45 to 120 seconds by the clock, fight or no fight, so in a
+// long fight the first to fall stood at the graveyard outside before a healer was
+// free, and came back in alone behind the raid.
+//
+// A body waits while the raid holds or clears and somebody inside can raise it: all
+// through the fight, and RAID_BODY_RAISE_SECONDS after the later of its death and the
+// last poll that saw a fight inside. RAID_BODY_CEILING_SECONDS ends the waiting when
+// a fight never ends. A wipe does not ask: RECOVER releases the dead itself.
+constexpr long RAID_BODY_RAISE_SECONDS = 360 + 30;
+constexpr long RAID_BODY_CEILING_SECONDS = 30 * 60;
+struct RaidBodyFacts
+{
+    RaidRunPhase phase{RaidRunPhase::Idle};
+    bool livingResurrector{false};  // alive, inside, of a class that can raise
+    std::time_t diedAt{0};          // first seen dead inside, 0 = not seen
+    std::time_t foughtAt{0};        // the last poll with a fight inside, 0 = none
+    std::time_t now{0};
+};
+bool RaidBodyWaits(RaidBodyFacts const& facts);
 
 // A RAID ON A RUN KEEPS ITS PEOPLE (#2079): nobody seated in it is let go to
 // roam, from the forming to the end of the order, sick or not. The wait for the

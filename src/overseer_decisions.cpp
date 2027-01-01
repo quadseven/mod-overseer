@@ -19978,13 +19978,16 @@ void RaidGhostWalkSeen(RaidGhostWalk& walk, float x, float y, float z, std::time
     float const dx = x - walk.markX;
     float const dy = y - walk.markY;
     float const dz = z - walk.markZ;
-    if (walk.markedAt &&
-        dx * dx + dy * dy + dz * dz < RAID_GHOST_WALK_GAIN_YARDS * RAID_GHOST_WALK_GAIN_YARDS)
-        return;
-    walk.markX = x;
-    walk.markY = y;
-    walk.markZ = z;
-    walk.markedAt = now;
+    if (!walk.markedAt ||
+        dx * dx + dy * dy + dz * dz >= RAID_GHOST_WALK_GAIN_YARDS * RAID_GHOST_WALK_GAIN_YARDS)
+    {
+        walk.markX = x;
+        walk.markY = y;
+        walk.markZ = z;
+        walk.markedAt = now;
+    }
+    if (!RaidGhostWalkGoesOn(walk, now))
+        walk.ended = true;
 }
 
 void RaidGhostWalkBegins(RaidGhostWalk& walk, std::time_t now)
@@ -19997,6 +20000,8 @@ void RaidGhostWalkBegins(RaidGhostWalk& walk, std::time_t now)
 
 bool RaidGhostWalkGoesOn(RaidGhostWalk const& walk, std::time_t now)
 {
+    if (walk.ended)
+        return false;
     long const walked = static_cast<long>(now - walk.since);
     if (RaidGhostMayBeWalked(walked))
         return true;
@@ -20007,6 +20012,16 @@ bool RaidGhostWalkGoesOn(RaidGhostWalk const& walk, std::time_t now)
 bool RaidKeepsGhostFromHealer(bool walkGoesOn, bool runBack, bool clearing, bool insideCombat)
 {
     return walkGoesOn && (runBack || (clearing && insideCombat));
+}
+
+bool RaidBodyWaits(RaidBodyFacts const& facts)
+{
+    if (facts.phase != RaidRunPhase::Hold && facts.phase != RaidRunPhase::Clear)
+        return false;
+    if (!facts.livingResurrector || facts.diedAt == 0)
+        return false;
+    return facts.now - facts.diedAt < RAID_BODY_CEILING_SECONDS &&
+           facts.now - std::max(facts.diedAt, facts.foughtAt) < RAID_BODY_RAISE_SECONDS;
 }
 
 RaidClearStallAction RaidClearStallDecision(bool stalled, unsigned regroupsSinceProgress,
