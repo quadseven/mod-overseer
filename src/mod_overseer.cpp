@@ -63933,6 +63933,10 @@ private:
         // the order ended on that, carried across the release like the quorum's.
         time_t triesSpentSince{0};
         bool triesSpentEnded{false};
+        // Wipes since the last boss died (#2079), carried across the release too.
+        OverseerDecisions::RaidBossWipes bossWipes;
+        // The raid these ends and counts belong to; empty while none is ordered.
+        std::string orderedKeyword;
         // Whom this order saw inside without those words, so that an earlier
         // raid's do not count; carried across the release too.
         std::set<std::string> seenWithoutSpentWords;
@@ -66357,11 +66361,15 @@ private:
                 for (auto const& [name, subgroup] : seats)
                     run.lineUp.insert(name);
             }
-            if (keyword.empty())
+            // The order is gone, or another raid's has taken its place between two
+            // polls (#2079): the new one starts clean, or an end would be its own.
+            if (keyword != run.orderedKeyword)
             {
-                run.quorumEnded = false;  // the order is gone; a new one starts clean
+                run.orderedKeyword = keyword;
+                run.quorumEnded = false;
                 run.triesSpentEnded = false;
                 run.seenWithoutSpentWords.clear();
+                run.bossWipes = OverseerDecisions::RaidBossWipes();
             }
             facts.triesSpentEnded = run.triesSpentEnded;
             facts.seatsTotal = unsigned(seats.size());
@@ -66854,8 +66862,21 @@ private:
                 }
             }
 
+            OverseerDecisions::RaidBossWipesSeen(run.bossWipes, run.bossesDone);
+            facts.wipesSinceBoss = run.bossWipes.count;
+
             OverseerDecisions::RaidRunStep const step =
                 OverseerDecisions::StepRaidRun(run.phase, facts);
+
+            if (OverseerDecisions::RaidBossWipeIsNew(run.phase, step, facts))
+            {
+                ++run.bossWipes.count;
+                LOG_INFO("module.overseer",
+                         "overseer: raid run for family '{}' has wiped {} of {} times with {} "
+                         "bosses dead",
+                         roster.family, run.bossWipes.count,
+                         OverseerDecisions::RAID_BOSS_WIPE_LIMIT, run.bossWipes.bossesDone);
+            }
 
             if (step.shortfall.empty())
                 run.quorumShortSaid.clear();
@@ -66880,8 +66901,8 @@ private:
             {
                 run.triesSpentEnded = true;
                 LOG_WARN("module.overseer",
-                         "overseer: raid run for family '{}' ends the order - {}",
-                         roster.family, RaidTriesSpentWords(group, door, run));
+                         "overseer: raid run for family '{}' ends the order - {} {}",
+                         roster.family, step.why, RaidTriesSpentWords(group, door, run));
             }
 
             if (step.release)
@@ -66907,7 +66928,11 @@ private:
                     bool const quorumEnded = run.quorumEnded;
                     bool const triesSpentEnded = run.triesSpentEnded;
                     std::set<std::string> const seenWithoutSpentWords = run.seenWithoutSpentWords;
+                    OverseerDecisions::RaidBossWipes const bossWipes = run.bossWipes;
+                    std::string const orderedKeyword = run.orderedKeyword;
                     run = RaidRunState();
+                    run.orderedKeyword = orderedKeyword;
+                    run.bossWipes = bossWipes;
                     run.quorumEnded = quorumEnded;
                     run.triesSpentEnded = triesSpentEnded;
                     run.seenWithoutSpentWords = seenWithoutSpentWords;

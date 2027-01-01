@@ -19712,6 +19712,20 @@ void RaidWipeFacts(RaidRunFacts& facts, unsigned wipes, std::time_t lastWipeAt,
     facts.samePlace = wipes >= 1 && lastWipeMap == doorMap;
 }
 
+void RaidBossWipesSeen(RaidBossWipes& wipes, unsigned bossesDone)
+{
+    if (bossesDone <= wipes.bossesDone)
+        return;
+    wipes.bossesDone = bossesDone;
+    wipes.count = 0;
+}
+
+bool RaidBossWipeIsNew(RaidRunPhase current, RaidRunStep const& step, RaidRunFacts const& facts)
+{
+    return current != RaidRunPhase::Recover && !facts.attemptEnding && RaidWiped(facts) &&
+           (step.phase == RaidRunPhase::Recover || step.release);
+}
+
 bool RaidRunCountsWipe(RaidRunPhase current, RaidRunStep const& step,
                        RaidRunFacts const& facts)
 {
@@ -20091,6 +20105,9 @@ bool RaidRunIsInside(RaidRunPhase phase)
 // The bridge ends an order whose last IDLE row closes with "the order ends".
 constexpr char const* RAID_TRIES_SPENT_WHY =
     "the raid's tries at the bosses are spent; the order ends";
+constexpr char const* RAID_BOSS_WIPES_WHY =
+    "the raid wiped five times without another boss dead; the order ends";
+static_assert(RAID_BOSS_WIPE_LIMIT == 5, "RAID_BOSS_WIPES_WHY names the number");
 
 // The raid, the head inside and alive, and no wipe: HOLD, or CLEAR.
 RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
@@ -20196,6 +20213,18 @@ RaidRunStep StepRaidRunRecover(RaidRunPhase current, RaidRunFacts const& facts)
     bool const wiped = RaidWiped(facts);
     // The dead inside are released only when nobody standing can raise them.
     step.releaseDead = wiped;
+
+    // The last wipe the order has at this boss. Asked before the rule below, which
+    // ends the attempt alone and lets the order form again.
+    if (wiped && current != RaidRunPhase::Recover &&
+        facts.wipesSinceBoss + 1 >= RAID_BOSS_WIPE_LIMIT)
+    {
+        step.phase = RaidRunPhase::Idle;
+        step.release = true;
+        step.triesSpentEnds = true;
+        step.why = RAID_BOSS_WIPES_WHY;
+        return step;
+    }
 
     // A second wipe of the same run at the same place inside 600 s ends the
     // attempt rather than starting a third (#1165). Only a NEW wipe counts: the

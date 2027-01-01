@@ -23706,6 +23706,8 @@ struct RaidRunFacts
     // (RaidTriesSpentSince), and whether an attempt of this order ended on that.
     long triesSpentSeconds{0};
     bool triesSpentEnded{false};
+    // Wipes since the last boss died, over every attempt of this order (#2079).
+    unsigned wipesSinceBoss{0};
     // Raid members in the world on a map that is neither the door's outside
     // map nor its inside map: they still have a crossing to make (#765).
     unsigned awayOnOtherMap{0};
@@ -23967,6 +23969,23 @@ bool RaidReleaseDisbandsAnyway(std::time_t endingSince, std::time_t now);
 // sees the same corpses inside.
 void RaidWipeFacts(RaidRunFacts& facts, unsigned wipes, std::time_t lastWipeAt,
                    std::uint32_t lastWipeMap, std::uint32_t doorMap, std::time_t now);
+// FIVE WIPES WITHOUT ANOTHER BOSS DEAD END THE ORDER (#2079). The dungeon module's
+// tries count bosses it passed, not wipes, and two wipes end an attempt only when they
+// come within WIPE_LOOP_SECONDS, which the way back from the graveyard is longer than.
+// So a raid that died at one boss again and again went on to the order's own ceiling.
+// The count is the order's: an attempt that ends and forms again keeps it, and only a
+// boss that dies, or a new order, sets it back. It ends like spent tries do.
+constexpr unsigned RAID_BOSS_WIPE_LIMIT = 5;
+struct RaidBossWipes
+{
+    unsigned count{0};
+    unsigned bossesDone{0};  // the most bosses this order has seen dead
+};
+void RaidBossWipesSeen(RaidBossWipes& wipes, unsigned bossesDone);
+// Is this poll a new wipe, also one that ends the attempt? RaidRunCountsWipe asks only
+// for those the raid runs back from.
+bool RaidBossWipeIsNew(RaidRunPhase current, RaidRunStep const& step, RaidRunFacts const& facts);
+
 bool RaidRunCountsWipe(RaidRunPhase current, RaidRunStep const& step,
                        RaidRunFacts const& facts);
 
