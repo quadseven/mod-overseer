@@ -89,10 +89,10 @@ void WhatIsCalledOff()
 void WhenARaidGathers()
 {
     for (RaidRunPhase const phase :
-         {RaidRunPhase::Form, RaidRunPhase::Assemble, RaidRunPhase::Restage})
+         {RaidRunPhase::Form, RaidRunPhase::Assemble, RaidRunPhase::Restage, RaidRunPhase::Enter})
         Check(RaidGathers(phase), RaidRunPhaseName(phase));
-    for (RaidRunPhase const phase : {RaidRunPhase::Idle, RaidRunPhase::Enter, RaidRunPhase::Hold,
-                                     RaidRunPhase::Clear, RaidRunPhase::Recover})
+    for (RaidRunPhase const phase : {RaidRunPhase::Idle, RaidRunPhase::Hold, RaidRunPhase::Clear,
+                                     RaidRunPhase::Recover})
         Check(!RaidGathers(phase), RaidRunPhaseName(phase));
 }
 
@@ -100,29 +100,60 @@ void TheWaitEnds()
 {
     std::int64_t const start = 1000;
     std::int64_t const minute = 60;
-    RaidWaitClock clock = RaidWaitNext({}, "ubrs", true, false, start);
+    RaidRunPhase const form = RaidRunPhase::Form;
+    RaidWaitClock clock = RaidWaitNext({}, "ubrs", form, false, start);
     Check(!RaidWaitIsOver(clock, start), "the wait begins with the first hold");
 
     // FORM, ASSEMBLE, RESTAGE and back, and one poll between two attempts.
     for (std::int64_t at = 1; at < 90; ++at)
-        clock = RaidWaitNext(clock, "ubrs", at % 20 != 0, false, start + at * minute);
+        clock = RaidWaitNext(clock, "ubrs", at % 20 ? RaidRunPhase::Assemble : RaidRunPhase::Idle,
+                             false, start + at * minute);
     Check(!RaidWaitIsOver(clock, start + 90 * minute - 1), "it stands for 90 minutes");
     Check(RaidWaitIsOver(clock, start + 90 * minute), "and ends then, though the raid gathers");
-    clock = RaidWaitNext(clock, "ubrs", true, false, start + 95 * minute);
+    clock = RaidWaitNext(clock, "ubrs", form, false, start + 95 * minute);
     Check(RaidWaitIsOver(clock, start + 95 * minute), "an ended wait does not begin again");
 
-    Check(!RaidWaitIsOver(RaidWaitNext(clock, "moltencore", true, false, start + 95 * minute),
+    Check(!RaidWaitIsOver(RaidWaitNext(clock, "moltencore", form, false, start + 95 * minute),
                           start + 96 * minute),
           "another order has 90 minutes of its own");
-    RaidWaitClock const inside =
-        RaidWaitNext(clock, "ubrs", false, true, start + 95 * minute);
-    Check(!RaidWaitIsOver(RaidWaitNext(inside, "ubrs", true, false, start + 200 * minute),
-                          start + 201 * minute),
-          "a raid that stood inside gathers anew");
-    Check(RaidWaitNext(clock, "", true, false, start).since == 0, "no order, no clock");
-    RaidWaitClock const early = RaidWaitNext({}, "ubrs", false, false, start);
+    for (RaidRunPhase const phase : {RaidRunPhase::Hold, RaidRunPhase::Clear})
+    {
+        RaidWaitClock const inside = RaidWaitNext(clock, "ubrs", phase, false, start + 95 * minute);
+        Check(!RaidWaitIsOver(RaidWaitNext(inside, "ubrs", form, false, start + 200 * minute),
+                              start + 201 * minute),
+              "a raid that stood inside gathers anew");
+    }
+    Check(RaidWaitNext(clock, "", form, false, start).since == 0, "no order, no clock");
+    RaidWaitClock const early = RaidWaitNext({}, "ubrs", RaidRunPhase::Idle, false, start);
     Check(!RaidWaitIsOver(early, start + 200 * minute),
           "an order that does not gather yet uses no time");
+    Check(RaidWaitIsOver(RaidWaitNext({}, "muster", RaidRunPhase::Idle, true, start),
+                         start + 90 * minute),
+          "a muster without a phase uses its time");
+}
+
+// A raid that gathered for two hours and then went to its door.
+void TheStepThroughTheDoorHasItsOwnTime()
+{
+    std::int64_t const start = 1000;
+    std::int64_t const minute = 60;
+    std::int64_t const door = start + 120 * minute;
+    RaidWaitClock clock = RaidWaitNext({}, "ubrs", RaidRunPhase::Form, false, start);
+    Check(RaidWaitIsOver(clock, door - 1), "the gathering's time is over before the door");
+    clock = RaidWaitNext(clock, "ubrs", RaidRunPhase::Enter, false, door);
+    Check(!RaidWaitIsOver(clock, door), "the step through the door is held");
+    Check(!RaidWaitIsOver(clock, door + 30 * minute - 1), "for 30 minutes");
+
+    // Back to the gathering and to the door again: the 30 minutes go on.
+    for (std::int64_t at = 1; at < 30; ++at)
+        clock = RaidWaitNext(clock, "ubrs", at % 4 ? RaidRunPhase::Assemble : RaidRunPhase::Enter,
+                             false, door + at * minute);
+    Check(RaidWaitIsOver(clock, door + 30 * minute), "once for an order, not once a try");
+
+    RaidWaitClock quick = RaidWaitNext({}, "ubrs", RaidRunPhase::Form, false, start);
+    quick = RaidWaitNext(quick, "ubrs", RaidRunPhase::Enter, false, start + 10 * minute);
+    Check(!RaidWaitIsOver(quick, start + 90 * minute - 1), "an early door takes no time away");
+    Check(RaidWaitIsOver(quick, start + 90 * minute), "and adds none");
 }
 
 void TheAdapter()
@@ -191,6 +222,7 @@ int main()
     WhatIsCalledOff();
     WhenARaidGathers();
     TheWaitEnds();
+    TheStepThroughTheDoorHasItsOwnTime();
     TheAdapter();
     if (failures)
         return EXIT_FAILURE;

@@ -59924,7 +59924,7 @@ private:
                status == RPG_DO_GATHER || status == RPG_OUTDOOR_PVP;
     }
 
-    // A FAMILY WHOSE RAID GATHERS GOES NOWHERE ON ITS OWN (wow-overseer#4874,
+    // A FAMILY WHOSE RAID GATHERS OR ENTERS GOES NOWHERE ON ITS OWN (wow-overseer#4874,
     // OverseerDecisions::RaidWaitAllowsRpgAction). Kept in the bot's own engine and
     // not by taking `new rpg` off, so the end of a hold that gives it back opens
     // nothing, and a group the core owns is covered too. A member in the air lands
@@ -59953,7 +59953,7 @@ private:
                 was == _raidWaitClocks.end() ? OverseerDecisions::RaidWaitClock() : was->second,
                 door != _raidRunDoorByMember.end() && door->second ? door->second->keyword
                                                                    : "muster",
-                gathers, phase == RaidRunPhase::Hold || phase == RaidRunPhase::Clear, now);
+                phase, _musteringMembers.count(name) != 0, now);
             clocks[name] = clock;
             if (!gathers || OverseerDecisions::RaidWaitIsOver(clock, now))
                 continue;
@@ -59982,7 +59982,8 @@ private:
             if (!_raidWaiters.count(name))
                 LOG_INFO("module.overseer",
                          "overseer: '{}' waits for its raid - it takes no flight and no far "
-                         "aim of its own until the raid goes in, for 90 minutes at most (#4874)",
+                         "aim of its own until the raid is inside, for 90 minutes and for 30 "
+                         "from its first step to the door at most (#4874)",
                          name);
         }
         for (std::string const& name : _raidWaiters)
@@ -59997,7 +59998,7 @@ private:
             LOG_INFO("module.overseer", "overseer: '{}' waits for its raid no longer - {} (#4874)",
                      name,
                      clock != clocks.end() && OverseerDecisions::RaidWaitIsOver(clock->second, now)
-                         ? "90 minutes are over and the raid has not gone in"
+                         ? "90 minutes are over and the raid is not inside"
                          : "the raid no longer gathers, or the member is out of the world");
         }
         _raidWaitClocks.swap(clocks);

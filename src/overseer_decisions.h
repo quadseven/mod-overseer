@@ -11127,15 +11127,24 @@ bool RaidWaitCallsOff(bool onErrand, bool farAimOfItsOwn);
 // hold of an order and kept through FORM, ASSEMBLE, RESTAGE and a new attempt, each
 // of which sets the phase's own clock back. A raid that stood inside, or another
 // order, begins anew. The number is the muster's own fallback, 90 minutes.
+//
+// THE STEP THROUGH THE DOOR IS HELD TOO, WITH TIME OF ITS OWN. The door holds fall
+// when ENTER begins, and a head without an aim then rolled a camp 850 yards away and
+// the raid followed it off the mountain. A raid that gathered for longer than the
+// wait comes to ENTER with none left, so the first ENTER of an order gives it
+// RAID_WAIT_ENTER_SECONDS more, once, however often the raid comes back to the door.
 constexpr std::int64_t RAID_WAIT_MAX_SECONDS = 90 * 60;
+constexpr std::int64_t RAID_WAIT_ENTER_SECONDS = 30 * 60;
+enum class RaidRunPhase : std::uint8_t;
 struct RaidWaitClock
 {
     std::string order;
     std::int64_t since{0};
+    std::int64_t entered{0};
 };
 // `order` names what the member waits for now, empty for no order.
-RaidWaitClock RaidWaitNext(RaidWaitClock const& was, std::string const& order, bool gathers,
-                           bool inside, std::int64_t now);
+RaidWaitClock RaidWaitNext(RaidWaitClock const& was, std::string const& order,
+                           RaidRunPhase phase, bool musters, std::int64_t now);
 bool RaidWaitIsOver(RaidWaitClock const& clock, std::int64_t now);
 
 // Whether the flight status a character carries is the leg this module issued.
@@ -23406,7 +23415,8 @@ enum class RaidRunPhase : std::uint8_t
 // zones whose band admits them, with no aim in their column.
 bool RaidRunKeepsItsPeople(RaidRunPhase phase);
 
-// The phases in which a raid gathers outside its door (wow-overseer#4874).
+// The phases in which a raid gathers outside its door or goes through it
+// (wow-overseer#4874).
 bool RaidGathers(RaidRunPhase phase);
 
 // WHOSE RUN A MEMBER IS ON (#2079), as the phase of that run, Idle for none.
