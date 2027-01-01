@@ -131,10 +131,18 @@ void ThePortalIsNotTheDoorsOwnPlace()
     Check("nor is a place under it", !SpirePortalAim(-7518.19f, -1239.13f, 246.f));
     Check("nor is another place", !SpirePortalAim(-7508.63f, -1039.84f, 287.f));
 
-    Check("from the door itself it is the last yards", SpirePortalLastYards(0.f));
-    Check("and from 45 yards along the floor before it", SpirePortalLastYards(45.f));
-    Check("from the foot of the ramp it is not", !SpirePortalLastYards(225.f));
-    Check("nor without a whole path to the door", !SpirePortalLastYards(-1.f));
+    // The length, then how far off the staging point he is in the plane and in height.
+    Check("from 45 yards along the floor before it, it is the last yards",
+          SpirePortalLastYards(45.f, 42.f, 1.f));
+    Check("from the foot of the ramp it is not", !SpirePortalLastYards(225.f, 40.f, 40.f));
+    Check("nor without a whole path to the door", !SpirePortalLastYards(-1.f, 45.f, 0.f));
+    // AT THE DOOR THERE IS NO LENGTH: a path of under four yards has two points, and that
+    // reads as none. It is where the walk to the door ends.
+    for (float const beside : {0.f, 2.f, 3.9f, 8.f})
+        Check("who stands at the staging point is on the last yards",
+              SpirePortalLastYards(-1.f, beside, 0.f));
+    Check("on the ramp under it he is not", !SpirePortalLastYards(-1.f, 3.f, -20.f));
+    Check("nor over it", !SpirePortalLastYards(-1.f, 3.f, 20.f));
 }
 
 void TheAdapterDoesIt()

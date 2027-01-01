@@ -29195,7 +29195,9 @@ private:
         {
             OverseerDecisions::RaidDoor const* const door = OverseerDecisions::RaidDoorFor("ubrs");
             if (OverseerDecisions::SpirePortalLastYards(
-                    NavmeshWayYards(bot, door->stageX, door->stageY, door->stageZ)))
+                    NavmeshWayYards(bot, door->stageX, door->stageY, door->stageZ),
+                    bot->GetExactDist2d(door->stageX, door->stageY),
+                    bot->GetPositionZ() - door->stageZ))
                 spireDoor = false;
             else
             {

@@ -36023,6 +36023,9 @@ constexpr std::int64_t AGAIN_AFTER_NONE_SECONDS = 60;
 // The floor before the portal: a walker with no more than this to walk to the door's
 // staging point is on it, and has only the last yards through the portal left.
 constexpr float LAST_YARDS = 60.f;
+// And so is one this near the staging point itself, whatever its path says.
+constexpr float AT_DOOR_YARDS = 8.f;
+constexpr float AT_DOOR_HEIGHT = 4.f;
 }  // namespace SpireDoorSearch
 
 // Is the wide search asked for a walk from (fromX, fromY) to this aim: the aim is
@@ -36038,7 +36041,9 @@ bool SpireDoorSearchServes(std::uint32_t mapId, float aimX, float aimY, float ai
 bool SpirePortalAim(float aimX, float aimY, float aimZ);
 // `yardsToDoor` is the length of the core's whole path to the staging point, negative
 // when it has none. A length and not a distance, for the ramp passes under the door.
-bool SpirePortalLastYards(float yardsToDoor);
+// Within four yards of the point the path has two points and reads as none, so there
+// the place itself answers: `besideYards` in the plane, `heightYards` up or down.
+bool SpirePortalLastYards(float yardsToDoor, float besideYards, float heightYards);
 
 // What is left of a way for a walker at `at`: its own place first, then the
 // corners still ahead. Empty when it is off the way by more than ON_WAY_YARDS. A

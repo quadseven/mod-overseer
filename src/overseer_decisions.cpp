@@ -32798,9 +32798,12 @@ bool SpirePortalAim(float aimX, float aimY, float aimZ)
            std::hypot(aimX - door->stageX, aimY - door->stageY) >= SpireDoorSearch::SAME_AIM_YARDS;
 }
 
-bool SpirePortalLastYards(float yardsToDoor)
+bool SpirePortalLastYards(float yardsToDoor, float besideYards, float heightYards)
 {
-    return yardsToDoor >= 0.f && yardsToDoor <= SpireDoorSearch::LAST_YARDS;
+    namespace S = SpireDoorSearch;
+    if (besideYards <= S::AT_DOOR_YARDS && std::fabs(heightYards) <= S::AT_DOOR_HEIGHT)
+        return true;
+    return yardsToDoor >= 0.f && yardsToDoor <= S::LAST_YARDS;
 }
 
 std::vector<MailWalkPoint> RestOfWay(std::vector<MailWalkPoint> const& way, MailWalkPoint at)
