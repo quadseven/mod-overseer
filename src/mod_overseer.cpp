@@ -12608,6 +12608,44 @@ private:
         report.dismountedIt = record->second.dismountedIt;
     }
 
+    // Takes a moving flag off a character that nothing is walking: no spline in
+    // flight and an idle (or no) motion generator (HearthMovingIsStale). A hold
+    // cannot make such a one stand, because it stands already, and every cast is
+    // refused for as long as the flag stays. A real walk is left alone. Either is
+    // said once per verb and character.
+    static void ClearUndrivenMovingFlag(Player* who, std::string const& name, char const* verb)
+    {
+        if (!who->isMoving())
+            return;
+        MotionMaster* const motion = who->GetMotionMaster();
+        bool const splineInFlight = who->movespline && !who->movespline->Finalized();
+        OverseerDecisions::MoveGenerator const generator =
+            motion ? FoldMovementGenerator(motion->GetCurrentMovementGeneratorType())
+                   : OverseerDecisions::MoveGenerator::Unsampled;
+        static std::set<std::string> said;
+        if (!OverseerDecisions::HearthMovingIsStale(splineInFlight, generator))
+        {
+            if (said.insert(std::string("walks ") + verb + " " + name).second)
+                LOG_INFO("module.overseer",
+                         "overseer: {} - '{}' reads as moving and is walked: spline in flight {}, "
+                         "movement flags 0x{:x}, active motion type {}; its moving flag stays",
+                         verb, name, splineInFlight ? "yes" : "no",
+                         static_cast<uint32>(who->GetUnitMovementFlags()),
+                         motion ? static_cast<uint32>(motion->GetCurrentMovementGeneratorType())
+                                : 0u);
+            return;
+        }
+        if (said.insert(std::string(verb) + " " + name).second)
+            LOG_WARN("module.overseer",
+                     "overseer: {} - '{}' read as moving with no spline in flight: "
+                     "movement flags 0x{:x}, active motion type {}; clearing the moving "
+                     "flag and casting",
+                     verb, name, static_cast<uint32>(who->GetUnitMovementFlags()),
+                     motion ? static_cast<uint32>(motion->GetCurrentMovementGeneratorType())
+                            : 0u);
+        who->RemoveUnitMovementFlag(MOVEMENTFLAG_MASK_MOVING);
+    }
+
     // THE BACKSTOP UNDER EVERY VERB'S OWN RELEASE, on its own clock.
     //
     // `conjure` releases on its verdict, on every give-up and on its window
@@ -89076,27 +89114,7 @@ private:
         // already still, and the refusal repeated for as long as the flag stood
         // (eight rows in a row on one member). Clear the flag and cast. A member
         // that really is moving keeps the refusal and the hold below.
-        if (who->isMoving())
-        {
-            MotionMaster* const motion = who->GetMotionMaster();
-            bool const splineInFlight = who->movespline && !who->movespline->Finalized();
-            OverseerDecisions::MoveGenerator const generator =
-                motion ? FoldMovementGenerator(motion->GetCurrentMovementGeneratorType())
-                       : OverseerDecisions::MoveGenerator::Unsampled;
-            if (OverseerDecisions::HearthMovingIsStale(splineInFlight, generator))
-            {
-                static std::set<std::string> said;
-                if (said.insert(ev.character).second)
-                    LOG_WARN("module.overseer",
-                             "overseer: HEARTH - '{}' read as moving with no spline in flight: "
-                             "movement flags 0x{:x}, active motion type {}; clearing the moving "
-                             "flag and casting",
-                             ev.character, static_cast<uint32>(who->GetUnitMovementFlags()),
-                             motion ? static_cast<uint32>(motion->GetCurrentMovementGeneratorType())
-                                    : 0u);
-                who->RemoveUnitMovementFlag(MOVEMENTFLAG_MASK_MOVING);
-            }
-        }
+        ClearUndrivenMovingFlag(who, ev.character, "HEARTH");
         if (who->isMoving())
         {
             HoldStillAndReport(who, ev.character, "hearth", ev.hold);
@@ -93356,6 +93374,12 @@ private:
         // Spell::update cancels a channel with a movement interrupt flag on the
         // next tick that finds the caster moving, and a character already
         // casting cannot start this one.
+        //
+        // A FLAG NOTHING IS DRIVING IS CLEARED FIRST (wow-overseer#2571), as the
+        // hearth does: a summoner that had stood on one spot for minutes was
+        // refused as moving at every ask.
+        ClearUndrivenMovingFlag(who, who->GetName(), "SUMMON");
+        ClearUndrivenMovingFlag(helper, helper->GetName(), "SUMMON");
         if (who->isMoving())
             return "summoner is moving";
         if (who->IsNonMeleeSpellCast(false))
