@@ -23399,6 +23399,11 @@ bool RaidGhostMayBeWalked(long ghostSeconds);
 // RAID_GHOST_WALK_IDLE_SECONDS. The yards are measured from the mark and not to
 // the door, because the way winds down inside the mountain. The ceiling ends
 // one that walks in circles.
+//
+// ONCE LET GO, A GHOST STAYS LET GO (#2079). The ordinary revival then walks it to
+// the spirit healer, and the first thirty of those yards looked like getting along:
+// the raid took it back to the place it was stuck at, every six minutes, up to the
+// ceiling. The next death has a walk of its own.
 constexpr float RAID_GHOST_WALK_GAIN_YARDS = 30.f;
 constexpr long RAID_GHOST_WALK_IDLE_SECONDS = 2 * 60;
 constexpr long RAID_GHOST_WALK_CEILING_SECONDS = 45 * 60;
@@ -23410,6 +23415,7 @@ struct RaidGhostWalk
     float markY{0.f};
     float markZ{0.f};
     std::time_t markedAt{0};
+    bool ended{false};        // it was let go, for this death
 };
 void RaidGhostWalkSeen(RaidGhostWalk& walk, float x, float y, float z, std::time_t now);
 void RaidGhostWalkBegins(RaidGhostWalk& walk, std::time_t now);
@@ -23454,6 +23460,30 @@ enum class RaidRunPhase : std::uint8_t
     Clear,     // the dungeon brain is armed on the head and the raid clears (#640)
     Recover,   // a wipe, or the head outside: release, run back, walk in (#640)
 };
+
+// A RAIDER WHO FALLS WHILE THE RAID STANDS IS LEFT LYING FOR THE HEALERS (#2079).
+//
+// The dungeon module raises a raid's dead when the fight is over: 180 seconds of
+// quiet, 30 more for each further body, at most 360. The module's own revivals
+// released a body after 45 to 120 seconds by the clock, fight or no fight, so in a
+// long fight the first to fall stood at the graveyard outside before a healer was
+// free, and came back in alone behind the raid.
+//
+// A body waits while the raid holds or clears and somebody inside can raise it: all
+// through the fight, and RAID_BODY_RAISE_SECONDS after the later of its death and the
+// last poll that saw a fight inside. RAID_BODY_CEILING_SECONDS ends the waiting when
+// a fight never ends. A wipe does not ask: RECOVER releases the dead itself.
+constexpr long RAID_BODY_RAISE_SECONDS = 360 + 30;
+constexpr long RAID_BODY_CEILING_SECONDS = 30 * 60;
+struct RaidBodyFacts
+{
+    RaidRunPhase phase{RaidRunPhase::Idle};
+    bool livingResurrector{false};  // alive, inside, of a class that can raise
+    std::time_t diedAt{0};          // first seen dead inside, 0 = not seen
+    std::time_t foughtAt{0};        // the last poll with a fight inside, 0 = none
+    std::time_t now{0};
+};
+bool RaidBodyWaits(RaidBodyFacts const& facts);
 
 // A RAID ON A RUN KEEPS ITS PEOPLE (#2079): nobody seated in it is let go to
 // roam, from the forming to the end of the order, sick or not. The wait for the
@@ -23676,6 +23706,8 @@ struct RaidRunFacts
     // (RaidTriesSpentSince), and whether an attempt of this order ended on that.
     long triesSpentSeconds{0};
     bool triesSpentEnded{false};
+    // Wipes since the last boss died, over every attempt of this order (#2079).
+    unsigned wipesSinceBoss{0};
     // Raid members in the world on a map that is neither the door's outside
     // map nor its inside map: they still have a crossing to make (#765).
     unsigned awayOnOtherMap{0};
@@ -23937,6 +23969,23 @@ bool RaidReleaseDisbandsAnyway(std::time_t endingSince, std::time_t now);
 // sees the same corpses inside.
 void RaidWipeFacts(RaidRunFacts& facts, unsigned wipes, std::time_t lastWipeAt,
                    std::uint32_t lastWipeMap, std::uint32_t doorMap, std::time_t now);
+// FIVE WIPES WITHOUT ANOTHER BOSS DEAD END THE ORDER (#2079). The dungeon module's
+// tries count bosses it passed, not wipes, and two wipes end an attempt only when they
+// come within WIPE_LOOP_SECONDS, which the way back from the graveyard is longer than.
+// So a raid that died at one boss again and again went on to the order's own ceiling.
+// The count is the order's: an attempt that ends and forms again keeps it, and only a
+// boss that dies, or a new order, sets it back. It ends like spent tries do.
+constexpr unsigned RAID_BOSS_WIPE_LIMIT = 5;
+struct RaidBossWipes
+{
+    unsigned count{0};
+    unsigned bossesDone{0};  // the most bosses this order has seen dead
+};
+void RaidBossWipesSeen(RaidBossWipes& wipes, unsigned bossesDone);
+// Is this poll a new wipe, also one that ends the attempt? RaidRunCountsWipe asks only
+// for those the raid runs back from.
+bool RaidBossWipeIsNew(RaidRunPhase current, RaidRunStep const& step, RaidRunFacts const& facts);
+
 bool RaidRunCountsWipe(RaidRunPhase current, RaidRunStep const& step,
                        RaidRunFacts const& facts);
 

@@ -104,6 +104,33 @@ void AGhostThatGetsAlongGoesOn()
           !RaidGhostWalkGoesOn(mills, T0 + RAID_RUNBACK_WAIT_SECONDS));
 }
 
+// A ghost stuck on the way is let go to the spirit healer. The healer's walk then
+// moves it, and those yards are not the raid's: they do not begin the walk again.
+void OnceLetGoItStaysLetGo()
+{
+    RaidGhostWalk stuck;
+    RaidGhostWalkSeen(stuck, 0.f, 0.f, 0.f, T0);
+    RaidGhostWalkBegins(stuck, T0);
+    std::time_t const over = T0 + RAID_RUNBACK_WAIT_SECONDS;
+    for (std::time_t now = T0 + 5; now < over; now += 5)
+        RaidGhostWalkSeen(stuck, 0.f, 0.f, 0.f, now);
+    Check("it is walked up to the end of its window", RaidGhostWalkGoesOn(stuck, over - 1));
+    RaidGhostWalkSeen(stuck, 0.f, 0.f, 0.f, over);
+    Check("and let go there", !RaidGhostWalkGoesOn(stuck, over));
+    RaidGhostWalkSeen(stuck, RAID_GHOST_WALK_GAIN_YARDS + 10.f, 0.f, 0.f, over + 10);
+    Check("forty yards toward the healer do not take it back",
+          !RaidGhostWalkGoesOn(stuck, over + 10));
+    RaidGhostWalkBegins(stuck, over + 15);
+    Check("nor does a second begin", !RaidGhostWalkGoesOn(stuck, over + 15));
+
+    // A poll that comes late finds a ghost that got along meanwhile: it goes on.
+    RaidGhostWalk late;
+    RaidGhostWalkSeen(late, 0.f, 0.f, 0.f, T0);
+    RaidGhostWalkBegins(late, T0);
+    RaidGhostWalkSeen(late, 500.f, 0.f, 0.f, over + 5);
+    Check("one that got along between two late polls goes on", RaidGhostWalkGoesOn(late, over + 5));
+}
+
 void TheStepIsTheLivingOnes()
 {
     std::ifstream source("src/mod_overseer.cpp");
@@ -136,6 +163,7 @@ int main()
     TheWindow();
     TheWindowBeginsWithTheWalk();
     AGhostThatGetsAlongGoesOn();
+    OnceLetGoItStaysLetGo();
     TheStepIsTheLivingOnes();
     std::cout << (failures ? "FAILED\n" : "all good\n");
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;

@@ -19712,6 +19712,20 @@ void RaidWipeFacts(RaidRunFacts& facts, unsigned wipes, std::time_t lastWipeAt,
     facts.samePlace = wipes >= 1 && lastWipeMap == doorMap;
 }
 
+void RaidBossWipesSeen(RaidBossWipes& wipes, unsigned bossesDone)
+{
+    if (bossesDone <= wipes.bossesDone)
+        return;
+    wipes.bossesDone = bossesDone;
+    wipes.count = 0;
+}
+
+bool RaidBossWipeIsNew(RaidRunPhase current, RaidRunStep const& step, RaidRunFacts const& facts)
+{
+    return current != RaidRunPhase::Recover && !facts.attemptEnding && RaidWiped(facts) &&
+           (step.phase == RaidRunPhase::Recover || step.release);
+}
+
 bool RaidRunCountsWipe(RaidRunPhase current, RaidRunStep const& step,
                        RaidRunFacts const& facts)
 {
@@ -19978,13 +19992,16 @@ void RaidGhostWalkSeen(RaidGhostWalk& walk, float x, float y, float z, std::time
     float const dx = x - walk.markX;
     float const dy = y - walk.markY;
     float const dz = z - walk.markZ;
-    if (walk.markedAt &&
-        dx * dx + dy * dy + dz * dz < RAID_GHOST_WALK_GAIN_YARDS * RAID_GHOST_WALK_GAIN_YARDS)
-        return;
-    walk.markX = x;
-    walk.markY = y;
-    walk.markZ = z;
-    walk.markedAt = now;
+    if (!walk.markedAt ||
+        dx * dx + dy * dy + dz * dz >= RAID_GHOST_WALK_GAIN_YARDS * RAID_GHOST_WALK_GAIN_YARDS)
+    {
+        walk.markX = x;
+        walk.markY = y;
+        walk.markZ = z;
+        walk.markedAt = now;
+    }
+    if (!RaidGhostWalkGoesOn(walk, now))
+        walk.ended = true;
 }
 
 void RaidGhostWalkBegins(RaidGhostWalk& walk, std::time_t now)
@@ -19997,6 +20014,8 @@ void RaidGhostWalkBegins(RaidGhostWalk& walk, std::time_t now)
 
 bool RaidGhostWalkGoesOn(RaidGhostWalk const& walk, std::time_t now)
 {
+    if (walk.ended)
+        return false;
     long const walked = static_cast<long>(now - walk.since);
     if (RaidGhostMayBeWalked(walked))
         return true;
@@ -20007,6 +20026,16 @@ bool RaidGhostWalkGoesOn(RaidGhostWalk const& walk, std::time_t now)
 bool RaidKeepsGhostFromHealer(bool walkGoesOn, bool runBack, bool clearing, bool insideCombat)
 {
     return walkGoesOn && (runBack || (clearing && insideCombat));
+}
+
+bool RaidBodyWaits(RaidBodyFacts const& facts)
+{
+    if (facts.phase != RaidRunPhase::Hold && facts.phase != RaidRunPhase::Clear)
+        return false;
+    if (!facts.livingResurrector || facts.diedAt == 0)
+        return false;
+    return facts.now - facts.diedAt < RAID_BODY_CEILING_SECONDS &&
+           facts.now - std::max(facts.diedAt, facts.foughtAt) < RAID_BODY_RAISE_SECONDS;
 }
 
 RaidClearStallAction RaidClearStallDecision(bool stalled, unsigned regroupsSinceProgress,
@@ -20076,6 +20105,9 @@ bool RaidRunIsInside(RaidRunPhase phase)
 // The bridge ends an order whose last IDLE row closes with "the order ends".
 constexpr char const* RAID_TRIES_SPENT_WHY =
     "the raid's tries at the bosses are spent; the order ends";
+constexpr char const* RAID_BOSS_WIPES_WHY =
+    "the raid wiped five times without another boss dead; the order ends";
+static_assert(RAID_BOSS_WIPE_LIMIT == 5, "RAID_BOSS_WIPES_WHY names the number");
 
 // The raid, the head inside and alive, and no wipe: HOLD, or CLEAR.
 RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
@@ -20181,6 +20213,18 @@ RaidRunStep StepRaidRunRecover(RaidRunPhase current, RaidRunFacts const& facts)
     bool const wiped = RaidWiped(facts);
     // The dead inside are released only when nobody standing can raise them.
     step.releaseDead = wiped;
+
+    // The last wipe the order has at this boss. Asked before the rule below, which
+    // ends the attempt alone and lets the order form again.
+    if (wiped && current != RaidRunPhase::Recover &&
+        facts.wipesSinceBoss + 1 >= RAID_BOSS_WIPE_LIMIT)
+    {
+        step.phase = RaidRunPhase::Idle;
+        step.release = true;
+        step.triesSpentEnds = true;
+        step.why = RAID_BOSS_WIPES_WHY;
+        return step;
+    }
 
     // A second wipe of the same run at the same place inside 600 s ends the
     // attempt rather than starting a third (#1165). Only a NEW wipe counts: the

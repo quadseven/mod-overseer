@@ -40027,6 +40027,11 @@ private:
             }
             _raidRunBackStoodDownSaid.erase(name);
 
+            // NOR IS A BODY THE RAID'S HEALERS ARE STILL TO RAISE (#2079): they come
+            // when the fight is over, which can be later than any clock below.
+            if (_raidBodiesWait.count(name))
+                continue;
+
             // THE HEALER GETS THERE FIRST.
             //
             // Every recovery below - the release, the graveyard teleport, the
@@ -41132,7 +41137,8 @@ private:
             // Each spell is timed by the release-prompt clock, so the grace is
             // a run of this drive's own sightings and a new death restarts it.
             bool const runTakesBack =
-                InAGuildRun(name) || InAWaitingGuildRun(name) || RaidRunBackWalks(name, now);
+                InAGuildRun(name) || InAWaitingGuildRun(name) || RaidRunBackWalks(name, now) ||
+                _raidBodiesWait.count(name) != 0;
             if (bot->IsAlive())
                 _guildUnreleased.erase(name);
             if (!bot->IsAlive() || bot->GetHealth() != 0)
@@ -63858,6 +63864,7 @@ private:
     {
         OverseerDecisions::RaidRunPhase phase{OverseerDecisions::RaidRunPhase::Idle};
         time_t phaseSince{0};
+        time_t insideFoughtAt{0};  // the last poll that saw a fight inside (#2079)
         std::string keyword;
         std::string head;
         // The group this run converted, by raw guid, so the release disbands
@@ -63926,6 +63933,10 @@ private:
         // the order ended on that, carried across the release like the quorum's.
         time_t triesSpentSince{0};
         bool triesSpentEnded{false};
+        // Wipes since the last boss died (#2079), carried across the release too.
+        OverseerDecisions::RaidBossWipes bossWipes;
+        // The raid these ends and counts belong to; empty while none is ordered.
+        std::string orderedKeyword;
         // Whom this order saw inside without those words, so that an earlier
         // raid's do not count; carried across the release too.
         std::set<std::string> seenWithoutSpentWords;
@@ -64184,6 +64195,11 @@ private:
     // Roster characters whose ghost the raid run-back is walking this poll, so
     // the stuck-revival drive does not revive them at the graveyard instead.
     std::set<std::string> _raidRunBackGhosts;
+    // Raiders lying dead inside whom the raid's healers are expected to raise (#2079),
+    // so neither revival releases them. Named anew each poll (KeepRaidBodies).
+    std::set<std::string> _raidBodiesWait;
+    // Since when each of them has been seen dead inside without a release.
+    std::map<std::string, std::time_t> _raidBodySince;
     // Living raiders the run is walking back to its door this poll (#1753),
     // so the follow drive's catch-up does not write the same aim column.
     std::set<std::string> _raidDoorWalkers;
@@ -65031,6 +65047,43 @@ private:
             if (OverseerDecisions::RaidKeepsGhostFromHealer(goesOn, step.runBack, clearing,
                                                             insideCombat))
                 _raidRunBackGhosts.insert(member->GetName());
+        }
+    }
+
+    // NAME THE BODIES THE HEALERS ARE STILL TO RAISE (RaidBodyWaits, #2079), every
+    // seat's: the family's revival and the guild's both read the list, and a body
+    // either of them releases leaves the fight for a walk round the mountain. A body
+    // released by a wipe is a ghost by now and takes no part here.
+    void KeepRaidBodies(Group* group, OverseerDecisions::RaidDoor const* door,
+                        OverseerDecisions::RaidRunPhase phase, std::time_t foughtAt)
+    {
+        OverseerDecisions::RaidBodyFacts facts;
+        facts.phase = phase;
+        facts.foughtAt = foughtAt;
+        facts.now = std::time(nullptr);
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (member && member->IsInWorld() && member->IsAlive() &&
+                member->GetMapId() == door->insideMapId && IsResurrectorClass(member))
+                facts.livingResurrector = true;
+        }
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* member = ref->GetSource();
+            if (!member)
+                continue;
+            std::string const name = member->GetName();
+            if (!member->IsInWorld() || member->IsAlive() ||
+                member->HasPlayerFlag(PLAYER_FLAGS_GHOST) ||
+                member->GetMapId() != door->insideMapId)
+            {
+                _raidBodySince.erase(name);
+                continue;
+            }
+            facts.diedAt = _raidBodySince.emplace(name, facts.now).first->second;
+            if (OverseerDecisions::RaidBodyWaits(facts))
+                _raidBodiesWait.insert(name);
         }
     }
 
@@ -66213,6 +66266,7 @@ private:
         _raidRunPhaseBySeat.clear();
         _raidRunDoorByMember.clear();
         _raidRunBackGhosts.clear();
+        _raidBodiesWait.clear();
         _raidDoorWalkers.clear();
         _raidCrossers.clear();
         std::set<std::string> ghostsWalked;
@@ -66307,11 +66361,15 @@ private:
                 for (auto const& [name, subgroup] : seats)
                     run.lineUp.insert(name);
             }
-            if (keyword.empty())
+            // The order is gone, or another raid's has taken its place between two
+            // polls (#2079): the new one starts clean, or an end would be its own.
+            if (keyword != run.orderedKeyword)
             {
-                run.quorumEnded = false;  // the order is gone; a new one starts clean
+                run.orderedKeyword = keyword;
+                run.quorumEnded = false;
                 run.triesSpentEnded = false;
                 run.seenWithoutSpentWords.clear();
+                run.bossWipes = OverseerDecisions::RaidBossWipes();
             }
             facts.triesSpentEnded = run.triesSpentEnded;
             facts.seatsTotal = unsigned(seats.size());
@@ -66804,8 +66862,21 @@ private:
                 }
             }
 
+            OverseerDecisions::RaidBossWipesSeen(run.bossWipes, run.bossesDone);
+            facts.wipesSinceBoss = run.bossWipes.count;
+
             OverseerDecisions::RaidRunStep const step =
                 OverseerDecisions::StepRaidRun(run.phase, facts);
+
+            if (OverseerDecisions::RaidBossWipeIsNew(run.phase, step, facts))
+            {
+                ++run.bossWipes.count;
+                LOG_INFO("module.overseer",
+                         "overseer: raid run for family '{}' has wiped {} of {} times with {} "
+                         "bosses dead",
+                         roster.family, run.bossWipes.count,
+                         OverseerDecisions::RAID_BOSS_WIPE_LIMIT, run.bossWipes.bossesDone);
+            }
 
             if (step.shortfall.empty())
                 run.quorumShortSaid.clear();
@@ -66830,8 +66901,8 @@ private:
             {
                 run.triesSpentEnded = true;
                 LOG_WARN("module.overseer",
-                         "overseer: raid run for family '{}' ends the order - {}",
-                         roster.family, RaidTriesSpentWords(group, door, run));
+                         "overseer: raid run for family '{}' ends the order - {} {}",
+                         roster.family, step.why, RaidTriesSpentWords(group, door, run));
             }
 
             if (step.release)
@@ -66857,7 +66928,11 @@ private:
                     bool const quorumEnded = run.quorumEnded;
                     bool const triesSpentEnded = run.triesSpentEnded;
                     std::set<std::string> const seenWithoutSpentWords = run.seenWithoutSpentWords;
+                    OverseerDecisions::RaidBossWipes const bossWipes = run.bossWipes;
+                    std::string const orderedKeyword = run.orderedKeyword;
                     run = RaidRunState();
+                    run.orderedKeyword = orderedKeyword;
+                    run.bossWipes = bossWipes;
                     run.quorumEnded = quorumEnded;
                     run.triesSpentEnded = triesSpentEnded;
                     run.seenWithoutSpentWords = seenWithoutSpentWords;
@@ -67011,7 +67086,12 @@ private:
             }
 
             if (group && group->isRaidGroup())
+            {
                 KeepRaidGhosts(group, door, step, facts.insideCombat);
+                if (facts.insideCombat)
+                    run.insideFoughtAt = std::time(nullptr);
+                KeepRaidBodies(group, door, step.phase, run.insideFoughtAt);
+            }
 
             if (step.runBack && group && group->isRaidGroup() && facts.headStreaming)
             {
