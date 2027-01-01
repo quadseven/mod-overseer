@@ -23375,6 +23375,12 @@ static_assert(RAID_HOLD_COMBAT_CEILING_SECONDS > RAID_HOLD_WAIT_SECONDS,
               "a fight holds HOLD past the ordinary wait, never shorter");
 // Health or mana below this, out of combat, is still resting.
 constexpr unsigned RAID_HOLD_READY_PCT = 80;
+// A RAID DOES NOT CLEAR SHORT AT THE FIRST CHANCE (#2058). Past the ordinary
+// wait, a raid of more than RAID_HOLD_SMALL_RAID with fewer than this share of
+// its members inside and alive goes on waiting for the ones outside and the dead,
+// up to the ceiling above. Resting alone still ends at the ordinary wait.
+constexpr unsigned RAID_HOLD_LEAST_PCT = 80;
+constexpr unsigned RAID_HOLD_SMALL_RAID = 10;
 
 // A WIPE, IN THE DUNGEON BRAIN'S OWN TERMS. mod-dungeon-clear reads a raid as
 // wiped when RaidWipeFractionPct (90) of the members on the map are dead and

@@ -188,6 +188,85 @@ void HoldWaitsForTheRaidButNotForEver()
     Check("armed", waited.armClear);
 }
 
+// A raid that would clear short waits longer (mod-overseer#2058). Five minutes
+// used to end the wait for a raider outside, a corpse and a mage who drinks
+// alike, so a head could pull with half the raid still at the door.
+void AShortRaidWaitsAtTheEntrance()
+{
+    RaidRunFacts facts = InsideReady();
+    facts.inside = 20;
+    facts.insideAlive = 20;
+    facts.livingOutside = 20;
+    facts.heldSeconds = RAID_HOLD_WAIT_SECONDS;
+    RaidRunStep const half = StepRaidRun(RaidRunPhase::Hold, facts);
+    CheckPhase("half the raid outside holds past the wait", half.phase, RaidRunPhase::Hold);
+    Check("unarmed", !half.armClear);
+    Check("the ones outside are walked in meanwhile", half.seatsToDoor && half.knockMembers);
+    Check("and it says whom it waits for",
+          std::string(half.why).find("still outside") != std::string::npos);
+
+    facts.inside = 32;
+    facts.insideAlive = 31;
+    facts.insideDead = 1;
+    CheckPhase("31 of 40 alive inside is short", StepRaidRun(RaidRunPhase::Hold, facts).phase,
+               RaidRunPhase::Hold);
+    facts.insideAlive = 32;
+    facts.insideDead = 0;
+    CheckPhase("32 of 40 is enough", StepRaidRun(RaidRunPhase::Hold, facts).phase,
+               RaidRunPhase::Clear);
+
+    facts = InsideReady();
+    facts.insideAlive = 25;
+    facts.insideDead = 15;
+    facts.heldSeconds = RAID_HOLD_WAIT_SECONDS;
+    RaidRunStep const dead = StepRaidRun(RaidRunPhase::Hold, facts);
+    CheckPhase("all in but fifteen dead is short too", dead.phase, RaidRunPhase::Hold);
+    Check("and it waits for their resurrection",
+          std::string(dead.why).find("resurrected") != std::string::npos);
+
+    // Bounded: a raider who never comes does not hold the others for ever.
+    facts.heldSeconds = RAID_HOLD_COMBAT_CEILING_SECONDS - 1;
+    CheckPhase("just under the ceiling a short raid still holds",
+               StepRaidRun(RaidRunPhase::Hold, facts).phase, RaidRunPhase::Hold);
+    facts.heldSeconds = RAID_HOLD_COMBAT_CEILING_SECONDS;
+    RaidRunStep const past = StepRaidRun(RaidRunPhase::Hold, facts);
+    CheckPhase("at the ceiling it clears", past.phase, RaidRunPhase::Clear);
+    Check("armed", past.armClear);
+    Check("with the words that say the wait ran out",
+          std::string(past.why).find("the wait at the entrance is over") != std::string::npos);
+
+    // Resting alone never holds past the ordinary wait.
+    facts = InsideReady();
+    facts.insideResting = 40;
+    facts.heldSeconds = RAID_HOLD_WAIT_SECONDS;
+    CheckPhase("a raid that only drinks clears after the wait",
+               StepRaidRun(RaidRunPhase::Hold, facts).phase, RaidRunPhase::Clear);
+
+    // An instance with nothing left to fight needs no raid.
+    facts = InsideReady();
+    facts.inside = 20;
+    facts.insideAlive = 20;
+    facts.cleared = true;
+    facts.heldSeconds = RAID_HOLD_WAIT_SECONDS;
+    CheckPhase("a cleared instance does not wait for more",
+               StepRaidRun(RaidRunPhase::Hold, facts).phase, RaidRunPhase::Clear);
+
+    // Five and ten keep their five minutes.
+    for (unsigned const size : {5u, 10u})
+    {
+        facts = InsideReady();
+        facts.inWorld = size;
+        facts.inside = size / 2;
+        facts.insideAlive = size / 2;
+        facts.heldSeconds = RAID_HOLD_WAIT_SECONDS - 1;
+        CheckPhase("a small party waits as before", StepRaidRun(RaidRunPhase::Hold, facts).phase,
+                   RaidRunPhase::Hold);
+        facts.heldSeconds = RAID_HOLD_WAIT_SECONDS;
+        CheckPhase("and goes after five minutes as before",
+                   StepRaidRun(RaidRunPhase::Hold, facts).phase, RaidRunPhase::Clear);
+    }
+}
+
 // A combat flag that never clears must not hold the raid at the entrance for
 // ever (#1759). Before the ceiling a fight holds HOLD exactly as it always has;
 // from the ceiling on, HOLD clears and says the fight outlasted it.
@@ -624,6 +703,7 @@ int main()
     TheNamesAreThePhases();
     HoldSettlesThenClearsAndArmsOnlyThere();
     HoldWaitsForTheRaidButNotForEver();
+    AShortRaidWaitsAtTheEntrance();
     AFightAtTheEntranceHoldsOnlyUntilTheCeiling();
     TheStallLadderRegroupsTwiceThenSkipsAndNeverEnds();
     AWipeIsTheBrainsNinetyPercent();

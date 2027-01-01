@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <string>
 
+using OverseerDecisions::RAID_HOLD_COMBAT_CEILING_SECONDS;
 using OverseerDecisions::RAID_HOLD_SETTLE_SECONDS;
 using OverseerDecisions::RAID_HOLD_WAIT_SECONDS;
 using OverseerDecisions::RaidRunFacts;
@@ -131,9 +132,16 @@ void HoldAndClearWalkThemWithoutAPhaseChange()
     CheckPhase("members still outside hold HOLD", holding.phase, RaidRunPhase::Hold);
     Check("and are walked, not only waited for", holding.seatsToDoor);
 
+    // 30 of 40 are fewer than eight in ten: past the ordinary wait the raid still
+    // holds for them, up to the ceiling (mod-overseer#2058).
     facts.heldSeconds = RAID_HOLD_WAIT_SECONDS;
+    RaidRunStep const shortOfTen = StepRaidRun(RaidRunPhase::Hold, facts);
+    CheckPhase("ten outside hold HOLD past the wait", shortOfTen.phase, RaidRunPhase::Hold);
+    Check("and are still walked", shortOfTen.seatsToDoor);
+
+    facts.heldSeconds = RAID_HOLD_COMBAT_CEILING_SECONDS;
     RaidRunStep const waited = StepRaidRun(RaidRunPhase::Hold, facts);
-    CheckPhase("after the wait the raid clears with whoever is in", waited.phase,
+    CheckPhase("after the ceiling the raid clears with whoever is in", waited.phase,
                RaidRunPhase::Clear);
     Check("and the ones still outside keep walking in", waited.seatsToDoor);
 
