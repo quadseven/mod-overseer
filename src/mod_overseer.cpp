@@ -29205,6 +29205,29 @@ private:
         float wx = want.GetPositionX();
         float wy = want.GetPositionY();
         float wz = want.GetPositionZ();
+
+        // THROUGH THE UPPER SPIRE'S PORTAL (#2058): to the door first, by the search of
+        // 0b below, and from the floor before it on the core's own path, which ends
+        // inside the trigger and short of the aim. 0b would refuse that one.
+        bool spireDoor = want.GetMapId() == bot->GetMapId() &&
+                         OverseerDecisions::SpireDoorSearchServes(
+                             want.GetMapId(), wx, wy, wz, bot->GetPositionX(),
+                             bot->GetPositionY());
+        if (spireDoor && OverseerDecisions::SpirePortalAim(wx, wy, wz))
+        {
+            OverseerDecisions::RaidDoor const* const door = OverseerDecisions::RaidDoorFor("ubrs");
+            if (!door || OverseerDecisions::SpirePortalLastYards(
+                    NavmeshWayYards(bot, door->stageX, door->stageY, door->stageZ),
+                    bot->GetExactDist2d(door->stageX, door->stageY),
+                    bot->GetPositionZ() - door->stageZ))
+                spireDoor = false;
+            else
+            {
+                wx = door->stageX;
+                wy = door->stageY;
+                wz = door->stageZ;
+            }
+        }
         float const span = bot->GetExactDist2d(wx, wy);   // Position.h:170
 
         // THE AIM'S OWN Z IS CORRECTED ONTO THE SURFACE UNDER IT, and only
@@ -29244,9 +29267,7 @@ private:
         // to walk. So they have no turn, and without a step along the way that was
         // found the short step below has it.
         bool halfPathOnly = false;
-        if (want.GetMapId() == bot->GetMapId() &&
-            OverseerDecisions::SpireDoorSearchServes(want.GetMapId(), wx, wy, wz,
-                                                     bot->GetPositionX(), bot->GetPositionY()))
+        if (spireDoor)
         {
             bool coreHasIt = false;
             std::vector<OverseerDecisions::MailWalkPoint> const way =
@@ -65827,6 +65848,73 @@ private:
         coord.crossingSaid = 255;
     }
 
+    // THE LAST STEP, from the staging point onto the trigger: a grounded step or none,
+    // and never past the end of its path. True while it walks.
+    bool StepOntoRaidTrigger(std::string const& family, RaidRunState& run,
+                             OverseerDecisions::RaidDoor const* door, AreaTrigger const* trigger,
+                             Player* member)
+    {
+        std::string const name = member->GetName();
+        if (!SteerableAI(member) || member->IsInCombat())
+            return false;
+        MotionMaster* motion = member->GetMotionMaster();
+        if (member->isMoving() &&
+            motion->GetMotionSlotType(MOTION_SLOT_ACTIVE) == POINT_MOTION_TYPE)
+            return true;
+        WorldPosition const want(door->outsideMapId, trigger->x, trigger->y,
+                                 RaidDoorFloor(member->GetMap(), door, trigger));
+        WorldPosition step;
+        if (!GroundedStep(member, want, step))
+        {
+            if (run.doorStepRefusedSaid.insert(name).second)
+                LOG_WARN("module.overseer",
+                         "overseer: raid run for family '{}' refuses to walk '{}' "
+                         "from the staging point onto areatrigger {}: no grounded "
+                         "step is proved; it stays here and retries",
+                         family, name, door->entryTriggerId);
+            return false;
+        }
+        run.doorStepRefusedSaid.erase(name);
+        // The door's hold lets a raider sit and eat.
+        if (!member->IsStandState())
+            member->SetStandState(UNIT_STAND_STATE_STAND);
+        motion->MovePoint(RAID_RUNBACK_POINT_ID, step.GetPositionX(), step.GetPositionY(),
+                          step.GetPositionZ(), FORCED_MOVEMENT_NONE, 0.f, 0.f,
+                          /*generatePath*/ true, /*forceDestination*/ false);
+        if (run.doorStepSaid.insert(name).second)
+            LOG_INFO("module.overseer",
+                     "overseer: raid run for family '{}' steps '{}' from the "
+                     "staging point onto areatrigger {}, so it is knocked into {}",
+                     family, name, door->entryTriggerId, door->name);
+        return true;
+    }
+
+    // THE RAID GOES IN (#2058). Everybody at the door walks onto the trigger himself, still
+    // under the door's hold: `new rpg` and `follow` stay off, so nothing else moves him, and
+    // the knock takes the head last. The head's aim alone did not do it. Under seven yards
+    // an aimed walk counts as arrived, and the knock takes only who stands on the trigger.
+    void StepRaidThroughDoor(std::string const& family, RaidRunState& run, Group* group,
+                             OverseerDecisions::RaidDoor const* door)
+    {
+        AreaTrigger const* const trigger = sObjectMgr->GetAreaTrigger(door->entryTriggerId);
+        if (!trigger || !group || !group->isRaidGroup())
+            return;
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* const member = ref->GetSource();
+            if (!member || !member->IsInWorld() || !member->IsAlive() ||
+                !AtRaidDoor(member, door) || member->IsInAreaTriggerRadius(trigger))
+                continue;
+            std::string const name = member->GetName();
+            if (run.unseated.count(name) || !HasRaidDoorHold(name))
+                continue;
+            if (!StepOntoRaidTrigger(family, run, door, trigger, member))
+                continue;
+            LetHeldCharacterWalk(name, MAIL_WALK_SWEEP_QUIET_SECONDS);
+            LeaseStayForTheLeg(member, name);
+        }
+    }
+
     // THE RAID'S SEAT WALKS. In ASSEMBLE (#765) every raider in the world is
     // walked to the staging point. Inside the door (`toDoor`, #1753), every
     // living raider off the raid map is walked back the same way, and then
@@ -65988,36 +66076,7 @@ private:
                     run.guildReturnExpiredSaid.erase(name);
                     if (RaidSeatWalkUnderWay(name))
                         EndRaidSeatWalk(name, "the raider reached the staging point");
-                    if (!SteerableAI(member) || member->IsInCombat())
-                        continue;
-                    MotionMaster* motion = member->GetMotionMaster();
-                    if (member->isMoving() &&
-                        motion->GetMotionSlotType(MOTION_SLOT_ACTIVE) == POINT_MOTION_TYPE)
-                        continue;
-                    WorldPosition const want(door->outsideMapId, trigger->x, trigger->y,
-                                             RaidDoorFloor(member->GetMap(), door, trigger));
-                    WorldPosition step;
-                    if (!GroundedStep(member, want, step))
-                    {
-                        if (run.doorStepRefusedSaid.insert(name).second)
-                            LOG_WARN("module.overseer",
-                                     "overseer: raid run for family '{}' refuses to walk '{}' "
-                                     "from the staging point onto areatrigger {}: no grounded "
-                                     "step is proved; it stays here and retries",
-                                     roster.family, name, door->entryTriggerId);
-                        continue;
-                    }
-                    run.doorStepRefusedSaid.erase(name);
-                    motion->MovePoint(RAID_RUNBACK_POINT_ID, step.GetPositionX(),
-                                      step.GetPositionY(), step.GetPositionZ(),
-                                      FORCED_MOVEMENT_NONE, 0.f, 0.f,
-                                      /*generatePath*/ true, /*forceDestination*/ false);
-                    if (run.doorStepSaid.insert(name).second)
-                        LOG_INFO("module.overseer",
-                                 "overseer: raid run for family '{}' steps '{}' from the "
-                                 "staging point onto areatrigger {}, so it is knocked back "
-                                 "into {}",
-                                 roster.family, name, door->entryTriggerId, door->name);
+                    StepOntoRaidTrigger(roster.family, run, door, trigger, member);
                     continue;
                 }
                 // Off-roster guild seats have no overseer_roster travel_npc row,
@@ -66937,6 +66996,19 @@ private:
                 run.runBackWalking = 0;
             }
 
+            // AN ENTRY NOBODY MADE (#2058): his aim through the door ends with it.
+            if (was == RaidRunPhase::Enter && run.phase == RaidRunPhase::Assemble && door)
+            {
+                AreaTrigger const* const trigger = sObjectMgr->GetAreaTrigger(door->entryTriggerId);
+                if (trigger && head)
+                    _travelAims.ReleaseRunAim(
+                        roster.leader,
+                        OverseerDecisions::TravelAimAtPosition(
+                            door->outsideMapId, trigger->x, trigger->y,
+                            RaidDoorFloor(head->GetMap(), door, trigger)),
+                        "nobody crossed");
+            }
+
             // HIS OWN WALK ENDS WITH IT, and is no missed approach: he may be out of the
             // world, so it is asked before the drives that need him.
             if (was == RaidRunPhase::Assemble && run.phase == RaidRunPhase::Restage &&
@@ -67151,6 +67223,9 @@ private:
                                    step.aimSeats || step.seatsToDoor, step.seatsToDoor,
                                    misSavedNow, facts.quorumSeats);
 
+            if (run.phase == RaidRunPhase::Enter)
+                StepRaidThroughDoor(roster.family, run, group, door);
+
             if (step.knockMembers || step.knockHead)
             {
                 AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(door->entryTriggerId);
@@ -67289,7 +67364,10 @@ private:
         namespace D = OverseerDecisions;
         auto const other = HoldsInForce().find(name);
         D::RaidDoorHoldFacts facts;
-        facts.assembling = run.phase == D::RaidRunPhase::Assemble;
+        // And through ENTER (#2058): let go there, a raider picked a walk of its own in the
+        // seconds before the raid's, and the head led everybody off the door.
+        facts.assembling =
+            run.phase == D::RaidRunPhase::Assemble || run.phase == D::RaidRunPhase::Enter;
         facts.playedByAPerson = D::PlayedByAPerson(
             GET_PLAYERBOT_AI(member) != nullptr, ClientAttached(member), OnRoster(name));
         facts.atDoor = member->GetMapId() == door.outsideMapId &&
@@ -67314,7 +67392,8 @@ private:
         for (auto const& [family, run] : _raidRuns)
         {
             D::RaidDoor const* const door = D::RaidDoorFor(run.keyword);
-            if (run.phase != D::RaidRunPhase::Assemble || !door)
+            bool const entering = run.phase == D::RaidRunPhase::Enter;
+            if ((run.phase != D::RaidRunPhase::Assemble && !entering) || !door)
                 continue;
             Group* const group = RaidGroupOf(run);
             if (!group)
@@ -67330,7 +67409,9 @@ private:
                 if (step == D::RaidDoorHold::LetGo)
                     continue;
                 keep.insert(name);
-                if (step == D::RaidDoorHold::Hold)
+                // Asserting it again stops the raider, and in ENTER it is on its last step
+                // (StepRaidThroughDoor).
+                if (step == D::RaidDoorHold::Hold && !(entering && HasRaidDoorHold(name)))
                     HoldAtRaidDoor(family, door->name, member, name);
             }
         }
@@ -96582,7 +96663,9 @@ private:
         PlayerbotAI* const botAI = GET_PLAYERBOT_AI(who);
         auto& holds = HoldsInForce();
         auto const hold = holds.find(name);
-        if (!botAI || hold == holds.end() || hold->second.verb != MAIL_WALK_HOLD_VERB ||
+        if (!botAI || hold == holds.end() ||
+            (hold->second.verb != MAIL_WALK_HOLD_VERB &&
+             hold->second.verb != RAID_DOOR_HOLD_VERB) ||
             hold->second.legLease.stay)
             return;
         OverseerDecisions::WalkLegLease const lease = OverseerDecisions::LeaseForWalkLeg(

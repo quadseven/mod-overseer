@@ -140,6 +140,9 @@ std::vector<OverseerDecisions::MailWalkPoint> SpireDoorWay(Player *, float,
   coreHasIt = false;
   return doorWay;
 }
+// The length of the core's whole path to the staging point, negative for none.
+float yardsToDoor = -1.f;
+float NavmeshWayYards(Player *, float, float, float) { return yardsToDoor; }
 bool WalkwayHeldStep(Player *,
                      std::vector<OverseerDecisions::MailWalkPoint> const &way,
                      float &, OverseerDecisions::FirstLegPick &pick,
@@ -223,6 +226,29 @@ int main() {
   check("farther out than the search serves, the older rule stands",
         GroundedStep(&seat, spireDoor, step) && step.x == spireDoor.x);
   ledgeBesideDoor = false;
+  // #2058: through the portal. No way arrives there, so none is found for it.
+  WorldPosition const portal(0, -7518.19f, -1239.13f, 286.7f);
+  doorWay.clear();
+  seat.x = spireDoor.x;
+  seat.y = spireDoor.y;
+  seat.z = spireDoor.z;
+  check("from the staging point itself the step goes onto the portal",
+        GroundedStep(&seat, portal, step) && step.x == portal.x &&
+            step.y == portal.y);
+  seat.x = -7560.f;
+  seat.y = -1238.f;
+  yardsToDoor = 42.f;
+  check("and from the floor before the door",
+        GroundedStep(&seat, portal, step) && step.x == portal.x);
+  seat.z = 250.f;
+  yardsToDoor = 225.f;
+  doorWay = {{-7560, -1238, 250}, {-7575, -1260, 265}, {-7524.7f, -1228.4f, 287}};
+  doorStepHolds = true;
+  check("from the ramp under it the walk goes to the door first",
+        GroundedStep(&seat, portal, step) && step.x == -7575);
+  doorWay.clear();
+  check("and without a way to the door nowhere",
+        !GroundedStep(&seat, portal, step));
   auto shape = TriggerShapeOf(door);
   bool const inside = OverseerDecisions::InsideAreaTrigger(
       shape, 2593.94f, 1119.2f, 50.6439f, 0.f);
