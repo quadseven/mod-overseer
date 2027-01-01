@@ -179,13 +179,16 @@ run_decisions() {
       # tests/WindowContaminationTest.cpp predates the test_*.cpp naming and
       # keeps its old name, so the loop names it by hand; anything matching the
       # glob needs no line here.
-      test_sources=(tests/test_*.cpp tests/WindowContaminationTest.cpp)
+      local test_src
+      for test_src in tests/test_*.cpp tests/WindowContaminationTest.cpp; do
+        test_sources+=("$test_src")
+      done
     fi
 
     echo "== decisions: compile and run"
     local found="${#test_sources[@]}"
     test "$found" -gt 0 || { echo "no tests/test_*.cpp found" >&2; return 1; }
-    local test_src name
+    local name
     for test_src in "${test_sources[@]}"; do
       name="$(basename "$test_src" .cpp)"
       echo "-- $test_src"
