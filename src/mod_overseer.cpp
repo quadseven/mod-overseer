@@ -2220,6 +2220,13 @@ constexpr float TRAVEL_GROUND_UPHILL_YARDS = 50.0f;
 // over the head and under any beam a character can walk below.
 constexpr float TRAVEL_MESH_HEADROOM_YARDS = 1.0f;
 
+// How far over the way a stride of a walkway step may find the floor before it is looked
+// for again from the way's own height (#2000). Under TRAVEL_GROUND_SNAP_YARDS, for where
+// the way goes round the end of a wall the look from above lands on the wall's top: 4.9
+// yards over the road there, which passed for the floor, and the line of sight to a
+// walker up there runs into the wall. Every step past that corner was refused.
+constexpr float WALKWAY_STRIDE_LOOK_AGAIN_YARDS = 2.0f;
+
 // How much of the remaining distance an ANGLED probe walks. Six tenths because
 // the widest bearing kept (sixty degrees) then lands
 // sqrt(1 + 0.36 - 0.6) = 0.87 of the way, comfortably inside the
@@ -9918,6 +9925,7 @@ public:
             // follows its seat rather than playerbots' random pick.
             ReloadRaidSpecTargets();
             ReloadFlightFenceSeats();
+            ReloadMusteringFamilies();
             // And the item story book (#567), for the roster's reason: a guild
             // member's equip is recorded only for an item the book knows, so
             // an empty book after a restart would drop the equip that finishes
@@ -9963,6 +9971,7 @@ public:
             _raidSpecTimer = 0;
             ReloadRaidSpecTargets();
             ReloadFlightFenceSeats();
+            ReloadMusteringFamilies();
         }
         // Said even at zero, so a quiet ten minutes reads as quiet rather
         // than as a hook that never ran.
@@ -9995,6 +10004,8 @@ public:
             KeepRoamersGrounded();
             // And a guild's raid seat, which no errand holds (#2053).
             KeepRaidSeatsOffUnissuedFlights();
+            // And the family itself, while its raid gathers (wow-overseer#4874).
+            KeepRaidFamiliesWaiting();
             CarryStandingFlights();
         }
         if (_partyTimer >= PARTY_POLL_MS)
@@ -16496,6 +16507,11 @@ private:
             }
             return;
         }
+        // Nor while Molten Core gathers the family's seats: the job is still the old
+        // one then, and a quest is a far aim (wow-overseer#4874). As long as the wait
+        // lasts and no longer.
+        if (_raidWaiters.count(leaderName))
+            return;
         if (!leaderName.empty())
             _questCampaignWaitSaid.erase(leaderName);
         // Everybody present and steerable this tick. Resolved once here and
@@ -26138,7 +26154,8 @@ private:
             return false;
         float const span = std::hypot(to.x - from.x, to.y - from.y);
         OverseerDecisions::FootingWalkMesh const mesh{to.z, TRAVEL_MESH_HEADROOM_YARDS,
-                                                      TRAVEL_GROUND_SNAP_YARDS};
+                                                      TRAVEL_GROUND_SNAP_YARDS,
+                                                      WALKWAY_STRIDE_LOOK_AGAIN_YARDS};
         OverseerDecisions::FootingWalkResult const walked = OverseerDecisions::WalkFooting(
             from.x, from.y, from.z, to.x, to.y,
             {std::max(span * 0.75f, 0.1f), TRAVEL_GROUND_DROP_YARDS,
@@ -59726,6 +59743,8 @@ private:
         std::atomic<bool> errandOnWalkway{false};
         // An idle raid seat (KeepRaidSeatsOffUnissuedFlights, #2053).
         std::atomic<bool> seat{false};
+        // A family member whose raid gathers (KeepRaidFamiliesWaiting).
+        std::atomic<bool> waits{false};
     };
 
     // One plus the timestamp of the RPG status `ai` carries now.
@@ -59742,7 +59761,8 @@ private:
             bool const crossing = _gate->active;
             bool const errand = _gate->errand;
             bool const seat = _gate->seat;
-            if (!action || (!crossing && !errand && !seat))
+            bool const waits = _gate->waits;
+            if (!action || (!crossing && !errand && !seat && !waits))
                 return true;
             using Tick = OverseerDecisions::CrossingRpgAction;
             Tick tick = Tick::Other;
@@ -59755,6 +59775,8 @@ private:
             if (OverseerDecisions::CrossingAllowsRpgAction(crossing, tick,
                                                            _gate->issued == stamp) &&
                 OverseerDecisions::RaidSeatAllowsRpgAction(seat, tick,
+                                                           _gate->issued == stamp || _gate->errandIssued == stamp) &&
+                OverseerDecisions::RaidWaitAllowsRpgAction(waits, crossing || errand, tick,
                                                            _gate->issued == stamp || _gate->errandIssued == stamp) &&
                 OverseerDecisions::ErrandAllowsRpgAction(errand, tick,
                                                          _gate->errandIssued == stamp,
@@ -59898,6 +59920,134 @@ private:
                 gate->seat = false;
         }
         _fencedSeats.swap(fenced);
+    }
+
+    // The families whose Molten Core order gathers its seats before the raid job is
+    // written, re-read each minute from the bridge's memo of that muster, and the
+    // members kept waiting now. World thread only.
+    std::set<std::string> _musteringMembers;
+    std::set<std::string> _raidWaiters;
+    // How long each member has waited under its order. In memory: a restart begins it
+    // again.
+    std::map<std::string, OverseerDecisions::RaidWaitClock> _raidWaitClocks;
+    SchemaColumns _musterMemoColumns{SchemaColumns::Unknown};
+
+    // The memo alone could outlive an order taken off the queue, so the order must
+    // still stand there. A failed read keeps the names read last.
+    void ReloadMusteringFamilies()
+    {
+        if (_musterMemoColumns != SchemaColumns::Present)
+        {
+            if (!SchemaHasColumns("overseer_bridge_memo", "'kind','subject','expires'", 3) ||
+                !SchemaHasColumns("overseer_dungeon_queue", "'id','family','status'", 3))
+                return;
+            _musterMemoColumns = SchemaColumns::Present;
+        }
+        QueryResult rows = CharacterDatabase.Query(
+            "SELECT r.name FROM (SELECT 1) AS _sentinel LEFT JOIN "
+            "(overseer_bridge_memo m JOIN overseer_dungeon_queue q "
+            "ON m.kind = 'raid_muster_start' AND m.expires > UNIX_TIMESTAMP() "
+            "AND m.subject = CONCAT(q.family, ':', q.id) COLLATE utf8mb4_unicode_ci "
+            "AND q.status IN ('queued', 'active') "
+            "JOIN overseer_roster r ON r.enabled = 1 "
+            "AND r.family = q.family COLLATE utf8mb4_unicode_ci) ON 1=1");
+        if (!rows)
+            return;
+        std::set<std::string> names;
+        do
+        {
+            Field* const row = rows->Fetch();
+            if (!row[0].IsNull())
+                names.insert(row[0].Get<std::string>());
+        } while (rows->NextRow());
+        _musteringMembers.swap(names);
+    }
+
+    // A status that walks a character to a far place upstream chose.
+    static bool IsFarRpgStatus(NewRpgStatus status)
+    {
+        return status == RPG_GO_GRIND || status == RPG_GO_CAMP || status == RPG_DO_QUEST ||
+               status == RPG_DO_GATHER || status == RPG_OUTDOOR_PVP;
+    }
+
+    // A FAMILY WHOSE RAID GATHERS GOES NOWHERE ON ITS OWN (wow-overseer#4874,
+    // OverseerDecisions::RaidWaitAllowsRpgAction). Kept in the bot's own engine and
+    // not by taking `new rpg` off, so the end of a hold that gives it back opens
+    // nothing, and a group the core owns is covered too. A member in the air lands
+    // where it was going and stays there. The phase book by member holds the family
+    // alone; a guild's seat walks to the door as before.
+    void KeepRaidFamiliesWaiting()
+    {
+        using OverseerDecisions::RaidRunPhase;
+        std::int64_t const now = std::time(nullptr);
+        std::set<std::string> ordered = _musteringMembers;
+        for (auto const& [name, door] : _raidRunDoorByMember)
+            if (door)
+                ordered.insert(name);
+        std::map<std::string, OverseerDecisions::RaidWaitClock> clocks;
+        std::set<std::string> waiting;
+        for (std::string const& name : ordered)
+        {
+            auto const door = _raidRunDoorByMember.find(name);
+            auto const book = _raidRunPhaseByMember.find(name);
+            RaidRunPhase const phase =
+                book == _raidRunPhaseByMember.end() ? RaidRunPhase::Idle : book->second;
+            bool const gathers =
+                _musteringMembers.count(name) != 0 || OverseerDecisions::RaidGathers(phase);
+            auto const was = _raidWaitClocks.find(name);
+            OverseerDecisions::RaidWaitClock const clock = OverseerDecisions::RaidWaitNext(
+                was == _raidWaitClocks.end() ? OverseerDecisions::RaidWaitClock() : was->second,
+                door != _raidRunDoorByMember.end() && door->second ? door->second->keyword
+                                                                   : "muster",
+                gathers, phase == RaidRunPhase::Hold || phase == RaidRunPhase::Clear, now);
+            clocks[name] = clock;
+            if (!gathers || OverseerDecisions::RaidWaitIsOver(clock, now))
+                continue;
+            Player* const bot = ObjectAccessor::FindPlayerByName(name);
+            PlayerbotAI* const ai = SteerableAI(bot);
+            if (!ai || !bot->IsInWorld())
+                continue;
+            // A flight of this module's that began without a gate left no stamp on
+            // it, so its member gets one after the landing.
+            auto const slot = _crossingFlightGates.find(name);
+            bool const hasGate = slot != _crossingFlightGates.end() && !slot->second.expired();
+            if (!hasGate && ai->rpgInfo.GetStatus() == RPG_TRAVEL_FLIGHT &&
+                (_travelAims.HoldsIssuedFlight(name) || _flightLoans.count(name) ||
+                 _farFlightLoans.count(name)))
+                continue;
+            auto const gate = FlightGateFor(name, ai);
+            if (!gate)
+                continue;
+            gate->waits = true;
+            waiting.insert(name);
+            bool const onErrand = !_travelAims.TargetFor(name).empty() || IsEscorted(name) ||
+                                  HuntsNow(name) || InAGuildRun(name);
+            if (OverseerDecisions::RaidWaitCallsOff(onErrand,
+                                                    IsFarRpgStatus(ai->rpgInfo.GetStatus())))
+                ai->rpgInfo.ChangeToIdle();  // NewRpgInfo.h:110
+            if (!_raidWaiters.count(name))
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' waits for its raid - it takes no flight and no far "
+                         "aim of its own until the raid goes in, for 90 minutes at most (#4874)",
+                         name);
+        }
+        for (std::string const& name : _raidWaiters)
+        {
+            if (waiting.count(name))
+                continue;
+            auto const slot = _crossingFlightGates.find(name);
+            if (slot != _crossingFlightGates.end())
+                if (auto const gate = slot->second.lock())
+                    gate->waits = false;
+            auto const clock = clocks.find(name);
+            LOG_INFO("module.overseer", "overseer: '{}' waits for its raid no longer - {} (#4874)",
+                     name,
+                     clock != clocks.end() && OverseerDecisions::RaidWaitIsOver(clock->second, now)
+                         ? "90 minutes are over and the raid has not gone in"
+                         : "the raid no longer gathers, or the member is out of the world");
+        }
+        _raidWaitClocks.swap(clocks);
+        _raidWaiters.swap(waiting);
     }
 
     // Cleared at issue, not on the next poll: the flight master may be a step away.

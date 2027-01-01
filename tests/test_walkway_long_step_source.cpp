@@ -105,6 +105,12 @@ int main()
               Has(stride, "map->isInLineOfSight(from.x, from.y, from.z + eye, to.x, to.y, floor + eye,") &&
               Has(stride, "LINEOFSIGHT_ALL_CHECKS") &&
               Has(stride, "SurfaceAt(bot, x, y, look, out, &lethal)"));
+    Check("a stride alone looks for the floor again from two yards over the way",
+          Has(stride, "TRAVEL_GROUND_SNAP_YARDS,\n") &&
+              Has(stride, "WALKWAY_STRIDE_LOOK_AGAIN_YARDS};") &&
+              Has(source, "constexpr float WALKWAY_STRIDE_LOOK_AGAIN_YARDS = 2.0f;") &&
+              source.find("WALKWAY_STRIDE_LOOK_AGAIN_YARDS};") ==
+                  source.rfind("WALKWAY_STRIDE_LOOK_AGAIN_YARDS};"));
     Check("the eight-yard step is no longer the only length",
           !Has(leg, "points, W::STEP_YARDS, TRAVEL_FIRST_LEG_STRIDE_YARDS"));
 
