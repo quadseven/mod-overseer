@@ -218,7 +218,7 @@ bool HoldsAlong(std::vector<MailWalkPoint> const& way, std::vector<Edge> const& 
     float footing = 0.f;
     bool const holds = OverseerDecisions::WalkwayStepHoldsAlong(
         way, W::STEP_YARDS, to, roundBends, footing,
-        [&](MailWalkPoint const& a, MailWalkPoint const& b, float& floor)
+        [&](MailWalkPoint const& a, MailWalkPoint const& b, bool, float& floor)
         {
             if (longest)
                 *longest = std::fmax(*longest, Planar(a.x, a.y, b.x, b.y));
@@ -321,7 +321,7 @@ void StepRoundAPost()
     Check("each stride starts on the floor the last one found",
           OverseerDecisions::WalkwayStepHoldsAlong(
               {{0.f, 0.f, 10.f}, {8.f, 0.f, 10.f}}, 8.f, {8.f, 0.f, 10.f}, false, footing,
-              [&](MailWalkPoint const& a, MailWalkPoint const& b, float& floor)
+              [&](MailWalkPoint const& a, MailWalkPoint const& b, bool, float& floor)
               {
                   highest = std::fmax(highest, a.z);
                   floor = b.x > 1.f && b.x < 7.f ? 11.5f : 10.f;
@@ -331,7 +331,7 @@ void StepRoundAPost()
     Check("no way holds no step",
           !OverseerDecisions::WalkwayStepHoldsAlong(
               {{0.f, 0.f, 0.f}}, 8.f, {8.f, 0.f, 0.f}, true, footing,
-              [](MailWalkPoint const&, MailWalkPoint const&, float&) { return true; }));
+              [](MailWalkPoint const&, MailWalkPoint const&, bool, float&) { return true; }));
 }
 
 // A refused step says which question refused it (#2000).
@@ -475,20 +475,108 @@ void BesideAWall()
     auto const stair = StrideBesideAWall(250.f, NO_FLOOR, 2.f);
     Check("a floor over the way with none below stays the floor",
           stair.holds && stair.footing == 250.f);
-    auto const deeper = StrideBesideAWall(249.f, 242.f, 2.f);
+    // 249.4 lies just over where the second look starts, so that look finds the lower one.
+    auto const deeper = StrideBesideAWall(249.4f, 242.f, 2.f);
     Check("a floor below that lies further from the way is not taken",
-          deeper.holds && deeper.footing == 249.f);
+          deeper.holds && deeper.footing == 249.4f);
     auto const low = StrideBesideAWall(248.1f, 246.2f, 2.f);
     Check("a floor 1.9 yards over the way is not asked again",
           low.holds && low.footing == 248.1f);
     Check("lava on the way under it is refused",
           !StrideBesideAWall(251.1f, 246.2f, 2.f, /*lavaUnder=*/true).holds);
 }
+
+// THE TIP OF A HOLE THE WAY CUTS OVER (#2000). Before Lothos the line of a stride runs
+// over a hole's tip about a yard wide, and the floor is whole half a yard beside it. The
+// stride goes along x, so its left is a greater y. `left` and `right` are the floors
+// beside the hole, NO_FLOOR for none; twelve yards down lies lava, or with `nothing` no
+// surface at all.
+OverseerDecisions::FootingWalkResult StrideOverATip(float left, float right, float beside,
+                                                    bool lavaBeside = false, bool nothing = false)
+{
+    OverseerDecisions::FootingWalkMesh const mesh{183.f, 1.f, 5.f, 2.f, beside, 2.f};
+    return OverseerDecisions::WalkFooting(
+        0.f, 0.f, 183.f, 2.f, 0.f, {1.5f, 10.f, 50.f, 8.f},
+        [&](float x, float y, float from, float& out, bool& lethal)
+        {
+            lethal = false;
+            bool const overTheHole = x > 0.5f && x < 1.5f;
+            float const floor = !overTheHole ? 183.f : y > 0.3f ? left : y < -0.3f ? right
+                                                                                 : NO_FLOOR;
+            if (floor != NO_FLOOR && floor <= from + 2.f)
+            {
+                out = floor;
+                lethal = lavaBeside && overTheHole;
+                return true;
+            }
+            out = 171.f;
+            lethal = true;
+            return !nothing;
+        },
+        &mesh);
+}
+
+// A step of `yards` along x in strides, over a hole from x 3.5 to 4.5 with whole floor to
+// its left and lava below, asked as WalkwayHeldStep asks its strides. With `moreLava` the
+// floor behind the hole is lava six yards down.
+bool StepOverATip(float yards, bool saysWhereItEnds = true, bool moreLava = false)
+{
+    float footing = 0.f;
+    MailWalkPoint const to{yards, 0.f, 183.f};
+    return OverseerDecisions::WalkwayStepHoldsAlong(
+        {{0.f, 0.f, 183.f}, to}, yards, to, false, footing,
+        [&](MailWalkPoint const& a, MailWalkPoint const& b, bool last, float& floor)
+        {
+            OverseerDecisions::FootingWalkMesh const mesh{
+                b.z, 1.f, 5.f, 2.f, 0.5f, 2.f, saysWhereItEnds && last};
+            auto const walked = OverseerDecisions::WalkFooting(
+                a.x, a.y, a.z, b.x, b.y, {(b.x - a.x) * 0.75f, 10.f, 50.f, 8.f},
+                [&](float x, float y, float, float& out, bool& lethal)
+                {
+                    bool const more = moreLava && x > 4.7f && x < 5.2f;
+                    lethal = more || (x > 3.5f && x < 4.5f && y < 0.3f);
+                    out = more ? 177.f : lethal ? 171.f : 183.f;
+                    return true;
+                },
+                &mesh);
+            floor = walked.footing;
+            return walked.holds;
+        });
+}
+
+void OverATip()
+{
+    // Eight yards go in strides of 1.6, the third over the hole with its middle. 7.9 go
+    // in strides of 1.975, and the second ends over the hole itself.
+    Check("a step passes the hole", StepOverATip(8.f));
+    Check("and where one of its strides ends over the hole", StepOverATip(7.9f));
+    Check("but not on through lava behind it", !StepOverATip(7.9f, true, /*moreLava=*/true));
+    Check("a step never ends over the hole", !StepOverATip(4.f) && !StepOverATip(3.9f));
+    Check("which is what the last stride is told for", StepOverATip(4.f, false));
+    Check("the line over the tip is refused without the look beside",
+          !StrideOverATip(183.f, NO_FLOOR, 0.f).holds);
+    auto const left = StrideOverATip(183.f, NO_FLOOR, 0.5f);
+    Check("a floor half a yard to the left holds it", left.holds && left.footing == 183.f);
+    Check("and one to the right", StrideOverATip(NO_FLOOR, 183.f, 0.5f).holds);
+    Check("also where nothing at all lies below",
+          StrideOverATip(183.f, NO_FLOOR, 0.5f, false, true).holds);
+    Check("no floor on either side refuses", !StrideOverATip(NO_FLOOR, NO_FLOOR, 0.5f).holds);
+    Check("nor with nothing below",
+          !StrideOverATip(NO_FLOOR, NO_FLOOR, 0.5f, false, true).holds);
+    Check("lava beside refuses",
+          !StrideOverATip(183.f, 183.f, 0.5f, /*lavaBeside=*/true).holds);
+    Check("a floor beside three yards lower refuses", !StrideOverATip(180.f, 180.f, 0.5f).holds);
+    Check("the hole lies beside the first sliver",
+          OverseerDecisions::NearAWalkwaySeam(-7538.6f, -1071.3f, 183.f));
+    Check("the wall's corner does not",
+          !OverseerDecisions::NearAWalkwaySeam(-7573.5f, -1124.7f, 246.2f));
+}
 }
 
 int main()
 {
     BesideAWall();
+    OverATip();
     StepLength();
     AStepThatIsWalked();
     StepRoundAPost();

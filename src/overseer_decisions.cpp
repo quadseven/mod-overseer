@@ -32970,7 +32970,7 @@ char const* WalkwayCorridorRefusal(bool failed, bool outOfNodes, bool bufferTooS
     return "no corridor on admitted ground reaches the target from here";
 }
 
-static bool NearAWalkwaySeam(float x, float y, float z)
+bool NearAWalkwaySeam(float x, float y, float z)
 {
     namespace W = MoltenCoreWalkway;
     for (unsigned i = 0; i < W::SEAM_COUNT; ++i)

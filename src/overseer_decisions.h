@@ -2497,6 +2497,15 @@ struct FootingWalkMesh
     float headroomYards;
     float agreeYards;
     float lookAgainYards = 0.f;   // 0: agreeYards
+    // A WALKER HAS A WIDTH. Where a look finds no floor, or one more than `agreeYards`
+    // under the way, it is looked for this far to the left and to the right of the line;
+    // a floor there within `besideAgreeYards` of the way that is no lethal liquid counts.
+    // 0: never. For the tip of a hole the way cuts over. Such a place may be passed and
+    // never be where a step ends, for the walker would stand over the hole: with
+    // `stepEnds` the last sample is not asked beside the line.
+    float besideYards = 0.f;
+    float besideAgreeYards = 0.f;
+    bool stepEnds = false;
 };
 struct FootingWalkResult
 {
@@ -2518,6 +2527,10 @@ FootingWalkResult WalkFooting(float fromX, float fromY, float fromZ, float toX, 
     bool feetLethal = false;
     float feetSurface = 0.f;
     surface(fromX, fromY, r.footing + limit.dropYards, feetSurface, feetLethal);
+    // A stride that starts over the tip of a hole (`besideYards`) does not stand in the
+    // liquid far below it, so it may not wade on through more.
+    if (mesh && mesh->besideYards > 0.f && feetSurface < fromZ - mesh->agreeYards)
+        feetLethal = false;
     if (span < limit.sampleYards)
     {
         // One stride, with nothing between to fall into, but it can still LAND
@@ -2546,11 +2559,34 @@ FootingWalkResult WalkFooting(float fromX, float fromY, float fromZ, float toX, 
         bool strideLethal = false;
         float const sampleX = fromX + dx * t;
         float const sampleY = fromY + dy * t;
-        if (!surface(sampleX, sampleY, r.footing + limit.dropYards, next, strideLethal))
+        bool const found =
+            surface(sampleX, sampleY, r.footing + limit.dropYards, next, strideLethal) ||
+            surface(sampleX, sampleY, r.footing + limit.uphillYards, next, strideLethal);
+        if (mesh && mesh->besideYards > 0.f && !(mesh->stepEnds && i == samples))
         {
-            if (!surface(sampleX, sampleY, r.footing + limit.uphillYards, next, strideLethal))
-                return r;
+            float const wayZ = fromZ + (mesh->toZ - fromZ) * t;
+            if (!found || next < wayZ - mesh->agreeYards)
+            {
+                bool heldBeside = false;
+                for (float const side : {mesh->besideYards, -mesh->besideYards})
+                {
+                    float beside = 0.f;
+                    bool besideLethal = false;
+                    if (!surface(sampleX - dy / span * side, sampleY + dx / span * side,
+                                 wayZ + mesh->headroomYards, beside, besideLethal) ||
+                        besideLethal || std::fabs(beside - wayZ) > mesh->besideAgreeYards)
+                        continue;
+                    next = beside;
+                    strideLethal = false;
+                    heldBeside = true;
+                    break;
+                }
+                if (!found && !heldBeside)
+                    return r;
+            }
         }
+        else if (!found)
+            return r;
         if (mesh)
         {
             float const meshZ = fromZ + (mesh->toZ - fromZ) * t;
@@ -36102,8 +36138,9 @@ bool WalkwayStepHasPhysicalSupport(bool groundHolds, bool clearPath, float navme
 // stopped at such a place; asked like this, none.
 //
 // `points` is the way from the feet, `to` the end the step was picked at `stepYards`
-// along it. `stride(from, to, footing)` says whether ground and line hold between two
-// places and gives the floor under the second.
+// along it. `stride(from, to, last, footing)` says whether ground and line hold between
+// two places and gives the floor under the second; `last` is true where that is the
+// step's own end.
 constexpr float WALKWAY_STRIDE_YARDS = 2.f;
 template <class StrideFn>
 bool WalkwayStepHoldsAlong(std::vector<MailWalkPoint> const& points, float stepYards,
@@ -36135,7 +36172,8 @@ bool WalkwayStepHoldsAlong(std::vector<MailWalkPoint> const& points, float stepY
             MailWalkPoint next{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
                                a.z + (b.z - a.z) * t};
             float floor = next.z;
-            if (!stride(at, next, floor))
+            bool const last = i + 1 == corners.size() && k == strides;
+            if (!stride(at, next, last, floor))
                 return false;
             next.z = floor;
             at = next;
@@ -36164,6 +36202,10 @@ bool WalkwayRouteArrives(float endX, float endY, float endZ, float aimX, float a
 // from the feet would pass a corner by more than STRAIGHT_CUT_YARDS, but never
 // below STEP_YARDS.
 float WalkwayStepYards(std::vector<MailWalkPoint> const& points);
+
+// Is this place beside one of the two slivers, within SEAM_GUARD_YARDS in the plane and
+// SEAM_GUARD_HEIGHT_YARDS in height?
+bool NearAWalkwaySeam(float x, float y, float z);
 
 // THE SAME STEP, LONG ENOUGH TO BE WALKED (#2000). A living walker counts a place
 // within the game's interaction distance and its own reach, 5.5 and 1.5 yards, as

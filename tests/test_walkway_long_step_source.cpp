@@ -107,10 +107,16 @@ int main()
               Has(stride, "SurfaceAt(bot, x, y, look, out, &lethal)"));
     Check("a stride alone looks for the floor again from two yards over the way",
           Has(stride, "TRAVEL_GROUND_SNAP_YARDS,\n") &&
-              Has(stride, "WALKWAY_STRIDE_LOOK_AGAIN_YARDS};") &&
+              Has(stride, "WALKWAY_STRIDE_LOOK_AGAIN_YARDS,") &&
               Has(source, "constexpr float WALKWAY_STRIDE_LOOK_AGAIN_YARDS = 2.0f;") &&
-              source.find("WALKWAY_STRIDE_LOOK_AGAIN_YARDS};") ==
-                  source.rfind("WALKWAY_STRIDE_LOOK_AGAIN_YARDS};"));
+              source.find("WALKWAY_STRIDE_LOOK_AGAIN_YARDS,") ==
+                  source.rfind("WALKWAY_STRIDE_LOOK_AGAIN_YARDS,"));
+    std::string const beside = Between(stride, "NearAWalkwaySeam(", "};");
+    Check("a stride alone looks for a floor beside its line, and beside a sliver only",
+          Has(beside, "to.x, to.y, to.z)") && Has(beside, "? WALKWAY_STRIDE_BESIDE_YARDS") &&
+              Has(beside, ": 0.f,") && Has(beside, "WALKWAY_STRIDE_BESIDE_AGREE_YARDS,") && Has(beside, "last") &&
+              source.find("? WALKWAY_STRIDE_BESIDE_YARDS") ==
+                  source.rfind("? WALKWAY_STRIDE_BESIDE_YARDS"));
     Check("the eight-yard step is no longer the only length",
           !Has(leg, "points, W::STEP_YARDS, TRAVEL_FIRST_LEG_STRIDE_YARDS"));
 
