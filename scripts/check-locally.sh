@@ -168,7 +168,7 @@ run_decisions() {
         --tests-dir tests \
         --shard "$shard_index" \
         --count "$shard_count" \
-        --costs scripts/decisions_shard_costs.tsv > "$shard_file" || return 1
+        --costs scripts/decisions_shard_costs.json > "$shard_file" || return 1
       mapfile -t test_sources < "$shard_file"
       test "${#test_sources[@]}" -gt 0 || {
         echo "decisions shard $shard_index/$shard_count has no test" >&2

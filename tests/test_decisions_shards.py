@@ -91,6 +91,34 @@ class DecisionsShardsTest(unittest.TestCase):
             self.assertNotEqual(0, result.returncode, result.stdout)
             self.assertIn("empty", result.stderr)
 
+    def test_check_locally_uses_the_json_costs_and_missing_costs_are_refused(self):
+        script = (ROOT / "scripts" / "check-locally.sh").read_text()
+        self.assertIn("--costs scripts/decisions_shard_costs.json", script)
+        self.assertNotIn("decisions_shard_costs.tsv", script)
+        self.assertTrue(COSTS.is_file())
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing.json"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(SHARDS_PY),
+                    "--tests-dir",
+                    str(ROOT / "tests"),
+                    "--shard",
+                    "1",
+                    "--count",
+                    "4",
+                    "--costs",
+                    str(missing),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertNotEqual(0, result.returncode, result.stdout)
+            self.assertIn("costs file not found", result.stderr)
+
     def test_invalid_shard_number_is_refused(self):
         result = subprocess.run(
             [

@@ -37,8 +37,10 @@ def discover_tests(tests_dir: Path) -> list[str]:
 
 def load_costs(path: Path | None) -> dict[str, float]:
     costs: dict[str, float] = {}
-    if path is None or not path.is_file():
+    if path is None:
         return costs
+    if not path.is_file():
+        raise ValueError(f"costs file not found: {path}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
