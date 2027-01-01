@@ -4,7 +4,7 @@
 The test list is read from the tests folder at run time, never stored here:
 every tests/test_*.cpp file plus the legacy tests/WindowContaminationTest.cpp
 is eligible. Weights come from measured wall seconds in the most recent green
-main run (scripts/decisions_shard_costs.tsv); a test missing from the table,
+main run (scripts/decisions_shard_costs.json); a test missing from the table,
 such as one added by a new pull request, still gets a shard with the median
 weight so nothing is dropped.
 
@@ -16,6 +16,7 @@ so a wrong count or an empty folder is red rather than a silent pass.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sys
 
@@ -38,17 +39,17 @@ def load_costs(path: Path | None) -> dict[str, float]:
     costs: dict[str, float] = {}
     if path is None or not path.is_file():
         return costs
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        if len(parts) != 2:
-            raise ValueError(f"bad cost line in {path}: {raw!r}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"bad JSON in {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} must hold an object of test name to seconds")
+    for name, raw in data.items():
         try:
-            costs[parts[1].strip()] = float(parts[0])
-        except ValueError as exc:
-            raise ValueError(f"bad seconds in {path}: {raw!r}") from exc
+            costs[str(name)] = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"bad seconds for {name!r} in {path}: {raw!r}") from exc
     return costs
 
 
@@ -80,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--count", required=True, type=int, help="number of shards")
     parser.add_argument(
         "--costs",
-        default=Path(__file__).resolve().parent / "decisions_shard_costs.tsv",
+        default=Path(__file__).resolve().parent / "decisions_shard_costs.json",
         type=Path,
     )
     args = parser.parse_args(argv)

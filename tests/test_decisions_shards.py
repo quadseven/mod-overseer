@@ -19,7 +19,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SHARDS_PY = ROOT / "scripts" / "decisions_shards.py"
-COSTS = ROOT / "scripts" / "decisions_shard_costs.tsv"
+COSTS = ROOT / "scripts" / "decisions_shard_costs.json"
 
 
 def load_module():
