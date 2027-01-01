@@ -425,10 +425,70 @@ void UnderABeam()
     auto const open = WalkUnder({"", 260.f, 7.9f, 262.f, 261.f, 261.f, 262.f, 262.f}, true);
     Check("open ground is as before", open.holds && open.footing == 262.f);
 }
+
+// THE TOP OF A WALL IS NOT THE FLOOR BESIDE IT (#2000). Where the way to Lothos goes
+// round the end of a wall, the look from above finds the wall's top 4.9 yards over the
+// road. That is within the bound of five, so it passed for the floor, and the line of
+// sight to it ran into the wall. One stride of two yards, asked as WalkwayStrideHolds
+// asks it: `over` is what the look from above finds at the stride's end, `under` what
+// lies below it (NO_FLOOR for nothing).
+constexpr float NO_FLOOR = -1000.f;
+OverseerDecisions::FootingWalkResult StrideBesideAWall(float over, float under, float lookAgain,
+                                                       bool lavaUnder = false)
+{
+    float const fromX = -7574.2f, fromY = -1122.9f, fromZ = 246.5f;
+    float const toX = -7573.5f, toY = -1124.7f, toZ = 246.2f;
+    float const span = std::hypot(toX - fromX, toY - fromY);
+    OverseerDecisions::FootingWalkMesh const mesh{toZ, 1.f, 5.f, lookAgain};
+    return OverseerDecisions::WalkFooting(
+        fromX, fromY, fromZ, toX, toY, {span * 0.75f, 10.f, 50.f, 8.f},
+        [&](float, float y, float from, float& out, bool& lethal)
+        {
+            // The core looks from the character's height over `from`.
+            float const look = from + 2.f;
+            lethal = false;
+            if (y > -1124.5f)
+            {
+                out = 246.4f;
+                return out <= look;
+            }
+            if (over <= look)
+            {
+                out = over;
+                return true;
+            }
+            out = under;
+            lethal = lavaUnder;
+            return under != NO_FLOOR && under <= look;
+        },
+        &mesh);
+}
+
+void BesideAWall()
+{
+    auto const before = StrideBesideAWall(251.1f, 246.2f, 0.f);
+    Check("without the nearer look the wall's top passes for the floor",
+          before.holds && before.footing == 251.1f);
+    auto const now = StrideBesideAWall(251.1f, 246.2f, 2.f);
+    Check("looked at again from the way, the road is the floor",
+          now.holds && now.footing == 246.2f);
+    auto const stair = StrideBesideAWall(250.f, NO_FLOOR, 2.f);
+    Check("a floor over the way with none below stays the floor",
+          stair.holds && stair.footing == 250.f);
+    auto const deeper = StrideBesideAWall(249.f, 242.f, 2.f);
+    Check("a floor below that lies further from the way is not taken",
+          deeper.holds && deeper.footing == 249.f);
+    auto const low = StrideBesideAWall(248.1f, 246.2f, 2.f);
+    Check("a floor 1.9 yards over the way is not asked again",
+          low.holds && low.footing == 248.1f);
+    Check("lava on the way under it is refused",
+          !StrideBesideAWall(251.1f, 246.2f, 2.f, /*lavaUnder=*/true).holds);
+}
 }
 
 int main()
 {
+    BesideAWall();
     StepLength();
     AStepThatIsWalked();
     StepRoundAPost();

@@ -2487,11 +2487,16 @@ struct FootingWalkLimits
 // look lands more than `agreeYards` over it is looked at once more from
 // `headroomYards` over it. What that second look finds is asked everything the first
 // is: lethal liquid, the drop and the rise.
+//
+// `lookAgainYards` asks for that second look sooner than `agreeYards` does, where it is
+// set. It decides only when to look again: the second floor is taken where it lies
+// nearer to the way than the first, and else the first one stays.
 struct FootingWalkMesh
 {
     float toZ;           // the way's height at the step's end; the feet are its start
     float headroomYards;
     float agreeYards;
+    float lookAgainYards = 0.f;   // 0: agreeYards
 };
 struct FootingWalkResult
 {
@@ -2549,12 +2554,15 @@ FootingWalkResult WalkFooting(float fromX, float fromY, float fromZ, float toX, 
         if (mesh)
         {
             float const meshZ = fromZ + (mesh->toZ - fromZ) * t;
-            if (next - meshZ > mesh->agreeYards)
+            float const again =
+                mesh->lookAgainYards > 0.f ? mesh->lookAgainYards : mesh->agreeYards;
+            if (next - meshZ > again)
             {
                 float under = 0.f;
                 bool underLethal = false;
                 if (surface(sampleX, sampleY, meshZ + mesh->headroomYards, under, underLethal) &&
-                    std::fabs(under - meshZ) <= mesh->agreeYards)
+                    std::fabs(under - meshZ) <= mesh->agreeYards &&
+                    std::fabs(under - meshZ) < next - meshZ)
                 {
                     next = under;
                     strideLethal = underLethal;
