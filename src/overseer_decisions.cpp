@@ -9459,6 +9459,34 @@ bool RaidSeatIsFenced(bool inLineup, bool onRoster, std::uint32_t level)
     return inLineup && !onRoster && level >= RAID_SEAT_FENCE_LEVEL;
 }
 
+bool RaidWaitAllowsRpgAction(bool waits, bool onErrand, CrossingRpgAction action, bool issued)
+{
+    if (!waits || action == CrossingRpgAction::Other)
+        return true;
+    return action == CrossingRpgAction::IdleRoll ? onErrand : issued;
+}
+
+bool RaidWaitCallsOff(bool onErrand, bool farAimOfItsOwn)
+{
+    return farAimOfItsOwn && !onErrand;
+}
+
+RaidWaitClock RaidWaitNext(RaidWaitClock const& was, std::string const& order, bool gathers,
+                           bool inside, std::int64_t now)
+{
+    if (order.empty() || inside)
+        return {};
+    RaidWaitClock clock = was.order == order ? was : RaidWaitClock{order, 0};
+    if (gathers && clock.since == 0)
+        clock.since = now;
+    return clock;
+}
+
+bool RaidWaitIsOver(RaidWaitClock const& clock, std::int64_t now)
+{
+    return clock.since != 0 && now - clock.since >= RAID_WAIT_MAX_SECONDS;
+}
+
 bool FlightStatusIsIssuedLeg(bool statusIsTravelFlight, std::uint64_t issuedStamp,
                              std::uint64_t statusStamp)
 {
@@ -19919,6 +19947,12 @@ char const* RaidPullBossName(unsigned bossesDone)
 bool RaidRunKeepsItsPeople(RaidRunPhase phase)
 {
     return phase != RaidRunPhase::Idle;
+}
+
+bool RaidGathers(RaidRunPhase phase)
+{
+    return phase == RaidRunPhase::Form || phase == RaidRunPhase::Assemble ||
+           phase == RaidRunPhase::Restage;
 }
 
 RaidRunPhase RaidPhaseOfMember(RaidRunPhase ownFamilys, bool inRaidGroup,
