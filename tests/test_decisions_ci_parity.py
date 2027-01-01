@@ -1,10 +1,13 @@
-"""The decisions CI job runs the lane contract's command and nothing else.
+"""The decisions CI jobs run the lane contract's command and nothing else.
 
 .loom/validation.conf checks a lane change with `bash scripts/check-locally.sh
 decisions`. When check.decisions.yml repeated each command inline, the two
 drifted: a step CI ran that the contract did not failed only in CI. So every
 run step in the workflow must be either a system package install (runner
-setup) or exactly that one command, and the command must appear once.
+setup) or exactly that one command. The shards job, the replays job and the
+final decisions gate each call that one command with an environment selector,
+so it appears exactly three times, once per job, and no inline command may
+come back.
 """
 
 from pathlib import Path
@@ -55,7 +58,26 @@ class DecisionsCiParityTest(unittest.TestCase):
         commands = run_commands(WORKFLOW.read_text())
         extra = [c for c in commands if c != ENTRY and not is_install(c)]
         self.assertEqual([], extra, "run these from run_decisions in scripts/check-locally.sh instead")
-        self.assertEqual(1, commands.count(ENTRY), commands)
+        self.assertEqual(3, commands.count(ENTRY), commands)
+
+    def test_shards_replays_and_final_gate_shape(self):
+        text = WORKFLOW.read_text()
+        shards = text[text.index("  shards:\n"):text.index("  replays:\n")]
+        replays = text[text.index("  replays:\n"):text.index("  decisions:\n")]
+        final = text[text.index("  decisions:\n"):]
+        self.assertIn("fail-fast: false", shards)
+        self.assertIn("shard: [1, 2, 3, 4]", shards)
+        self.assertIn("count: [4]", shards)
+        self.assertIn("OVERSEER_DECISIONS_PART: shard", shards)
+        self.assertIn("libsqlite3-dev", shards)
+        self.assertNotIn("mysql", shards.lower())
+        self.assertEqual(1, text.count("image: mysql:8.4"))
+        self.assertIn("OVERSEER_DECISIONS_PART: replays", replays)
+        self.assertIn("OVERSEER_MYSQL_REPLAY: \"1\"", replays)
+        self.assertRegex(final, r"(?m)^    name: decisions$")
+        self.assertRegex(final, r"(?m)^    needs: \[shards, replays\]$")
+        self.assertRegex(final, r"(?m)^    if: always\(\)$")
+        self.assertIn("OVERSEER_DECISIONS_PART: verify", final)
 
     def test_decisions_replays_reuse_one_compiled_object(self):
         script = (ROOT / "scripts/check-locally.sh").read_text()
