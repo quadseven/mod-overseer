@@ -2809,6 +2809,14 @@ bool DungeonCrossingReachedMap(uint32_t memberMap, uint32_t sourceMap,
     return leaving ? memberMap != sourceMap : memberMap == destinationMap;
 }
 
+// Stands on the doorstep, able to go through the door on this poll.
+static bool ReadyOnDoorstep(DungeonRunEntryState const& member, float doorstepYards)
+{
+    return !member.through && member.seen && member.alive && !member.otherCopy &&
+           !member.inCombat && member.distanceFromDoor >= 0.f &&
+           member.insideDoor.value_or(member.distanceFromDoor <= doorstepYards);
+}
+
 bool DungeonRunEntryReady(std::vector<DungeonRunEntryState> const& members,
                           float doorstepYards)
 {
@@ -2816,22 +2824,24 @@ bool DungeonRunEntryReady(std::vector<DungeonRunEntryState> const& members,
         return false;
 
     for (DungeonRunEntryState const& member : members)
-    {
-        if (member.through)
-            continue;
-        if (!member.seen)
+        if (!member.through && !ReadyOnDoorstep(member, doorstepYards))
             return false;
-        if (!member.alive)
-            return false;
-        if (member.otherCopy)
-            return false;
-        if (member.inCombat)
-            return false;
-        if (member.distanceFromDoor < 0.f ||
-            !member.insideDoor.value_or(member.distanceFromDoor <= doorstepYards))
-            return false;
-    }
     return true;
+}
+
+std::vector<std::string> DungeonExitMayGoAlone(std::vector<DungeonRunEntryState> const& members,
+                                               std::string const& leaderName,
+                                               float doorstepYards)
+{
+    for (DungeonRunEntryState const& member : members)
+        if (member.name == leaderName && member.seen && !member.through)
+            return {};
+
+    std::vector<std::string> alone;
+    for (DungeonRunEntryState const& member : members)
+        if (ReadyOnDoorstep(member, doorstepYards))
+            alone.push_back(member.name);
+    return alone;
 }
 
 bool DungeonRunAllThrough(std::vector<DungeonRunEntryState> const& members)

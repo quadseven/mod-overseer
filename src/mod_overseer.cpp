@@ -49464,6 +49464,28 @@ private:
 
         if (!OverseerDecisions::DungeonRunEntryReady(states, DUNGEON_DOORSTEP_RADIUS_YARDS))
         {
+            // OUT OF A DUNGEON THE LEADER HAS LEFT, ONE BY ONE (#1427).
+            if (purpose == EscortPurpose::LeaveInstance)
+            {
+                std::vector<OverseerDecisions::DungeonRunEntryState> alone;
+                for (std::string const& name : OverseerDecisions::DungeonExitMayGoAlone(
+                         states, leaderName, DUNGEON_DOORSTEP_RADIUS_YARDS))
+                    for (OverseerDecisions::DungeonRunEntryState const& state : states)
+                        if (state.name == name)
+                            alone.push_back(state);
+                if (uint32 const out = DungeonRunKnock(alone, leaderName, triggerId))
+                {
+                    coord.loggedCrossingWaiting = false;
+                    LOG_INFO("module.overseer",
+                             "overseer: dungeon run {} knocked on areatrigger {} for the {} on "
+                             "the doorstep, because the leader '{}' is not inside - {} crossed this "
+                             "poll, {} of {} are now through",
+                             what, triggerId, static_cast<uint32>(alone.size()), leaderName,
+                             out, through + out, static_cast<uint32>(states.size()));
+                    return DungeonCrossingResult::Working;
+                }
+            }
+
             if (!coord.loggedCrossingWaiting)
             {
                 coord.loggedCrossingWaiting = true;
