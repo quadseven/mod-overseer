@@ -158,13 +158,14 @@ void TheGuildsSeatsTakeTheStepToo()
 }
 
 // The head is through in seconds, and the rest of a forty are not.
-void TheDoorHoldsUntilTheClear()
+void TheDoorHoldsThroughTheClear()
 {
     for (RaidRunPhase const phase :
-         {RaidRunPhase::Assemble, RaidRunPhase::Enter, RaidRunPhase::Hold})
-        Check("who waits at the door is held until the raid clears", RaidDoorHoldsIn(phase));
-    for (RaidRunPhase const phase : {RaidRunPhase::Idle, RaidRunPhase::Form, RaidRunPhase::Clear,
-                                     RaidRunPhase::Recover, RaidRunPhase::Restage})
+         {RaidRunPhase::Assemble, RaidRunPhase::Enter, RaidRunPhase::Hold, RaidRunPhase::Clear})
+        Check("who waits at the door is held while the raid goes in and clears",
+              RaidDoorHoldsIn(phase));
+    for (RaidRunPhase const phase :
+         {RaidRunPhase::Idle, RaidRunPhase::Form, RaidRunPhase::Recover, RaidRunPhase::Restage})
         Check("and in no other phase", !RaidDoorHoldsIn(phase));
 }
 
@@ -256,7 +257,7 @@ int main()
     AnEntryNobodyMakesEnds();
     ThePortalIsNotTheDoorsOwnPlace();
     TheGuildsSeatsTakeTheStepToo();
-    TheDoorHoldsUntilTheClear();
+    TheDoorHoldsThroughTheClear();
     TheAdapterDoesIt();
     if (!failures)
         std::printf("a raid sent in goes through its door\n");

@@ -23824,7 +23824,7 @@ struct RaidRunStep
 // deaths recorded beside it are characters standing in magma just below, idle, and
 // none is by a creature within 60 yards.
 //
-// From its arrival until the raid clears each raider is held by the module's own
+// From its arrival until it is inside each raider is held by the module's own
 // register. The hold lets go of a fight, leaves a sitting character eating, and
 // is over for the dead, so that release and revival go their way.
 struct RaidDoorHoldFacts
@@ -23852,7 +23852,8 @@ RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts);
 
 // The phases in which who stands at the door is held there. In HOLD too: the head is
 // inside seconds after the raid is sent in, and the rest of a forty are still on their
-// last yards then.
+// last yards then. In CLEAR for the latecomers, who drifted off between two polls. Not in
+// RECOVER or RESTAGE: the head itself may be outside then and has to walk.
 bool RaidDoorHoldsIn(RaidRunPhase phase);
 
 // WHO IS WALKED ONTO THE DOOR'S TRIGGER. Whom the module steers itself, and every other

@@ -20339,7 +20339,7 @@ long RaidAssembleWaitSeconds(unsigned awayOnOtherMap, long seatsComingAt)
 bool RaidDoorHoldsIn(RaidRunPhase phase)
 {
     return phase == RaidRunPhase::Assemble || phase == RaidRunPhase::Enter ||
-           phase == RaidRunPhase::Hold;
+           phase == RaidRunPhase::Hold || phase == RaidRunPhase::Clear;
 }
 
 bool RaiderTakesDoorStep(bool steerable, bool hasBotAI, bool clientAttached, bool onRoster)
