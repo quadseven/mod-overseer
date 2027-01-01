@@ -39,7 +39,7 @@ int main()
     std::size_t const combat = body.find("refuse(\"character is in combat\")");
     std::size_t const noStone = body.find("refuse(\"character carries no hearthstone\")");
     std::size_t const cooldown = body.find("refuse(\"hearthstone is on cooldown\")");
-    std::size_t const stale = body.find("OverseerDecisions::HearthMovingIsStale(");
+    std::size_t const stale = body.find("ClearUndrivenMovingFlag(who, ");
     std::size_t const hold = body.find("HoldStillAndReport(");
     std::size_t const moving = body.find("refuse(\"character is moving\")");
     std::size_t const casting = body.find("refuse(\"character is already casting\")");
