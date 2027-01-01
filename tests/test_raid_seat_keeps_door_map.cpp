@@ -38,6 +38,17 @@ void WhereTheRaidMeets()
     Check("no job keeps nobody", !RaidDoorIsOnMap("", 0) && !RaidDoorIsOnMap("quest", 0));
 }
 
+void WhereTheRaidLeads()
+{
+    Check("the Molten Core leads into map 409",
+          RaidDoorLeadsIntoMap("raid:moltencore", 409));
+    Check("the Molten Core does not lead into the door's outside map",
+          !RaidDoorLeadsIntoMap("raid:moltencore", 0));
+    Check("the Upper Spire leads into map 229", RaidDoorLeadsIntoMap("raid:ubrs", 229));
+    Check("a quest job leads into no map", !RaidDoorLeadsIntoMap("quest", 409));
+    Check("an empty job leads into no map", !RaidDoorLeadsIntoMap("", 409));
+}
+
 void WhatItDoesToTheSeat()
 {
     StrandedFacts seat;
@@ -77,6 +88,12 @@ void TheAdapterAsks()
           asked != std::string::npos && used != std::string::npos && asked < used);
     Check("whether the finder is the default is no question for a raid",
           body.find("if (split && !FinderIsDefault())") == std::string::npos);
+    std::size_t const insideRun = body.find("owners.insideRun = InDungeonRun(p) ||");
+    std::size_t const leadsInto =
+        body.find("OverseerDecisions::RaidDoorLeadsIntoMap(leaderJob, p->GetMapId())");
+    Check("a seat inside the raid job's inside map stays in the run",
+          insideRun != std::string::npos && leadsInto != std::string::npos &&
+              insideRun < leadsInto && leadsInto < used);
 }
 
 }  // namespace
@@ -84,6 +101,7 @@ void TheAdapterAsks()
 int main()
 {
     WhereTheRaidMeets();
+    WhereTheRaidLeads();
     WhatItDoesToTheSeat();
     TheAdapterAsks();
     if (failures)
