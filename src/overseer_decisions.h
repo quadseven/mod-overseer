@@ -23590,6 +23590,13 @@ bool RaidAssemblyIsAbandoned(RaidRunPhase phase, long unsteppedSeconds);
 // run's own pre-form bag gate deals with bag room, and IDLE is no run.
 bool RaidRunOwnsTheParty(RaidRunPhase phase);
 
+// DOES THE SAME FAMILY'S RAID RUN OWN THIS MAP? True in the phases in which the
+// raid run sends its seats through its door and plays the instance (ENTER, HOLD,
+// CLEAR, RECOVER) while the map is the raid door's inside map. The dungeon
+// coordinator then neither adopts nor ends a run on that map: the raid run alone
+// owns it. Other maps the raid run is not on are untouched.
+bool RaidRunOwnsDungeonMap(RaidRunPhase phase, unsigned raidMapId, unsigned dungeonMapId);
+
 // Whether a raid run is still gathering its seats (FORM, ASSEMBLE or RESTAGE),
 // so non-leader raid members may walk to the door's meeting stone.
 bool RaidPhaseGathersForStone(RaidRunPhase phase);
