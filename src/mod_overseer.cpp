@@ -29194,7 +29194,7 @@ private:
         if (spireDoor && OverseerDecisions::SpirePortalAim(wx, wy, wz))
         {
             OverseerDecisions::RaidDoor const* const door = OverseerDecisions::RaidDoorFor("ubrs");
-            if (OverseerDecisions::SpirePortalLastYards(
+            if (!door || OverseerDecisions::SpirePortalLastYards(
                     NavmeshWayYards(bot, door->stageX, door->stageY, door->stageZ),
                     bot->GetExactDist2d(door->stageX, door->stageY),
                     bot->GetPositionZ() - door->stageZ))
@@ -65853,6 +65853,9 @@ private:
             return false;
         }
         run.doorStepRefusedSaid.erase(name);
+        // The door's hold lets a raider sit and eat.
+        if (!member->IsStandState())
+            member->SetStandState(UNIT_STAND_STATE_STAND);
         motion->MovePoint(RAID_RUNBACK_POINT_ID, step.GetPositionX(), step.GetPositionY(),
                           step.GetPositionZ(), FORCED_MOVEMENT_NONE, 0.f, 0.f,
                           /*generatePath*/ true, /*forceDestination*/ false);

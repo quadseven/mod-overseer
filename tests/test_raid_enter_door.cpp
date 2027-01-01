@@ -200,6 +200,8 @@ void TheAdapterDoesIt()
     std::string::size_type const moves = onto.find("motion->MovePoint(");
     Check("the step is proved before it is walked",
           proved != std::string::npos && proved < moves && moves != std::string::npos);
+    std::string::size_type const stands = onto.find("SetStandState(UNIT_STAND_STATE_STAND)");
+    Check("a raider who sat and ate stands up first", proved < stands && stands < moves);
     Check("and never forced past its path", Has(onto, "/*forceDestination*/ false"));
 
     Check("ENTER gives the last step",
