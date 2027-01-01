@@ -9471,20 +9471,23 @@ bool RaidWaitCallsOff(bool onErrand, bool farAimOfItsOwn)
     return farAimOfItsOwn && !onErrand;
 }
 
-RaidWaitClock RaidWaitNext(RaidWaitClock const& was, std::string const& order, bool gathers,
-                           bool inside, std::int64_t now)
+RaidWaitClock RaidWaitNext(RaidWaitClock const& was, std::string const& order,
+                           RaidRunPhase phase, bool musters, std::int64_t now)
 {
-    if (order.empty() || inside)
+    if (order.empty() || phase == RaidRunPhase::Hold || phase == RaidRunPhase::Clear)
         return {};
-    RaidWaitClock clock = was.order == order ? was : RaidWaitClock{order, 0};
-    if (gathers && clock.since == 0)
+    RaidWaitClock clock = was.order == order ? was : RaidWaitClock{order};
+    if ((musters || RaidGathers(phase)) && clock.since == 0)
         clock.since = now;
+    if (phase == RaidRunPhase::Enter && clock.entered == 0)
+        clock.entered = now;
     return clock;
 }
 
 bool RaidWaitIsOver(RaidWaitClock const& clock, std::int64_t now)
 {
-    return clock.since != 0 && now - clock.since >= RAID_WAIT_MAX_SECONDS;
+    return clock.since != 0 && now - clock.since >= RAID_WAIT_MAX_SECONDS &&
+           (clock.entered == 0 || now - clock.entered >= RAID_WAIT_ENTER_SECONDS);
 }
 
 bool FlightStatusIsIssuedLeg(bool statusIsTravelFlight, std::uint64_t issuedStamp,
@@ -19952,7 +19955,7 @@ bool RaidRunKeepsItsPeople(RaidRunPhase phase)
 bool RaidGathers(RaidRunPhase phase)
 {
     return phase == RaidRunPhase::Form || phase == RaidRunPhase::Assemble ||
-           phase == RaidRunPhase::Restage;
+           phase == RaidRunPhase::Restage || phase == RaidRunPhase::Enter;
 }
 
 RaidRunPhase RaidPhaseOfMember(RaidRunPhase ownFamilys, bool inRaidGroup,
