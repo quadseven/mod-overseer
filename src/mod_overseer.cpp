@@ -2227,6 +2227,13 @@ constexpr float TRAVEL_MESH_HEADROOM_YARDS = 1.0f;
 // walker up there runs into the wall. Every step past that corner was refused.
 constexpr float WALKWAY_STRIDE_LOOK_AGAIN_YARDS = 2.0f;
 
+// Half a walker's width, and how near to the way a floor beside the line must lie
+// (#2000). At the first sliver before Lothos the way cuts over the tip of a hole a yard
+// wide, with whole floor half a yard to the left; the look fell through it to the lava
+// twelve yards below and no step held. Asked beside the slivers only.
+constexpr float WALKWAY_STRIDE_BESIDE_YARDS = 0.5f;
+constexpr float WALKWAY_STRIDE_BESIDE_AGREE_YARDS = 2.0f;
+
 // How much of the remaining distance an ANGLED probe walks. Six tenths because
 // the widest bearing kept (sixty degrees) then lands
 // sqrt(1 + 0.36 - 0.6) = 0.87 of the way, comfortably inside the
@@ -26109,7 +26116,8 @@ private:
     // sampled at least twice however short the stride is, since WalkFooting measures
     // no floor on a span under its sample length.
     static bool WalkwayStrideHolds(Player* bot, OverseerDecisions::MailWalkPoint const& from,
-                                   OverseerDecisions::MailWalkPoint const& to, float& floor)
+                                   OverseerDecisions::MailWalkPoint const& to, bool last,
+                                   float& floor)
     {
         Map* map = bot->GetMap();
         if (!map)
@@ -26117,7 +26125,13 @@ private:
         float const span = std::hypot(to.x - from.x, to.y - from.y);
         OverseerDecisions::FootingWalkMesh const mesh{to.z, TRAVEL_MESH_HEADROOM_YARDS,
                                                       TRAVEL_GROUND_SNAP_YARDS,
-                                                      WALKWAY_STRIDE_LOOK_AGAIN_YARDS};
+                                                      WALKWAY_STRIDE_LOOK_AGAIN_YARDS,
+                                                      OverseerDecisions::NearAWalkwaySeam(
+                                                          to.x, to.y, to.z)
+                                                          ? WALKWAY_STRIDE_BESIDE_YARDS
+                                                          : 0.f,
+                                                      WALKWAY_STRIDE_BESIDE_AGREE_YARDS,
+                                                      last};
         OverseerDecisions::FootingWalkResult const walked = OverseerDecisions::WalkFooting(
             from.x, from.y, from.z, to.x, to.y,
             {std::max(span * 0.75f, 0.1f), TRAVEL_GROUND_DROP_YARDS,
@@ -26646,8 +26660,8 @@ private:
                 way.front() = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
                 auto const stride = [bot](OverseerDecisions::MailWalkPoint const& from,
                                           OverseerDecisions::MailWalkPoint const& to,
-                                          float& floor)
-                { return WalkwayStrideHolds(bot, from, to, floor); };
+                                          bool last, float& floor)
+                { return WalkwayStrideHolds(bot, from, to, last, floor); };
                 held = OverseerDecisions::WalkwayStepHoldsAlong(way, stepYards, pick.point, false,
                                                                 footing, stride) ||
                        ((longStep ||
