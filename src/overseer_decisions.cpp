@@ -20336,6 +20336,17 @@ long RaidAssembleWaitSeconds(unsigned awayOnOtherMap, long seatsComingAt)
     return std::max(ordinary, stretched);
 }
 
+bool RaidDoorHoldsIn(RaidRunPhase phase)
+{
+    return phase == RaidRunPhase::Assemble || phase == RaidRunPhase::Enter ||
+           phase == RaidRunPhase::Hold || phase == RaidRunPhase::Clear;
+}
+
+bool RaiderTakesDoorStep(bool steerable, bool hasBotAI, bool clientAttached, bool onRoster)
+{
+    return steerable || (!onRoster && !PlayedByAPerson(hasBotAI, clientAttached, onRoster));
+}
+
 RaidDoorHold RaidDoorHoldFor(RaidDoorHoldFacts const& facts)
 {
     if (facts.playedByAPerson || !facts.assembling || !facts.alive || facts.inLethalLiquid)

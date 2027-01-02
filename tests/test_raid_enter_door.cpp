@@ -145,6 +145,30 @@ void ThePortalIsNotTheDoorsOwnPlace()
     Check("nor over it", !SpirePortalLastYards(-1.f, 3.f, 20.f));
 }
 
+// The step was for whom the module steers itself, which is the roster: of a raid's ten the
+// family's five went in, and the guild's five stood at the door.
+void TheGuildsSeatsTakeTheStepToo()
+{
+    Check("a family member the module steers takes it", RaiderTakesDoorStep(true, true, true, true));
+    Check("a guild bot takes it too", RaiderTakesDoorStep(false, true, false, false));
+    Check("a person's character does not", !RaiderTakesDoorStep(false, true, true, false));
+    Check("nor one without a bot", !RaiderTakesDoorStep(false, false, false, false));
+    Check("a family member without its client stays unsteered",
+          !RaiderTakesDoorStep(false, true, false, true));
+}
+
+// The head is through in seconds, and the rest of a forty are not.
+void TheDoorHoldsThroughTheClear()
+{
+    for (RaidRunPhase const phase :
+         {RaidRunPhase::Assemble, RaidRunPhase::Enter, RaidRunPhase::Hold, RaidRunPhase::Clear})
+        Check("who waits at the door is held while the raid goes in and clears",
+              RaidDoorHoldsIn(phase));
+    for (RaidRunPhase const phase :
+         {RaidRunPhase::Idle, RaidRunPhase::Form, RaidRunPhase::Recover, RaidRunPhase::Restage})
+        Check("and in no other phase", !RaidDoorHoldsIn(phase));
+}
+
 void TheAdapterDoesIt()
 {
     std::ifstream file("src/mod_overseer.cpp");
@@ -166,8 +190,10 @@ void TheAdapterDoesIt()
     std::string const holds =
         Between(source, "    void DriveRaidDoorHolds()", "    void HoldAtRaidDoor(");
     Check("the hold lasts until the raid is through",
-          Has(source, "run.phase == D::RaidRunPhase::Assemble || "
-                      "run.phase == D::RaidRunPhase::Enter;"));
+          Has(source, "facts.assembling = D::RaidDoorHoldsIn(run.phase);") &&
+              Has(holds, "!D::RaidDoorHoldsIn(run.phase) || !door"));
+    Check("and its last step is one in HOLD too",
+          Has(holds, "bool const entering = run.phase != D::RaidRunPhase::Assemble;"));
     Check("and is not asserted again over a last step",
           Has(holds, "!(entering && HasRaidDoorHold(name))"));
 
@@ -204,6 +230,20 @@ void TheAdapterDoesIt()
     Check("a raider who sat and ate stands up first", proved < stands && stands < moves);
     Check("and never forced past its path", Has(onto, "/*forceDestination*/ false"));
 
+    Check("who takes it is the rule's to say",
+          Has(onto, "RaiderTakesDoorStep(") && !Has(onto, "if (!SteerableAI(member) ||"));
+    std::string const inside = Between(source, "                _raidDoorWalkers.insert(name);",
+                                       "                _travelAims.Claim(name, aim,");
+    std::string::size_type const late = inside.find("StepOntoRaidTrigger(");
+    std::string::size_type const lateLets = inside.find("LetHeldCharacterWalk(name");
+    std::string::size_type const lateLends = inside.find("LeaseStayForTheLeg(member, name)");
+    Check("with the head inside the step is walked under the hold as well",
+          late < lateLets && lateLets < lateLends && lateLends != std::string::npos);
+    std::string::size_type const ends = inside.find("RAID_DOOR_HOLD_VERB");
+    std::string::size_type const walks = inside.find("DriveRaidGuildSeatReturn(");
+    Check("a hold a fight led off the door ends before the walk back",
+          ends < walks && walks != std::string::npos);
+
     Check("ENTER gives the last step",
           Has(source, "if (run.phase == RaidRunPhase::Enter)\n"
                       "                StepRaidThroughDoor("));
@@ -216,6 +256,8 @@ int main()
     CrossedIsReadOffTheMap();
     AnEntryNobodyMakesEnds();
     ThePortalIsNotTheDoorsOwnPlace();
+    TheGuildsSeatsTakeTheStepToo();
+    TheDoorHoldsThroughTheClear();
     TheAdapterDoesIt();
     if (!failures)
         std::printf("a raid sent in goes through its door\n");
