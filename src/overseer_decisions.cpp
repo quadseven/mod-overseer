@@ -24100,6 +24100,12 @@ bool RaidLivingSeatMayBeWalked(long outsideSeconds)
     return outsideSeconds < RAID_RUNBACK_WAIT_SECONDS;
 }
 
+// Written so that a distance that is not a number spends it.
+bool RaidSeatWalkSpendsTheHour(float yardsToDoor)
+{
+    return !(yardsToDoor < RAID_SEAT_SHORT_WALK_YARDS);
+}
+
 RaidSeatWayStep DecideRaidSeatWay(RaidSeatWayFacts const& facts, RaidSeatWalkMemo const& memo)
 {
     if (facts.playedByAPerson)

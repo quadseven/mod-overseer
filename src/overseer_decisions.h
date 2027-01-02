@@ -27200,6 +27200,13 @@ constexpr unsigned RAID_SEAT_WALK_DEATHS = 2;
 // after this long, not on the next poll.
 constexpr int64_t RAID_SEAT_ASK_AGAIN_SECONDS = 5 * 60;
 
+// THE LAST YARDS ARE NOT A FAR WALK. A seat that drifted off the door and goes back
+// spends none of the hour's far walks and is not refused for them: two or three short
+// ways back used the hour up, and the seat stood outside for the rest of the raid. Its
+// tries, its deaths and the walks at once bound it as before.
+constexpr float RAID_SEAT_SHORT_WALK_YARDS = 100.f;
+bool RaidSeatWalkSpendsTheHour(float yardsToDoor);
+
 // Does the follower wall stand for this character? It opens for a seat of the
 // raid that is assembling or walking back while the raid is inside (HOLD,
 // CLEAR, RECOVER), and for nobody else.
