@@ -45656,6 +45656,9 @@ private:
         // progress (#620). Cleared when nobody is in another copy.
         bool loggedOtherCopy{false};
         bool loggedForeignInstance{false};
+        // Said once while the same family's raid run owns the map the dungeon
+        // coordinator would adopt or end a run on.
+        bool loggedRaidOwnsMap{false};
         // A majority of the family's online party was seen in this instance, so it
         // is the family's run. A run row is not that proof: the arming drive opens
         // one for any member it finds inside, a lone phantom included.
@@ -68289,6 +68292,21 @@ private:
         SweepLeavingGuests();
     }
 
+    // DOES THE SAME FAMILY'S RAID RUN OWN THIS DUNGEON MAP? The pure rule is
+    // OverseerDecisions::RaidRunOwnsDungeonMap; the raid door's inside map is
+    // read from the run's own keyword. While true, the dungeon coordinator
+    // neither adopts nor ends a run there: the raid run alone owns it.
+    bool RaidRunOwnsFamilyMap(std::string const& family, unsigned mapId) const
+    {
+        auto const found = _raidRuns.find(family);
+        if (found == _raidRuns.end())
+            return false;
+        OverseerDecisions::RaidDoor const* const door =
+            OverseerDecisions::RaidDoorFor(found->second.keyword);
+        return OverseerDecisions::RaidRunOwnsDungeonMap(
+            found->second.phase, door ? door->insideMapId : 0u, mapId);
+    }
+
     void DriveDungeonRun()
     {
         // WHAT RELEASES A STAGING HOLD, AND IT IS THE PHASE RATHER THAN A LIST
@@ -69997,6 +70015,19 @@ private:
             // could not finish, so it still stands clear of it and says so.
             if (activeInside)
             {
+                if (RaidRunOwnsFamilyMap(family, activeInside->GetMapId()))
+                {
+                    if (!coord.loggedRaidOwnsMap)
+                    {
+                        coord.loggedRaidOwnsMap = true;
+                        LOG_INFO("module.overseer",
+                                 "overseer: '{}' is inside map {} where the family's own "
+                                 "raid run is on its map - the raid run alone owns it, so "
+                                 "the dungeon coordinator does not adopt the run",
+                                 leaderName, static_cast<uint32>(activeInside->GetMapId()));
+                    }
+                    return;
+                }
                 // GetMapId  Position.h:281  uint32 GetMapId() const
                 DungeonPortal const* inside =
                     FindDungeonPortalByInsideMap(activeInside->GetMapId(),
@@ -70997,6 +71028,20 @@ private:
                      "overseer: dungeon run coordinator lost its portal ('{}') - "
                      "returning to IDLE", coord.portalKeyword);
             coord = DungeonRunCoordinatorState();
+            return;
+        }
+
+        if (RaidRunOwnsFamilyMap(family, portal->insideMapId))
+        {
+            if (!coord.loggedRaidOwnsMap)
+            {
+                coord.loggedRaidOwnsMap = true;
+                LOG_INFO("module.overseer",
+                         "overseer: the dungeon coordinator leaves map {} to the family's "
+                         "raid run - the raid run alone owns that map, so the coordinator "
+                         "neither adopts nor ends a run there",
+                         portal->insideMapId);
+            }
             return;
         }
 

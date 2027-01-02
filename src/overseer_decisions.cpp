@@ -19670,6 +19670,14 @@ bool RaidRunOwnsTheParty(RaidRunPhase phase)
            phase != RaidRunPhase::Restage;
 }
 
+bool RaidRunOwnsDungeonMap(RaidRunPhase phase, unsigned raidMapId, unsigned dungeonMapId)
+{
+    if (raidMapId == 0 || raidMapId != dungeonMapId)
+        return false;
+    return phase == RaidRunPhase::Enter || phase == RaidRunPhase::Hold ||
+           phase == RaidRunPhase::Clear || phase == RaidRunPhase::Recover;
+}
+
 bool RaidPhaseGathersForStone(RaidRunPhase phase)
 {
     return phase == RaidRunPhase::Form || phase == RaidRunPhase::Assemble ||
