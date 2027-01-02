@@ -32294,6 +32294,11 @@ std::string LootWonDetail(std::string const& via, std::uint32_t count, std::stri
     return out;
 }
 
+bool KillHookRan(bool killerIsPlayer, bool killerIsPetOrTotem, bool ownerIsPlayer)
+{
+    return killerIsPlayer || (killerIsPetOrTotem && ownerIsPlayer);
+}
+
 bool ShouldRecordBossKill(ItemStoryWho killer)
 {
     return killer != ItemStoryWho::Stranger;
