@@ -19747,6 +19747,16 @@ bool RaidRunCountsWipe(RaidRunPhase current, RaidRunStep const& step,
            RaidWiped(facts);
 }
 
+bool RaidClientLossRegroup(bool was, RaidRunPhase current, RaidRunStep const& step,
+                           RaidRunFacts const& facts)
+{
+    if (RaidWiped(facts) || facts.ghosts > 0 || (facts.headStreaming && !facts.headInside))
+        return false;
+    if (current == RaidRunPhase::Clear)
+        return step.phase == RaidRunPhase::Recover && !facts.headStreaming;
+    return was && (step.phase == RaidRunPhase::Recover || step.phase == RaidRunPhase::Hold);
+}
+
 bool DungeonWipeBookEndsAttempt(DungeonWipeBook& book, std::uint32_t mapId, std::time_t now)
 {
     bool const repeat = book.wipes >= 1 && book.lastWipeAt != 0 && now != 0 &&
@@ -20207,7 +20217,10 @@ RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
                    "raid clears with whoever is ready";
         return step;
     }
-    if (!waitedForMembers && facts.inside < facts.inWorld)
+    // A client loss put nobody outside: who is there was there before, and CLEAR
+    // walks them to the door as well.
+    bool const waitsForOutside = !facts.clientLossRegroup || RaidIsShortInside(facts);
+    if (!waitedForMembers && waitsForOutside && facts.inside < facts.inWorld)
     {
         step.why = "waiting for raid members still outside";
         return step;
