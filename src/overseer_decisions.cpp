@@ -32890,6 +32890,13 @@ bool SpirePortalLastYards(float yardsToDoor, float besideYards, float heightYard
     return yardsToDoor >= 0.f && yardsToDoor <= S::LAST_YARDS;
 }
 
+bool SpirePortalStraightIn(float yardsToPortal, float heightYards)
+{
+    namespace S = SpireDoorSearch;
+    return yardsToPortal >= 0.f && yardsToPortal <= S::STRAIGHT_IN_YARDS &&
+           std::fabs(heightYards) <= S::STRAIGHT_IN_HEIGHT;
+}
+
 std::vector<MailWalkPoint> RestOfWay(std::vector<MailWalkPoint> const& way, MailWalkPoint at)
 {
     float nearest = SpireDoorSearch::ON_WAY_YARDS;

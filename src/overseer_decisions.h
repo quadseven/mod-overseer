@@ -36159,6 +36159,9 @@ constexpr float LAST_YARDS = 60.f;
 // And so is one this near the staging point itself, whatever its path says.
 constexpr float AT_DOOR_YARDS = 8.f;
 constexpr float AT_DOOR_HEIGHT = 4.f;
+// The piece of ground beside the portal is smaller than this, and its edge no lower.
+constexpr float STRAIGHT_IN_YARDS = 20.f;
+constexpr float STRAIGHT_IN_HEIGHT = 8.f;
 }  // namespace SpireDoorSearch
 
 // Is the wide search asked for a walk from (fromX, fromY) to this aim: the aim is
@@ -36177,6 +36180,13 @@ bool SpirePortalAim(float aimX, float aimY, float aimZ);
 // Within four yards of the point the path has two points and reads as none, so there
 // the place itself answers: `besideYards` in the plane, `heightYards` up or down.
 bool SpirePortalLastYards(float yardsToDoor, float besideYards, float heightYards);
+
+// BESIDE THE PORTAL IS A PIECE OF GROUND OF ITS OWN (#2058). It holds the trigger and no way
+// leads from it to the staging point, so who stands at its edge is asked to walk to a place
+// it cannot reach. From there the core has a whole path to the trigger, a few yards long,
+// and that is its last step. `yardsToPortal` is that path's length, negative without one;
+// `heightYards` is how far the trigger lies above or below the walker.
+bool SpirePortalStraightIn(float yardsToPortal, float heightYards);
 
 // What is left of a way for a walker at `at`: its own place first, then the
 // corners still ahead. Empty when it is off the way by more than ON_WAY_YARDS. A
