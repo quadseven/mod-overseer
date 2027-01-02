@@ -371,6 +371,208 @@ void TestCorpseUnavailableRetry()
     Expect(goneStore.givens.empty(), "a gone drop is given to nobody");
 }
 
+// The winner with full bags hands one piece on and takes the drop itself.
+void TestRoomForAWonDrop()
+{
+    InMemoryCouncilStore store;
+    FakeMasterLootPort port;
+    port.sight.reachable = true;
+    port.sight.masterAtCorpse = true;
+    port.sight.master = "Mast";
+    port.sight.reacher = "Og";
+    port.gives = {{"Grug", {GiveResult::Refused, RECIPIENT_BAGS_FULL}},
+                  {"Og", {GiveResult::Given, "41"}},
+                  {"Mast", {GiveResult::Given, "42"}}};
+    port.rooms = {{"Grug", "made room: a pouch went to Og"}};
+    TestDrops drops;
+    auto const won = [&](char const* key)
+    {
+        drops[key] = TestDrop{};
+        drops[key].openedAt = 100;
+        drops[key].recipient = "Grug";
+        drops[key].ranked = {"Og"};
+        drops[key].decided = true;
+        store.rows[key] = RowAt(RowStatus::Open);
+    };
+    won("drop:7");
+    DeliverDecidedDrops(120, drops, store, port, [](DropOutcome const&) {});
+    Expect(port.tried == std::vector<std::string>{"Grug", "Grug"},
+           "the winner is asked again once room was made, and nobody else is");
+    Expect(store.givens.size() == 1 && store.givens.back().given == "Grug" &&
+               store.givens.back().outcome ==
+                   "handed over by the master looter (made room: a pouch went to Og)",
+           "the winner has the drop and the row says how room was made");
+
+    // Nobody can help: the drop goes down the ranking as it always did.
+    port.rooms.clear();
+    port.roomAsked.clear();
+    port.tried.clear();
+    port.gives["Grug"] = {GiveResult::Refused, RECIPIENT_BAGS_FULL};
+    won("drop:8");
+    DeliverDecidedDrops(120, drops, store, port, [](DropOutcome const&) {});
+    Expect(port.roomAsked == std::vector<std::string>{"Grug"}, "room is asked for once");
+    Expect(port.tried == std::vector<std::string>{"Grug", "Og"} &&
+               store.givens.back().given == "Og",
+           "without room the next in the ranking takes the drop");
+
+    // Another refusal is no matter of room.
+    port.roomAsked.clear();
+    port.gives["Grug"] = {GiveResult::Refused, "the recipient already has one"};
+    won("drop:9");
+    DeliverDecidedDrops(120, drops, store, port, [](DropOutcome const&) {});
+    Expect(port.roomAsked.empty(), "no piece changes hands for another refusal");
+}
+
+// A piece that went elsewhere only for want of room is owed to its winner.
+void TestAPieceIsOwed()
+{
+    InMemoryCouncilStore store;
+    FakeMasterLootPort port;
+    port.sight.reachable = true;
+    port.sight.masterAtCorpse = true;
+    port.sight.master = "Mast";
+    port.sight.reacher = "Og";
+    TestDrops drops;
+    bool owed = false;
+    auto const deliver = [&](char const* key, char const* recipient)
+    {
+        drops[key] = TestDrop{};
+        drops[key].openedAt = 100;
+        drops[key].recipient = recipient;
+        drops[key].ranked = {"Og"};
+        drops[key].decided = true;
+        store.rows[key] = RowAt(RowStatus::Open);
+        owed = false;
+        DeliverDecidedDrops(120, drops, store, port,
+                            [&](DropOutcome const& out) { owed = !out.owedTo.empty(); });
+    };
+    port.gives = {{"Grug", {GiveResult::Refused, RECIPIENT_BAGS_FULL}},
+                  {"Og", {GiveResult::Given, "41"}}};
+    deliver("drop:1", "Grug");
+    Expect(owed, "full bags: Og holds what is Grug's");
+    port.gives["Grug"] = {GiveResult::Refused, "the recipient already has one"};
+    deliver("drop:2", "Grug");
+    Expect(!owed, "another refusal leaves the piece where it went");
+    port.gives["Grug"] = {GiveResult::Given, "42"};
+    deliver("drop:3", "Grug");
+    Expect(!owed, "a winner who has the piece is owed nothing");
+}
+
+void TestTheOwedPieceIsTraded()
+{
+    FakeMasterLootPort port;
+    std::vector<OwedPiece> owed{{41, 7, "Og", "Grug", 1000}};
+    std::vector<std::string> said;
+    auto const poll = [&](std::time_t now)
+    {
+        DriveOwedPieces(now, owed, port,
+                        [&](OwedPiece const& piece, OwedStep step, std::string const& why)
+                        {
+                            said.push_back(piece.winner + (step == OwedStep::Handed ? " has it" : " lost it") +
+                                           ": " + why);
+                        });
+    };
+
+    port.owed = {OwedStep::Wait, "the two stand apart"};
+    poll(1002);
+    poll(1004);
+    Expect(port.owedAsked == 1, "the next poll does not ask again at once");
+    poll(1002 + OWED_ASK_SECONDS);
+    Expect(port.owedAsked == 2 && owed.size() == 1 && said.empty(),
+           "a piece that has to wait stays owed, and nothing is said");
+
+    port.owed = {OwedStep::Handed, "done"};
+    poll(1002 + 2 * OWED_ASK_SECONDS);
+    Expect(owed.empty() && said == std::vector<std::string>{"Grug has it: done"},
+           "the traded piece is owed no more");
+
+    said.clear();
+    owed = {{42, 7, "Og", "Grug", 1000}};
+    port.owed = {OwedStep::Over, "the holder has it no more"};
+    poll(1010);
+    Expect(owed.empty() && said == std::vector<std::string>{"Grug lost it: the holder has it no more"},
+           "a piece that can never pass is let go with its reason");
+
+    said.clear();
+    owed = {{43, 7, "Og", "Grug", 1000}};
+    port.owed = {OwedStep::Wait, "the two stand apart"};
+    poll(1000 + OWED_SECONDS - 1);
+    Expect(owed.size() == 1, "inside the two hours it stays owed");
+    int const before = port.owedAsked;
+    poll(1000 + OWED_SECONDS);
+    Expect(owed.empty() && port.owedAsked == before && said.size() == 1 &&
+               said[0] == "Grug lost it: the two stand apart",
+           "after two hours on the wall it is let go with the last reason, and not asked again");
+}
+
+void TestWhoMayBeHandedAnOwedPiece()
+{
+    OwedFacts good;
+    good.held = good.bothHere = good.bothAlive = good.peace = good.windowOpen = true;
+    good.winnerAllowed = good.room = true;
+    good.yards = 3.0f;
+    std::string why;
+    Expect(OwedNext(good, why) == OwedAct::Trade, "together, at peace and with room: trade");
+    auto const with = [&](auto change)
+    {
+        OwedFacts facts = good;
+        change(facts);
+        return OwedNext(facts, why);
+    };
+    Expect(with([](OwedFacts& f) { f.held = false; }) == OwedAct::LetGo, "the piece is gone");
+    Expect(with([](OwedFacts& f) { f.windowOpen = false; }) == OwedAct::LetGo, "bound for good");
+    Expect(with([](OwedFacts& f) { f.winnerAllowed = false; }) == OwedAct::LetGo,
+           "the winner had no right to the drop");
+    Expect(with([](OwedFacts& f) { f.bothHere = f.held = false; }) == OwedAct::Wait,
+           "nobody is judged while one of them is out of the world");
+    Expect(with([](OwedFacts& f) { f.bothAlive = false; }) == OwedAct::Wait, "a dead hand trades nothing");
+    Expect(with([](OwedFacts& f) { f.peace = false; }) == OwedAct::Wait, "not in a fight");
+    Expect(with([](OwedFacts& f) { f.worn = true; }) == OwedAct::Wait, "not off the holder's back");
+    Expect(with([](OwedFacts& f) { f.yards = 10.1f; }) == OwedAct::Wait, "too far apart");
+    Expect(with([](OwedFacts& f) { f.room = false; }) == OwedAct::MakeRoom, "room first");
+    Expect(with([](OwedFacts& f) { f.room = false; f.yards = 30.0f; }) == OwedAct::Wait,
+           "no room is made before they stand together");
+}
+
+void TestThePieceAndWhoTakesIt()
+{
+    auto const piece = [](unsigned cls, unsigned sub, unsigned quality, unsigned price,
+                          unsigned count)
+    { return CarriedPiece{cls, sub, quality, price, count, 0, true, false}; };
+    Expect(PieceToHandOver({}) == -1, "empty bags hold nothing to hand over");
+    Expect(PieceToHandOver({piece(4, 2, 2, 100, 1), piece(7, 9, 1, 250, 3), piece(4, 1, 1, 500, 1)}) ==
+               2,
+           "plain before uncommon, and the stack a vendor pays least for");
+    for (unsigned cls : {0u, 5u, 6u, 12u, 13u})
+        Expect(!MayChangeHands(piece(cls, 0, 1, 10, 1)),
+               "what it drinks, casts with, shoots or needs for a quest or lock stays");
+    Expect(!MayChangeHands(piece(15, 1, 1, 10, 5)), "a reagent among the miscellaneous stays");
+    Expect(MayChangeHands(piece(15, 0, 0, 10, 5)), "junk may go");
+    Expect(!MayChangeHands(piece(9, 0, 2, 0, 1)), "a piece without a price stays");
+    Expect(!MayChangeHands(piece(4, 1, 3, 10, 1)), "a rare piece stays");
+    // The tools of a trade are plain, unbound and cheap, so they would go first.
+    Expect(!MayChangeHands(piece(2, 14, 1, 16, 1)), "a mining pick or a skinning knife stays");
+    Expect(!MayChangeHands(piece(2, 20, 1, 4, 1)), "a fishing pole stays");
+    Expect(!MayChangeHands(piece(7, 11, 1, 200, 1)), "a jeweler's kit stays");
+    CarriedPiece tool = piece(7, 12, 1, 124, 1);
+    tool.toolCategory = 6;
+    Expect(!MayChangeHands(tool), "whatever the core calls a tool stays");
+    Expect(PieceToHandOver({piece(2, 14, 1, 16, 1), tool, piece(4, 1, 2, 900, 1)}) == 2,
+           "the plain armour goes before any tool");
+    CarriedPiece bound = piece(4, 1, 1, 10, 1);
+    bound.tradeable = false;
+    CarriedPiece kept = piece(4, 1, 1, 10, 1);
+    kept.reserved = true;
+    Expect(PieceToHandOver({bound, kept}) == -1, "a bound or a reserved piece stays");
+
+    Expect(WhoTakesThePiece({{"Og", 3, 5.0f, true}, {"Ugga", 9, 9.0f, true}}) == 1,
+           "the one with the most room takes it");
+    Expect(WhoTakesThePiece({{"Og", 9, 12.0f, true},
+                             {"Ugga", 9, 2.0f, false},
+                             {"Zug", 1, 2.0f, true}}) == -1,
+           "nobody out of reach, dead, or down to the last slot is asked");
+}
+
 void TestAdapterWiring()
 {
     std::ifstream source("src/mod_overseer.cpp");
@@ -429,6 +631,31 @@ void TestAdapterWiring()
     };
     Expect(text.find("static bool MasterLootGive(Group* group") != std::string::npos,
            "the master-loot give is declared once");
+    // Room is made through the core's trade window and by nothing else.
+    Expect(portBody.find("DoTrade(") != std::string::npos &&
+               portBody.find("ItemKept(winner, item)") != std::string::npos &&
+               portBody.find("proto->TotemCategory") != std::string::npos &&
+               portBody.find("DestroyItem(") == std::string::npos &&
+               portBody.find("DoDestroy(") == std::string::npos &&
+               portBody.find("MoveItemFromInventory(") == std::string::npos,
+           "a piece changes hands by trade, never a reserved one, and nothing is destroyed");
+    // A bound piece passes only as the core lets a won one pass, and only for an owed piece.
+    Expect(text.find("bool const mayPass = wonPiece && item->IsBOPTradable() && "
+                     "!item->IsBindedNotWith(receiver);") != std::string::npos &&
+               text.find("if (item->IsSoulBound() && !mayPass)") != std::string::npos &&
+               text.find("item->CanBeTraded(false, mayPass)") != std::string::npos &&
+               text.find("bool wonPiece = false)") != std::string::npos,
+           "a trade of a bound piece is refused unless it is a won one within its time");
+    Expect(portBody.find("facts.windowOpen = !item->IsSoulBound() || item->IsBOPTradable();") !=
+                   std::string::npos &&
+               portBody.find("facts.winnerAllowed = !item->IsBindedNotWith(winner);") !=
+                   std::string::npos &&
+               portBody.find("facts.peace = !holder->IsInCombat() && !winner->IsInCombat();") !=
+                   std::string::npos,
+           "the port reads the time, the right and the peace from the core");
+    Expect(text.find("{out.itemGuid, out.itemId, out.given, out.owedTo, now}") != std::string::npos &&
+               text.find("now, _councilOwed, port,") != std::string::npos,
+           "the poll remembers what is owed and asks for it");
     Expect(countIn(text, "MasterLootGive(") == countIn(portBody, "MasterLootGive(") + 1,
            "the port is the sole caller of the master-loot give");
     Expect(text.find("port.TryGive(ref, anchor->GetName(), master->GetName(), why)") !=
@@ -488,6 +715,11 @@ int main()
     TestFallbackHandOver();
     TestDecidedDelivery();
     TestCorpseUnavailableRetry();
+    TestRoomForAWonDrop();
+    TestAPieceIsOwed();
+    TestTheOwedPieceIsTraded();
+    TestWhoMayBeHandedAnOwedPiece();
+    TestThePieceAndWhoTakesIt();
     TestAdapterWiring();
     std::cout << "test_loot_council_lifecycle: ok\n";
 }
