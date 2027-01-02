@@ -5170,9 +5170,31 @@ void NoteHuntLoot(Player const* looter, uint32 count, uint32 itemEntry)
         it->second.lootEntries.push_back(itemEntry);
 }
 
-// A creature a family's raid killed, for the master looter to hand out. Only
-// kills by a roster character's raid under master loot are kept.
-void NoteCouncilKill(Player* killer, Creature* killed)
+// What the raid's council hands out from: a creature's corpse, or a chest that
+// holds an encounter's reward because its boss never dies (Majordomo's Cache of
+// the Firelord). Both carry the same kind of loot and the same list of who may
+// have it.
+Loot* CouncilLootOf(WorldObject* source)
+{
+    if (!source)
+        return nullptr;
+    if (Creature* creature = source->ToCreature())
+        return &creature->loot;
+    if (GameObject* chest = source->ToGameObject())
+        return &chest->loot;
+    return nullptr;
+}
+
+WorldObject* FindCouncilSource(Player const& through, ObjectGuid guid)
+{
+    if (guid.IsGameObject())
+        return ObjectAccessor::GetGameObject(through, guid);
+    return ObjectAccessor::GetCreature(through, guid);
+}
+
+// A creature a family's raid killed, or a chest it opened, for the master looter
+// to hand out. Only loot of a roster character's raid under master loot is kept.
+void NoteCouncilLoot(Player* killer, WorldObject* killed)
 {
     if (!killer || !killed)
         return;
@@ -5186,8 +5208,22 @@ void NoteCouncilKill(Player* killer, Creature* killed)
             family = g_councilRoster.count(member->GetGUID().GetRawValue()) != 0;
     if (!family)
         return;
+    // A chest's window is opened again and again by everyone who stands at it.
+    for (CouncilKill const& noted : g_councilKills)
+        if (noted.creature == killed->GetGUID())
+            return;
     if (g_councilKills.size() < 256)
         g_councilKills.push_back(CouncilKill{killed->GetGUID(), killer->GetGUID()});
+}
+
+// A raid's chest under group rules, as its window opens: the opener gets nothing
+// above the threshold by master loot, so the council hands it out as off a corpse.
+void NoteCouncilChest(Player* opener, ObjectGuid guid)
+{
+    GameObject* const chest = ObjectAccessor::GetGameObject(*opener, guid);
+    if (chest && chest->GetGoType() == GAMEOBJECT_TYPE_CHEST &&
+        chest->GetGOInfo()->chest.groupLootRules)
+        NoteCouncilLoot(opener, chest);
 }
 
 // ----------------------------------------- what an equip displaced (#372) --
@@ -9044,7 +9080,7 @@ public:
     {
         HoldBrdBarOnKill(killed);
         NoteHuntKill(killer, killed);
-        NoteCouncilKill(killer, killed);
+        NoteCouncilLoot(killer, killed);
         RecordBossKill(killer, killed);
     }
 
@@ -9052,7 +9088,7 @@ public:
     {
         HoldBrdBarOnKill(killed);
         NoteHuntKill(owner, killed);
-        NoteCouncilKill(owner, killed);
+        NoteCouncilLoot(owner, killed);
         RecordBossKill(owner, killed);
     }
 
@@ -25079,13 +25115,13 @@ private:
         Player* anchor = ObjectAccessor::FindPlayer(corpse.anchor);
         if (!anchor || !anchor->IsInWorld())
             return false;
-        Creature* creature = ObjectAccessor::GetCreature(*anchor, corpse.creature);
+        WorldObject* creature = FindCouncilSource(*anchor, corpse.creature);
         if (!creature)
             return false;
         Group* group = anchor->GetGroup();
         if (!group || !group->isRaidGroup() || group->GetLootMethod() != MASTER_LOOT)
             return false;
-        Loot& loot = creature->loot;
+        Loot& loot = *CouncilLootOf(creature);
         if (loot.empty())
             return false;
 
@@ -25194,10 +25230,10 @@ private:
     // window check is replaced by the master looter standing at the corpse.
     // Static, not a member habit: the master-loot port adapter below calls
     // it from a nested struct, and it reads nothing from the worldscript.
-    static bool MasterLootGive(Group* group, Creature* creature, unsigned slot,
+    static bool MasterLootGive(Group* group, WorldObject* creature, unsigned slot,
                                Player* target, std::string& why)
     {
-        Loot& loot = creature->loot;
+        Loot& loot = *CouncilLootOf(creature);
         if (slot >= loot.items.size())
         {
             why = "the drop is gone";
@@ -25387,8 +25423,8 @@ private:
     // anchor alone is not enough (mod-overseer issue 1806): a member between
     // maps, out of the world or briefly out of the group cannot see a corpse
     // whose loot is still there.
-    static Creature* ReachCouncilCorpse(CouncilDrop const& drop, Group*& group,
-                                        Player*& reacher)
+    static WorldObject* ReachCouncilCorpse(CouncilDrop const& drop, Group*& group,
+                                           Player*& reacher)
     {
         group = nullptr;
         reacher = nullptr;
@@ -25402,8 +25438,8 @@ private:
         {
             if (!through || !through->IsInWorld() || !through->GetGroup())
                 continue;
-            if (Creature* creature =
-                    ObjectAccessor::GetCreature(*through, ObjectGuid(drop.creature)))
+            if (WorldObject* creature =
+                    FindCouncilSource(*through, ObjectGuid(drop.creature)))
             {
                 group = through->GetGroup();
                 reacher = through;
@@ -25429,7 +25465,7 @@ private:
             view.ranked = drop.ranked;
             Group* group = nullptr;
             Player* reacher = nullptr;
-            Creature* creature = ReachCouncilCorpse(view, group, reacher);
+            WorldObject* creature = ReachCouncilCorpse(view, group, reacher);
             if (!creature || !group || !reacher)
                 return sight;
             sight.reachable = true;
@@ -25450,9 +25486,8 @@ private:
                                                 std::string& why) override
         {
             Player* through = ObjectAccessor::FindPlayerByName(reacher);
-            Creature* creature =
-                through ? ObjectAccessor::GetCreature(*through, ObjectGuid(drop.creature))
-                        : nullptr;
+            WorldObject* creature =
+                through ? FindCouncilSource(*through, ObjectGuid(drop.creature)) : nullptr;
             Group* group = through ? through->GetGroup() : nullptr;
             if (!through || !creature || !group)
             {
@@ -25577,7 +25612,10 @@ private:
             OpenRollCouncil(rollKey, roll);
 
         for (CouncilKill const& kill : kills)
-            _councilCorpses.push_back(CouncilCorpse{kill.creature, kill.killer, now});
+            if (std::none_of(_councilCorpses.begin(), _councilCorpses.end(),
+                             [&kill](CouncilCorpse const& known)
+                             { return known.creature == kill.creature; }))
+                _councilCorpses.push_back(CouncilCorpse{kill.creature, kill.killer, now});
         for (auto it = _councilCorpses.begin(); it != _councilCorpses.end();)
         {
             // A corpse is looked at for five minutes, which is longer than any
@@ -102424,7 +102462,10 @@ public:
         if (lootGuid.IsItem())
             OverseerWorldScript::TakeDisenchantLoot(player, lootGuid, *loot);
         else if (lootGuid.IsGameObject())
+        {
             OverseerWorldScript::TakeChestLoot(player, lootGuid, *loot);
+            NoteCouncilChest(player, lootGuid);
+        }
     }
 };
 
