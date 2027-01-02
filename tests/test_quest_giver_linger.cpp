@@ -105,6 +105,18 @@ void TheAdapterLingersAndTheRowLiftsIt()
     std::size_t const take = src.find("player->AddQuestAndCheckCompletion(quest, giver);", doQuest);
     Expect(doQuest != std::string::npos && refusal < lift && lift < take,
            "DoQuest ends the linger once the giver was read, before any answer");
+
+    // A use at the quest's ender (a bauble at the shrine, beside the creature that
+    // takes the quest) is that row too: the hold must be off before the use asks
+    // whether another verb holds the character.
+    std::size_t const doUse = src.find("static char const* DoQuestUse(");
+    std::size_t const parsed = src.find("return refuse(request.error);", doUse);
+    std::size_t const useLift = src.find("EndQuestHolderLinger(who);", doUse);
+    std::size_t const useGate =
+        src.find("QuestUserFacts(who, QUEST_USE_HOLD_VERB);", doUse);
+    Expect(doUse != std::string::npos && useLift != std::string::npos && parsed < useLift &&
+               useLift < useGate,
+           "DoQuestUse ends the linger of a well formed row before it reads the holds");
 }
 
 void TheDiagnosticFindsTheLiving()
