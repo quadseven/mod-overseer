@@ -244,8 +244,9 @@ public:
 // was allowed the drop. So the piece is remembered, and its holder trades it to
 // the winner once the two stand together.
 
-// The core counts two hours of the holder's play, so the clock on the wall is
-// never ahead of it.
+// The core counts two hours of the holder's play. This is two hours on the wall,
+// so a piece is let go at the same time, or earlier when its holder was offline
+// for a while; it is never asked for after the core's own time.
 inline constexpr long OWED_SECONDS = 2 * 60 * 60;
 // How often one owed piece is looked at.
 inline constexpr long OWED_ASK_SECONDS = 30;

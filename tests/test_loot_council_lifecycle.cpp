@@ -502,7 +502,7 @@ void TestTheOwedPieceIsTraded()
     poll(1000 + OWED_SECONDS);
     Expect(owed.empty() && port.owedAsked == before && said.size() == 1 &&
                said[0] == "Grug lost it: the two stand apart",
-           "after two hours it is let go with the last reason, and not asked again");
+           "after two hours on the wall it is let go with the last reason, and not asked again");
 }
 
 void TestWhoMayBeHandedAnOwedPiece()
