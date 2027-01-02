@@ -3299,6 +3299,14 @@ bool RatchetProgressed(float reading, float best, RatchetLimits const& limits,
     return false;
 }
 
+FollowStallStep ReadFollowStall(bool seen, RatchetVerdict const& progress,
+                                bool leaderInFlight)
+{
+    if (!seen || progress.progressed || leaderInFlight)
+        return FollowStallStep::Restart;
+    return progress.stalled ? FollowStallStep::Stalled : FollowStallStep::Waiting;
+}
+
 RatchetVerdict Ratchet(RatchetState& state, float reading, time_t now,
                        RatchetLimits const& limits)
 {

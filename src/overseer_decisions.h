@@ -4463,6 +4463,22 @@ struct RatchetVerdict
 bool RatchetProgressed(float reading, float best, RatchetLimits const& limits,
                        bool seen = true);
 
+// WHAT ONE POLL SAYS ABOUT A FOLLOWER THAT MAY HAVE STOPPED.
+enum class FollowStallStep : std::uint8_t
+{
+    Restart,  // a new mark, here and now: nothing is held against it yet
+    Waiting,  // standing, and not for a whole window
+    Stalled,  // standing for a whole window while it could have walked
+};
+
+// A LEADER IN THE AIR CANNOT BE FOLLOWED, so a follower that stands still
+// meanwhile has not stalled. Its own way back is granted on the poll that sees
+// the leader land, and a mark kept over the flight was read on that same poll:
+// the leader turned back for a member that was just leaving to join it, and the
+// two flew past each other. The clock starts when he lands.
+FollowStallStep ReadFollowStall(bool seen, RatchetVerdict const& progress,
+                                bool leaderInFlight);
+
 // The whole thing: compare, then either restart the clock or say how long it
 // has been running. A poll that progressed is never also stalled - it has just
 // restarted the clock - so the two verdicts read as the alternatives they are.
