@@ -29257,7 +29257,12 @@ private:
             if (!door || OverseerDecisions::SpirePortalLastYards(
                     NavmeshWayYards(bot, door->stageX, door->stageY, door->stageZ),
                     bot->GetExactDist2d(door->stageX, door->stageY),
-                    bot->GetPositionZ() - door->stageZ))
+                    bot->GetPositionZ() - door->stageZ) ||
+                // The plain distance first: no path is shorter.
+                (bot->GetExactDist2d(wx, wy) <=
+                     OverseerDecisions::SpireDoorSearch::STRAIGHT_IN_YARDS &&
+                 OverseerDecisions::SpirePortalStraightIn(NavmeshWayYards(bot, wx, wy, wz),
+                                                          wz - bot->GetPositionZ())))
                 spireDoor = false;
             else
             {

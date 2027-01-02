@@ -143,6 +143,13 @@ void ThePortalIsNotTheDoorsOwnPlace()
               SpirePortalLastYards(-1.f, beside, 0.f));
     Check("on the ramp under it he is not", !SpirePortalLastYards(-1.f, 3.f, -20.f));
     Check("nor over it", !SpirePortalLastYards(-1.f, 3.f, 20.f));
+    // ELEVEN YARDS OFF AND SIX BELOW, on the piece of ground that holds the trigger: no way to
+    // the staging point, and a whole one of twelve yards to the trigger.
+    Check("it is not on the floor before the door", !SpirePortalLastYards(-1.f, 11.4f, -6.f));
+    Check("it goes straight in", SpirePortalStraightIn(12.f, 6.f));
+    Check("not without a whole path to the trigger", !SpirePortalStraightIn(-1.f, 6.f));
+    Check("nor from far off", !SpirePortalStraightIn(45.f, 1.f));
+    Check("nor from the ramp under it", !SpirePortalStraightIn(12.f, 20.f));
 }
 
 // The step was for whom the module steers itself, which is the roster: of a raid's ten the
@@ -181,6 +188,14 @@ void TheAdapterDoesIt()
     std::string::size_type const portal = step.find("SpirePortalAim(wx, wy, wz)");
     std::string::size_type const lastYards = step.find("SpirePortalLastYards(");
     std::string::size_type const wide = step.find("SpireDoorWay(bot, wx, wy, wz, coreHasIt);");
+    std::string::size_type const straight =
+        step.find("SpirePortalStraightIn(NavmeshWayYards(bot, wx, wy, wz),");
+    Check("the trigger's own path is asked before the aim is changed to the door",
+          straight != std::string::npos && lastYards < straight &&
+              straight < step.find("wx = door->stageX;"));
+    std::string::size_type const near = step.find("SpireDoorSearch::STRAIGHT_IN_YARDS");
+    Check("and only from close by, for each such question is a path worked out",
+          near != std::string::npos && lastYards < near && near < straight);
     Check("an aim on the portal is told apart before the search",
           portal != std::string::npos && portal < lastYards && lastYards < wide &&
               wide != std::string::npos);
