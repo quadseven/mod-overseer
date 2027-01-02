@@ -63991,6 +63991,7 @@ private:
         // attempt is over, and every poll until the release finishes lets go
         // again rather than walking anybody back in (#1201).
         bool attemptEnding{false};
+        bool clientLossRegroup{false};  // RaidClientLossRegroup
         // When that release first did not finish, so the wait for the living
         // still inside is bounded (#1222, RaidReleaseDisbandsAnyway).
         time_t attemptEndingSince{0};
@@ -66999,8 +67000,11 @@ private:
             OverseerDecisions::RaidBossWipesSeen(run.bossWipes, run.bossesDone);
             facts.wipesSinceBoss = run.bossWipes.count;
 
+            facts.clientLossRegroup = run.clientLossRegroup;
             OverseerDecisions::RaidRunStep const step =
                 OverseerDecisions::StepRaidRun(run.phase, facts);
+            run.clientLossRegroup = OverseerDecisions::RaidClientLossRegroup(
+                run.clientLossRegroup, run.phase, step, facts);
 
             if (OverseerDecisions::RaidBossWipeIsNew(run.phase, step, facts))
             {

@@ -23741,6 +23741,9 @@ struct RaidRunFacts
     // the ordinary revival, or a seat ENTER went in without. Inside the door
     // nothing else walks them back (#1753).
     unsigned livingOutside{0};
+    // This regroup follows a loss of the head's client in CLEAR and nothing else
+    // (RaidClientLossRegroup): HOLD does not wait for raiders outside.
+    bool clientLossRegroup{false};
     bool headAssembled{false};
     unsigned headApproachFailures{0}; // missed staging deadlines this run
     bool headInside{false};
@@ -24018,6 +24021,12 @@ bool RaidBossWipeIsNew(RaidRunPhase current, RaidRunStep const& step, RaidRunFac
 
 bool RaidRunCountsWipe(RaidRunPhase current, RaidRunStep const& step,
                        RaidRunFacts const& facts);
+
+// Is the run regrouping only because the head's client was gone for a while? Set
+// by the step that leaves CLEAR for it, kept through RECOVER and HOLD, and dropped
+// by a wipe, a ghost to fetch, or a head who stands outside with his client.
+bool RaidClientLossRegroup(bool was, RaidRunPhase current, RaidRunStep const& step,
+                           RaidRunFacts const& facts);
 
 // THE SAME RULE, AND THE SAME HOLD, FOR BOTH COORDINATORS (#1201). A run that
 // wipes twice at the same place inside WIPE_LOOP_SECONDS ends the attempt
