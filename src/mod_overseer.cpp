@@ -14843,7 +14843,8 @@ private:
             // what to remove. It was removing it into a sweep that could not see
             // a hold existed.
             if (!botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT) &&
-                !HeldAfterRevival(p->GetName()) && !HeldStill(p->GetName()))
+                !HeldAfterRevival(p->GetName()) && !HeldStill(p->GetName()) &&
+                !_raidWalkFollow.count(p->GetName()))
             {
                 LOG_WARN("module.overseer",
                          "overseer: '{}' had a master but no follow strategy - granting "
@@ -30539,6 +30540,48 @@ private:
         }
     }
 
+    // `follow` OFF FOR THAT WALK, AND BACK AFTER IT (#2058). The loan put `new rpg` on
+    // beside it, and a raider outside follows a leader who may stand anywhere: past
+    // sight range one step of `follow` is a walk all the way to the leader, and the far
+    // walk waits for any walk under way to end before it takes its own aim again.
+    std::set<std::string> _raidWalkFollow;
+
+    void TakeFollowForTheRaidWalk(std::string const& name, PlayerbotAI* botAI)
+    {
+        if (!botAI->HasStrategy("follow", BOT_STATE_NON_COMBAT) || !WalksToItsRaid(name))
+            return;
+        botAI->ChangeStrategy("-follow", BOT_STATE_NON_COMBAT);
+        _raidWalkFollow.insert(name);
+    }
+
+    // Who leads its group follows nobody, so it is given nothing back.
+    void ReturnRaidWalkFollow()
+    {
+        namespace D = OverseerDecisions;
+        for (auto it = _raidWalkFollow.begin(); it != _raidWalkFollow.end();)
+        {
+            std::string const& name = *it;
+            Player* const member = ObjectAccessor::FindPlayerByName(name);
+            PlayerbotAI* const ai = member ? GET_PLAYERBOT_AI(member) : nullptr;
+            D::RaidWalkLoanFacts facts;
+            facts.online = ai != nullptr;
+            facts.walked = WalksToItsRaid(name);
+            facts.flies = member && member->IsInFlight();
+            facts.held = HeldStill(name) || HeldAfterRevival(name);
+            facts.steersAnyway = member && LeadsItsParty(member);
+            D::RaidWalkLoan const step = D::ReadRaidWalkLoan(facts);
+            if (step == D::RaidWalkLoan::Keep)
+            {
+                ++it;
+                continue;
+            }
+            if (step == D::RaidWalkLoan::TakeBack &&
+                !ai->HasStrategy("follow", BOT_STATE_NON_COMBAT))
+                ai->ChangeStrategy("+follow", BOT_STATE_NON_COMBAT);
+            it = _raidWalkFollow.erase(it);
+        }
+    }
+
     bool MaySteerItself(std::string const& name) const
     {
         return IsEscorted(name) || WalksItsGuard(name) || WalksItsOwnErrand(name) ||
@@ -37137,6 +37180,7 @@ private:
             // patches/mod-playerbots/0005-wander-npc-can-be-aimed.patch adds this
             // overload. The no-argument ChangeToWanderNpc() upstream ships takes
             // no target, which is the entire reason this feature did not exist.
+            TakeFollowForTheRaidWalk(name, botAI);
             botAI->rpgInfo.ChangeToWanderNpc(moverEntry, aimAt);
             // Spent. One poll's exception, not a mode - see TravelState.
             state.reissue = false;
@@ -67457,6 +67501,7 @@ private:
         }
         DriveRaidDoorHolds();
         SettleRaidWalkLoans();
+        ReturnRaidWalkFollow();
         ReturnRaidStayLeases(ghostsWalked);
     }
 
