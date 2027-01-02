@@ -15108,7 +15108,10 @@ private:
             // KEPT FOR THE FETCH. A follower that has not moved for the whole stall
             // window and is not on its first reading is not walking back, whatever
             // its catch-up aim says, and the leader must not wait for it.
-            stall.stalled = stall.seen && progress.stalled && !progress.progressed;
+            OverseerDecisions::FollowStallStep const step =
+                OverseerDecisions::ReadFollowStall(stall.seen, progress,
+                                                   leader->IsInFlight());
+            stall.stalled = step == OverseerDecisions::FollowStallStep::Stalled;
 
             // The same reading DriveCatchUp takes below, from the same pair of
             // players, so the two can never disagree about them again (#241).
@@ -15123,7 +15126,7 @@ private:
             // the reading is not a reading at all. On every other poll that
             // reaches this branch the ratchet has already set it, to the same
             // second.
-            if (!stall.seen || progress.progressed)
+            if (step == OverseerDecisions::FollowStallStep::Restart)
             {
                 stall.seen = true;
                 stall.x = p->GetPositionX();
