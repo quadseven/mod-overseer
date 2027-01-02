@@ -66799,6 +66799,7 @@ private:
             // five minutes even if one cannot afford the repair. The module
             // decides the hold, the once-only lines and the brain; this reads
             // the seats, repairs, uses, and asks the dungeon module.
+            bool prepHoldsPull = false;
             if (run.phase == RaidRunPhase::Clear)
             {
                 OverseerDecisions::RaidPrepReading pull;
@@ -66857,6 +66858,7 @@ private:
                     }
                 OverseerDecisions::RaidPrepEffects const pullEffects =
                     OverseerDecisions::StepPrepGates(run.prep, pull);
+                prepHoldsPull = OverseerDecisions::RaidPrepHoldsPull(pullEffects);
                 LogRaidPrep(pullEffects);
                 ApplyRaidPrepRepairs(pullEffects, roster.family, repairFloor, bossesDone);
                 // CONSUMABLES (#1460). Each seat that carries a listed
@@ -66890,8 +66892,10 @@ private:
                 if (pullEffects.brainChangeRequested)
                 {
                     bool const shouldPause = pullEffects.pauseBrain;
-                    bool any = false;
-                    bool allAccepted = true;
+                    // Every member is asked, the head's answer counts: its brain
+                    // drives the raid, and another one's refusal is only named.
+                    bool headAccepted = false;
+                    std::string refused;
                     if (group)
                     {
                         for (GroupReference* ref = group->GetFirstMember(); ref;
@@ -66903,29 +66907,29 @@ private:
                                                   : nullptr;
                             if (!ai)
                                 continue;
-                            any = true;
-                            if (!ai->DoSpecificAction(
+                            if (ai->DoSpecificAction(
                                     "dc pause",
                                     Event("dc", shouldPause ? "pause" : "resume", head), true))
-                                allAccepted = false;
+                                headAccepted = headAccepted || member == head;
+                            else
+                                refused += (refused.empty() ? "" : ", ") + member->GetName();
                         }
                     }
-                    if (any && allAccepted)
-                        run.prep.brainPaused = shouldPause;
-                    else
-                    {
-                        run.prep.brainRefusedAt = std::time(nullptr);
-                        LOG_WARN("module.overseer",
-                                 "overseer: raid run for family '{}' could not {} the "
-                                 "dungeon brain for its repair hold; retrying",
-                                 roster.family, shouldPause ? "pause" : "resume");
-                    }
+                    OverseerDecisions::RecordRaidPrepBrainAnswer(
+                        run.prep, shouldPause, headAccepted, std::time(nullptr));
+                    LOG_INFO("module.overseer",
+                             "overseer: raid run for family '{}' {} the dungeon brain for its "
+                             "repair hold - the head {}, refused by: {}",
+                             roster.family, shouldPause ? "pauses" : "resumes",
+                             headAccepted ? "accepted" : "did not take it, it is asked again",
+                             refused.empty() ? "nobody" : refused);
                 }
             }
             if (run.phase == RaidRunPhase::Clear && door && facts.ordered)
             {
                 OverseerDecisions::RaidClearStallAction const stall =
-                    RaidClearStall(roster.family, run, head, door, anyBusy, bossesDone);
+                    RaidClearStall(roster.family, run, head, door, anyBusy || prepHoldsPull,
+                                   bossesDone);
                 facts.stallRegroup = stall == OverseerDecisions::RaidClearStallAction::Regroup;
                 OverseerDecisions::RaidTriesSpentFacts spent;
                 spent.stopReason = RaidTriesSpentWords(group, door, run);

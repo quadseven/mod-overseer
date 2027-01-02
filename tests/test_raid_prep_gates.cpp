@@ -87,12 +87,8 @@ RaidPrepReading PreForm(std::time_t now, std::vector<RaidPrepSeatReading> seats)
 void ApplyBrain(RaidPrepEffects const& effects, RaidPrepGateState& state,
                 std::time_t now, bool accepted)
 {
-    if (!effects.brainChangeRequested)
-        return;
-    if (accepted)
-        state.brainPaused = effects.pauseBrain;
-    else
-        state.brainRefusedAt = now;
+    if (effects.brainChangeRequested)
+        RecordRaidPrepBrainAnswer(state, effects.pauseBrain, accepted, now);
 }
 
 constexpr std::time_t T0 = 1794000000;
@@ -342,6 +338,65 @@ void PrePullBrainRetriesAfterRefusal()
           retry.brainChangeRequested && retry.pauseBrain);
 }
 
+// The live fault before Majordomo: the pause was asked, one of forty refused, the
+// refusal was written down as "not paused", and the resume was never sent.
+void PrePullPauseThatMayHaveLandedIsAlwaysLifted()
+{
+    RaidPrepSeatReading shortSeat = Seat("tank");
+    shortSeat.lowestDurabilityPct = 40;
+    shortSeat.repairerInReach = false;
+    RaidPrepSeatReading ready = shortSeat;
+    ready.lowestDurabilityPct = 90;
+
+    {
+        RaidPrepGateState state;
+        ApplyBrain(StepPrepGates(state, Pull(T0, 8, {shortSeat})), state, T0, false);
+        std::time_t const later = T0 + RAID_PREP_BRAIN_RETRY_SECONDS;
+        RaidPrepEffects const lifted = StepPrepGates(state, Pull(later, 8, {ready}));
+        Check("a refused pause is lifted all the same",
+              lifted.brainChangeRequested && !lifted.pauseBrain);
+        ApplyBrain(lifted, state, later, false);
+        std::time_t const again = later + RAID_PREP_BRAIN_RETRY_SECONDS;
+        RaidPrepEffects const retried = StepPrepGates(state, Pull(again, 8, {ready}));
+        Check("a refused resume is asked again", retried.brainChangeRequested && !retried.pauseBrain);
+        ApplyBrain(retried, state, again, true);
+        Check("once lifted nothing more is asked",
+              !StepPrepGates(state, Pull(again + RAID_PREP_BRAIN_RETRY_SECONDS, 8, {ready}))
+                   .brainChangeRequested);
+    }
+    {
+        // The next boss starts a new gate. A pause of the last one is not forgotten.
+        RaidPrepGateState state;
+        ApplyBrain(StepPrepGates(state, Pull(T0, 8, {shortSeat})), state, T0, true);
+        RaidPrepEffects const next = StepPrepGates(state, Pull(T0 + 5, 9, {ready}));
+        Check("a pause outlives its gate until it is lifted",
+              next.brainChangeRequested && !next.pauseBrain);
+    }
+    {
+        RaidPrepGateState state;
+        Check("a raid that never paused is sent no resume",
+              !StepPrepGates(state, Pull(T0, 8, {ready})).brainChangeRequested);
+    }
+}
+
+// The stall clock of CLEAR runs five minutes, as long as a repair hold may take.
+// A hold the run itself asked for is no stall, and it is bounded.
+void PrePullHoldStopsTheStallClockForItsOwnTimeOnly()
+{
+    RaidPrepGateState state;
+    RaidPrepSeatReading shortSeat = Seat("tank");
+    shortSeat.lowestDurabilityPct = 40;
+    shortSeat.repairerInReach = false;
+    Check("a hold stops the clock",
+          RaidPrepHoldsPull(StepPrepGates(state, Pull(T0, 8, {shortSeat}))));
+    Check("still inside its time",
+          RaidPrepHoldsPull(StepPrepGates(state, Pull(T0 + 299, 8, {shortSeat}))));
+    Check("a hold past its time lets the clock run",
+          !RaidPrepHoldsPull(StepPrepGates(state, Pull(T0 + 301, 8, {shortSeat}))));
+    Check("no hold, no stop",
+          !RaidPrepHoldsPull(StepPrepGates(state, Pull(T0 + 302, 3, {shortSeat}))));
+}
+
 void PrePullConsumablesHoldOnceAndLogNothingToUseOnce()
 {
     RaidPrepGateState state;
@@ -404,6 +459,8 @@ int main()
     PrePullBrainPausesBeforeMajordomoAndResumes();
     PrePullBrainResumesWhenTheLastSeatIsReady();
     PrePullBrainRetriesAfterRefusal();
+    PrePullPauseThatMayHaveLandedIsAlwaysLifted();
+    PrePullHoldStopsTheStallClockForItsOwnTimeOnly();
     PrePullConsumablesHoldOnceAndLogNothingToUseOnce();
     PrePullIgnoresOtherBosses();
     DispatcherRoutesEveryGate();

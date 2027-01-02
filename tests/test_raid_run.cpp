@@ -240,7 +240,9 @@ void ThePrePullHoldIsWiredIntoTheRun()
           Has(pull, "timed out after 300 seconds") &&
               Has(pull, "complete - every seat is at or above"));
     Check("the brain pauses only while held and not timed out",
-          Has(pull, "bool const shouldPause = effects.hold && !holdTimedOut;"));
+          Has(pull, "effects.pullHoldTimedOut = holdTimedOut;") &&
+              Has(pull, "bool const shouldPause = RaidPrepHoldsPull(effects);") &&
+              Has(module, "return effects.hold && !effects.pullHoldTimedOut;"));
 }
 
 void CheckString(char const* what, std::string const& got, std::string const& want)
