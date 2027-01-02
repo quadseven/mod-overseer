@@ -99944,6 +99944,10 @@ private:
         WorldSession* session = who->GetSession();
         Map* map = who->GetMap();
 
+        // The use is the quest row a walk to a quest holder lingers for, as a take,
+        // a hand-in and a talk are (#1392). Left in force, that hold refused the
+        // use for the whole minute it lasts.
+        EndQuestHolderLinger(who);
         D::QuestUseGateFacts gate = QuestUserFacts(who, QUEST_USE_HOLD_VERB);
         gate.gameObject = request.gameObject;
         gate.here = request.here;
