@@ -22,6 +22,100 @@ enum class GiveResult
     Refused,
 };
 
+// The refusal that room in the recipient's bags would undo.
+inline constexpr char const* RECIPIENT_BAGS_FULL = "the recipient's bags are full";
+
+// ------------------------------------------------ room for a won drop --
+//
+// A winner with full bags hands one plain piece to a raider beside it and then
+// takes the drop, as a player does at a corpse. Nothing is destroyed: the piece
+// changes hands through the core's own trade window. Most raid drops bind to
+// whoever takes them, so a drop that goes to the next in line is lost to the one
+// it was decided for.
+
+// One carried stack of the winner, as the adapter read it.
+struct CarriedPiece
+{
+    std::uint32_t itemClass{0};
+    std::uint32_t subClass{0};
+    std::uint32_t quality{0};
+    std::uint32_t sellPrice{0};
+    std::uint32_t count{0};
+    std::uint32_t toolCategory{0};  // the core's TotemCategory: a tool of a trade
+    bool tradeable{false};  // not bound, and the core lets it be traded
+    bool reserved{false};   // kept for its holder, or tied to a quest
+};
+
+// One raider who could take the piece.
+struct RoomHolder
+{
+    std::string name;
+    unsigned freeSlots{0};
+    float yards{0.0f};
+    bool alive{false};
+};
+
+// The core trades within 11.11 yards; a step is kept in hand.
+inline constexpr float ROOM_TRADE_YARDS = 10.0f;
+// The helper keeps a slot of its own.
+inline constexpr unsigned ROOM_HELPER_FREE_SLOTS = 2;
+
+// A piece the winner can do without until the raid is over: plain or uncommon,
+// with a price a vendor pays, and nothing it drinks, casts with, shoots or needs
+// for a quest, a lock or a trade. A piece without a price is often worth more than it says.
+inline bool MayChangeHands(CarriedPiece const& piece)
+{
+    if (!piece.tradeable || piece.reserved || piece.count == 0 || piece.sellPrice == 0 ||
+        piece.quality > 2 || piece.toolCategory != 0)
+        return false;
+    switch (piece.itemClass)
+    {
+        case 0:   // consumable
+        case 5:   // reagent
+        case 6:   // projectile
+        case 12:  // quest
+        case 13:  // key
+            return false;
+        case 2:   // weapon: the trade tools (14) and the fishing poles (20) stay
+            return piece.subClass != 14 && piece.subClass != 20;
+        case 7:   // trade goods: all but the jeweler's kit (11) may go
+            return piece.subClass != 11;
+        case 15:  // miscellaneous: its first subclass is the reagents
+            return piece.subClass != 1;
+        default:
+            return true;
+    }
+}
+
+// The index of the piece to hand over, or -1: lowest quality first, then the
+// stack a vendor pays least for, then the first one carried.
+inline int PieceToHandOver(std::vector<CarriedPiece> const& pieces)
+{
+    int best = -1;
+    auto const worth = [](CarriedPiece const& piece)
+    { return std::make_pair(piece.quality, std::uint64_t(piece.sellPrice) * piece.count); };
+    for (std::size_t i = 0; i < pieces.size(); ++i)
+        if (MayChangeHands(pieces[i]) &&
+            (best < 0 || worth(pieces[i]) < worth(pieces[static_cast<std::size_t>(best)])))
+            best = static_cast<int>(i);
+    return best;
+}
+
+// The index of the raider who takes it, or -1: the one with the most room.
+inline int WhoTakesThePiece(std::vector<RoomHolder> const& raiders)
+{
+    int best = -1;
+    for (std::size_t i = 0; i < raiders.size(); ++i)
+    {
+        RoomHolder const& one = raiders[i];
+        if (!one.alive || one.yards > ROOM_TRADE_YARDS || one.freeSlots < ROOM_HELPER_FREE_SLOTS)
+            continue;
+        if (best < 0 || one.freeSlots > raiders[static_cast<std::size_t>(best)].freeSlots)
+            best = static_cast<int>(i);
+    }
+    return best;
+}
+
 // Where a council row can end up. The lifecycle only ever moves a row
 // forward, and the store's SQL keeps the guards: a heuristic verdict only on
 // an open row, a lapse only on an open or decided one.
@@ -180,7 +274,26 @@ public:
     // refusal's reason otherwise.
     virtual GiveResult TryGive(DropRef const& drop, std::string const& reacher,
                                std::string const& name, std::string& why) = 0;
+    // Free one slot in the named member's bags, and say how; "" when it could not.
+    virtual std::string MakeRoom(DropRef const& drop, std::string const& reacher,
+                                 std::string const& name) = 0;
 };
+
+// The second ask after a first give, when only room was missing and room was made.
+inline GiveResult GiveAgainWithRoom(GiveResult first, MasterLootPort& port, DropRef const& drop,
+                                    std::string const& reacher, std::string const& name,
+                                    std::string& why, std::string& room)
+{
+    if (first != GiveResult::Refused || why != RECIPIENT_BAGS_FULL)
+        return first;
+    std::string const made = port.MakeRoom(drop, reacher, name);
+    if (made.empty())
+        return first;
+    GiveResult const second = port.TryGive(drop, reacher, name, why);
+    if (second == GiveResult::Given)
+        room = made;
+    return second;
+}
 
 // A MasterLootPort for tests: one scripted sight for every corpse and one
 // scripted give per name, recording every name it was asked to try.
@@ -190,6 +303,18 @@ public:
     CorpseSight sight;
     std::map<std::string, std::pair<GiveResult, std::string>> gives;
     std::vector<std::string> tried;
+    std::map<std::string, std::string> rooms;  // who can be helped, and how
+    std::vector<std::string> roomAsked;
+
+    std::string MakeRoom(DropRef const&, std::string const&, std::string const& name) override
+    {
+        roomAsked.push_back(name);
+        auto const made = rooms.find(name);
+        if (made == rooms.end())
+            return std::string();
+        gives[name] = {GiveResult::Given, "4242"};
+        return made->second;
+    }
 
     CorpseSight SeeCorpse(DropRef const&) override { return sight; }
 
@@ -367,10 +492,14 @@ void DeliverDecidedDrops(std::time_t now, Drops& drops, CouncilStore& store,
             continue;
         }
 
+        std::string room;
         HandOver const hand = HandOverDrop(
             drop.recipient, drop.ranked, sight.master,
             [&](std::string const& name, std::string& why)
-            { return port.TryGive(ref, sight.reacher, name, why); });
+            {
+                GiveResult const first = port.TryGive(ref, sight.reacher, name, why);
+                return GiveAgainWithRoom(first, port, ref, sight.reacher, name, why, room);
+            });
         std::uint64_t const itemGuid =
             std::strtoull(hand.itemGuid.c_str(), nullptr, 10);
 
@@ -393,6 +522,8 @@ void DeliverDecidedDrops(std::time_t now, Drops& drops, CouncilStore& store,
                                              ? "nobody it upgrades; the master looter holds it"
                                              : "handed to " + hand.given + " instead - " +
                                                    hand.refusals);
+            if (!room.empty())
+                outcome += " (" + room + ")";
             OverseerDecisions::FitItemStoryColumn(outcome);
             store.MarkGiven(it->first, hand.given, itemGuid, outcome);
             DropOutcome out{DropOutcome::Kind::Given, it->first, hand.given, itemGuid,

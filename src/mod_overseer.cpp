@@ -25238,7 +25238,7 @@ private:
             msg = EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
         if (msg != EQUIP_ERR_OK)
         {
-            why = msg == EQUIP_ERR_INVENTORY_FULL      ? "the recipient's bags are full"
+            why = msg == EQUIP_ERR_INVENTORY_FULL      ? OverseerLootCouncil::RECIPIENT_BAGS_FULL
                   : msg == EQUIP_ERR_CANT_CARRY_MORE_OF_THIS ? "the recipient already has one"
                                                              : "the recipient cannot take it";
             return false;
@@ -25464,6 +25464,81 @@ private:
                 return OverseerLootCouncil::GiveResult::Given;
             return why == "the drop is gone" ? OverseerLootCouncil::GiveResult::DropGone
                                              : OverseerLootCouncil::GiveResult::Refused;
+        }
+
+        // One plain piece goes to the raider beside the winner with the most
+        // room, through the core's trade window (DoTrade), which has the last
+        // word on distance, binding and reservations.
+        std::string MakeRoom(OverseerLootCouncil::DropRef const& drop,
+                             std::string const& /*reacher*/, std::string const& name) override
+        {
+            Player* winner = name.empty() ? nullptr : ObjectAccessor::FindPlayerByName(name);
+            Group* group = winner && winner->IsInWorld() ? winner->GetGroup() : nullptr;
+            if (!group)
+                return std::string();
+
+            std::vector<Item*> stacks;
+            std::vector<OverseerLootCouncil::CarriedPiece> pieces;
+            auto consider = [&](Item* item)
+            {
+                ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+                if (!proto)
+                    return;
+                OverseerLootCouncil::CarriedPiece piece;
+                piece.itemClass = proto->Class;
+                piece.subClass = proto->SubClass;
+                piece.quality = proto->Quality;
+                piece.sellPrice = proto->SellPrice;
+                piece.count = item->GetCount();
+                piece.toolCategory = proto->TotemCategory;
+                piece.tradeable = !item->IsSoulBound() && item->CanBeTraded();
+                piece.reserved = ItemKept(winner, item) || proto->StartQuest != 0 ||
+                                 winner->HasQuestForItem(proto->ItemId);
+                stacks.push_back(item);
+                pieces.push_back(piece);
+            };
+            for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+                consider(winner->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+            for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END;
+                 ++bagSlot)
+                if (Bag* bag = winner->GetBagByPos(bagSlot))
+                    for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
+                        consider(bag->GetItemByPos(static_cast<uint8>(slot)));
+
+            std::vector<OverseerLootCouncil::RoomHolder> raiders;
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* member = ref->GetSource();
+                if (!member || member == winner || !member->IsInWorld() ||
+                    !member->IsInMap(winner))
+                    continue;
+                raiders.push_back({member->GetName(),
+                                   static_cast<unsigned>(member->GetFreeInventorySpace()),
+                                   winner->GetExactDist(member), member->IsAlive()});
+            }
+
+            int const piece = OverseerLootCouncil::PieceToHandOver(pieces);
+            int const helper = OverseerLootCouncil::WhoTakesThePiece(raiders);
+            if (piece < 0 || helper < 0)
+            {
+                LOG_INFO("module.overseer",
+                         "overseer: '{}' has no room for the won item {} and {}", name,
+                         drop.itemId,
+                         piece < 0 ? "carries no plain piece it could hand over"
+                                   : "no raider with room stands beside it");
+                return std::string();
+            }
+            Item* const item = stacks[static_cast<std::size_t>(piece)];
+            std::string const itemName = item->GetTemplate()->Name1;
+            std::string const& to = raiders[static_cast<std::size_t>(helper)].name;
+            char const* status = "error";
+            std::string out;
+            char const* const wall = DoTrade(
+                winner, to, "guid:" + std::to_string(item->GetGUID().GetCounter()), status, out);
+            LOG_INFO("module.overseer",
+                     "overseer: '{}' has no room for the won item {} and hands '{}' to '{}': {}",
+                     name, drop.itemId, itemName, to, *wall ? wall : "done");
+            return *wall ? std::string() : "made room: " + itemName + " went to " + to;
         }
     };
 

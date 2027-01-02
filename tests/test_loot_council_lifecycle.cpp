@@ -371,6 +371,97 @@ void TestCorpseUnavailableRetry()
     Expect(goneStore.givens.empty(), "a gone drop is given to nobody");
 }
 
+// The winner with full bags hands one piece on and takes the drop itself.
+void TestRoomForAWonDrop()
+{
+    InMemoryCouncilStore store;
+    FakeMasterLootPort port;
+    port.sight.reachable = true;
+    port.sight.masterAtCorpse = true;
+    port.sight.master = "Mast";
+    port.sight.reacher = "Og";
+    port.gives = {{"Grug", {GiveResult::Refused, RECIPIENT_BAGS_FULL}},
+                  {"Og", {GiveResult::Given, "41"}},
+                  {"Mast", {GiveResult::Given, "42"}}};
+    port.rooms = {{"Grug", "made room: a pouch went to Og"}};
+    TestDrops drops;
+    auto const won = [&](char const* key)
+    {
+        drops[key] = TestDrop{};
+        drops[key].openedAt = 100;
+        drops[key].recipient = "Grug";
+        drops[key].ranked = {"Og"};
+        drops[key].decided = true;
+        store.rows[key] = RowAt(RowStatus::Open);
+    };
+    won("drop:7");
+    DeliverDecidedDrops(120, drops, store, port, [](DropOutcome const&) {});
+    Expect(port.tried == std::vector<std::string>{"Grug", "Grug"},
+           "the winner is asked again once room was made, and nobody else is");
+    Expect(store.givens.size() == 1 && store.givens.back().given == "Grug" &&
+               store.givens.back().outcome ==
+                   "handed over by the master looter (made room: a pouch went to Og)",
+           "the winner has the drop and the row says how room was made");
+
+    // Nobody can help: the drop goes down the ranking as it always did.
+    port.rooms.clear();
+    port.roomAsked.clear();
+    port.tried.clear();
+    port.gives["Grug"] = {GiveResult::Refused, RECIPIENT_BAGS_FULL};
+    won("drop:8");
+    DeliverDecidedDrops(120, drops, store, port, [](DropOutcome const&) {});
+    Expect(port.roomAsked == std::vector<std::string>{"Grug"}, "room is asked for once");
+    Expect(port.tried == std::vector<std::string>{"Grug", "Og"} &&
+               store.givens.back().given == "Og",
+           "without room the next in the ranking takes the drop");
+
+    // Another refusal is no matter of room.
+    port.roomAsked.clear();
+    port.gives["Grug"] = {GiveResult::Refused, "the recipient already has one"};
+    won("drop:9");
+    DeliverDecidedDrops(120, drops, store, port, [](DropOutcome const&) {});
+    Expect(port.roomAsked.empty(), "no piece changes hands for another refusal");
+}
+
+void TestThePieceAndWhoTakesIt()
+{
+    auto const piece = [](unsigned cls, unsigned sub, unsigned quality, unsigned price,
+                          unsigned count)
+    { return CarriedPiece{cls, sub, quality, price, count, 0, true, false}; };
+    Expect(PieceToHandOver({}) == -1, "empty bags hold nothing to hand over");
+    Expect(PieceToHandOver({piece(4, 2, 2, 100, 1), piece(7, 9, 1, 250, 3), piece(4, 1, 1, 500, 1)}) ==
+               2,
+           "plain before uncommon, and the stack a vendor pays least for");
+    for (unsigned cls : {0u, 5u, 6u, 12u, 13u})
+        Expect(!MayChangeHands(piece(cls, 0, 1, 10, 1)),
+               "what it drinks, casts with, shoots or needs for a quest or lock stays");
+    Expect(!MayChangeHands(piece(15, 1, 1, 10, 5)), "a reagent among the miscellaneous stays");
+    Expect(MayChangeHands(piece(15, 0, 0, 10, 5)), "junk may go");
+    Expect(!MayChangeHands(piece(9, 0, 2, 0, 1)), "a piece without a price stays");
+    Expect(!MayChangeHands(piece(4, 1, 3, 10, 1)), "a rare piece stays");
+    // The tools of a trade are plain, unbound and cheap, so they would go first.
+    Expect(!MayChangeHands(piece(2, 14, 1, 16, 1)), "a mining pick or a skinning knife stays");
+    Expect(!MayChangeHands(piece(2, 20, 1, 4, 1)), "a fishing pole stays");
+    Expect(!MayChangeHands(piece(7, 11, 1, 200, 1)), "a jeweler's kit stays");
+    CarriedPiece tool = piece(7, 12, 1, 124, 1);
+    tool.toolCategory = 6;
+    Expect(!MayChangeHands(tool), "whatever the core calls a tool stays");
+    Expect(PieceToHandOver({piece(2, 14, 1, 16, 1), tool, piece(4, 1, 2, 900, 1)}) == 2,
+           "the plain armour goes before any tool");
+    CarriedPiece bound = piece(4, 1, 1, 10, 1);
+    bound.tradeable = false;
+    CarriedPiece kept = piece(4, 1, 1, 10, 1);
+    kept.reserved = true;
+    Expect(PieceToHandOver({bound, kept}) == -1, "a bound or a reserved piece stays");
+
+    Expect(WhoTakesThePiece({{"Og", 3, 5.0f, true}, {"Ugga", 9, 9.0f, true}}) == 1,
+           "the one with the most room takes it");
+    Expect(WhoTakesThePiece({{"Og", 9, 12.0f, true},
+                             {"Ugga", 9, 2.0f, false},
+                             {"Zug", 1, 2.0f, true}}) == -1,
+           "nobody out of reach, dead, or down to the last slot is asked");
+}
+
 void TestAdapterWiring()
 {
     std::ifstream source("src/mod_overseer.cpp");
@@ -429,6 +520,14 @@ void TestAdapterWiring()
     };
     Expect(text.find("static bool MasterLootGive(Group* group") != std::string::npos,
            "the master-loot give is declared once");
+    // Room is made through the core's trade window and by nothing else.
+    Expect(portBody.find("DoTrade(") != std::string::npos &&
+               portBody.find("ItemKept(winner, item)") != std::string::npos &&
+               portBody.find("proto->TotemCategory") != std::string::npos &&
+               portBody.find("DestroyItem(") == std::string::npos &&
+               portBody.find("DoDestroy(") == std::string::npos &&
+               portBody.find("MoveItemFromInventory(") == std::string::npos,
+           "a piece changes hands by trade, never a reserved one, and nothing is destroyed");
     Expect(countIn(text, "MasterLootGive(") == countIn(portBody, "MasterLootGive(") + 1,
            "the port is the sole caller of the master-loot give");
     Expect(text.find("port.TryGive(ref, anchor->GetName(), master->GetName(), why)") !=
@@ -488,6 +587,8 @@ int main()
     TestFallbackHandOver();
     TestDecidedDelivery();
     TestCorpseUnavailableRetry();
+    TestRoomForAWonDrop();
+    TestThePieceAndWhoTakesIt();
     TestAdapterWiring();
     std::cout << "test_loot_council_lifecycle: ok\n";
 }
