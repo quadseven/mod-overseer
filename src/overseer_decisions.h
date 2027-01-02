@@ -35498,6 +35498,12 @@ enum class BossKillBasis
 
 BossKillBasis ClassifyBossKill(bool inDungeon, bool encounterCredit, bool dungeonBossFlag);
 
+// Whether one of the core's two kill hooks named a player for this death:
+// OnPlayerCreatureKill runs for a player's own blow, and
+// OnPlayerCreatureKilledByPet for a pet's or a totem's whose owner is a player.
+// A creature that ends its own life, or falls to a guardian, has neither.
+bool KillHookRan(bool killerIsPlayer, bool killerIsPetOrTotem, bool ownerIsPlayer);
+
 // Whose boss kill is recorded: a roster character's, and a story guild
 // member's, whose guild runs would otherwise count bosses no row names
 // (#1993). A stranger's is not.

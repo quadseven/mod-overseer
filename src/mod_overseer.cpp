@@ -102618,6 +102618,54 @@ public:
     OverseerFinderScript() : PacketSentScript("OverseerFinderScript") {}
 };
 
+// Who a death with no killing blow of a player's is booked on: the one the core
+// gave the loot to, or a member of that group in the same map when that one is
+// not there. Nobody when players did not earn the loot, for the core clears the
+// recipient then.
+Player* DeathLootPlayer(Creature* killed)
+{
+    Player* const recipient = killed->GetLootRecipient();
+    if (recipient && recipient->IsInMap(killed))
+        return recipient;
+    if (Group* const group = killed->GetLootRecipientGroup())
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* const member = ref->GetSource())
+                if (member->IsInMap(killed))
+                    return member;
+    return nullptr;
+}
+
+// THE DEATHS NO KILL HOOK SEES (wow-overseer#2741). Unit::Kill fills a boss's
+// corpse for the raid that fought it whoever struck last, but it calls
+// OnPlayerCreatureKill and OnPlayerCreatureKilledByPet only for a player's, a
+// pet's or a totem's blow. A boss that ends its own life left a full corpse the
+// loot council never heard of and no boss_kill row. Unit::Kill calls this hook
+// last, for every death in the world, so the cheap tests come first.
+class OverseerDeathScript : public UnitScript
+{
+public:
+    OverseerDeathScript() : UnitScript("OverseerDeathScript", true, {
+        UNITHOOK_ON_UNIT_DEATH,
+    }) {}
+
+    void OnUnitDeath(Unit* unit, Unit* killer) override
+    {
+        Creature* const killed = unit ? unit->ToCreature() : nullptr;
+        Map const* const map = killed ? killed->FindMap() : nullptr;
+        if (!map || !map->IsDungeon())
+            return;
+        if (killer && OverseerDecisions::KillHookRan(
+                          killer->IsPlayer(), killer->IsPet() || killer->IsTotem(),
+                          killer->GetCharmerOrOwnerPlayerOrPlayerItself() != nullptr))
+            return;
+        Player* const credited = DeathLootPlayer(killed);
+        if (!credited)
+            return;
+        NoteCouncilLoot(credited, killed);
+        RecordBossKill(credited, killed);
+    }
+};
+
 // THE FAMILY METER'S EARS. OnDamage and OnHeal fire for every hit and heal in
 // the world, on map update threads, so each one looks a guid up and returns
 // unless a roster member is on either end. A pet's or totem's damage counts
@@ -103647,6 +103695,7 @@ void Addmod_overseerScripts()
     new OverseerFinderScript();
     new OverseerKeepScript();
     new OverseerMeterScript();
+    new OverseerDeathScript();
     new OverseerLedgerScript();
     new OverseerAuraScript();
     new OverseerAuctionScript();
