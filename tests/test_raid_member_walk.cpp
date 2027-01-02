@@ -217,6 +217,37 @@ void ThePlacesThatAsk()
     Check("the loan is noted where the travel drive lends it",
           lends != std::string::npos && grants != std::string::npos && lends - grants < 1500);
     Check("and nowhere else", Count(text, "_raidWalkLoans.insert(") == 1);
+
+    // `follow` pulls a walker to its leader, and the far walk lets any walk under way
+    // end first: one step of it was a minute the wrong way.
+    std::size_t const takes = text.find("    void TakeFollowForTheRaidWalk(");
+    std::string const taken = takes == std::string::npos ? "" : text.substr(takes, 700);
+    std::size_t const asksWalk = taken.find("!WalksToItsRaid(name)");
+    std::size_t const off = taken.find("ChangeStrategy(\"-follow\", BOT_STATE_NON_COMBAT)");
+    Check("a raid's walk takes `follow` off, and no other errand does",
+          asksWalk != std::string::npos && off != std::string::npos && asksWalk < off &&
+              taken.find("_raidWalkFollow.insert(name);") != std::string::npos);
+    std::size_t const sends = text.find("botAI->rpgInfo.ChangeToWanderNpc(moverEntry, aimAt);");
+    std::size_t const before = text.rfind("TakeFollowForTheRaidWalk(name, botAI);", sends);
+    Check("before each step it is sent", sends != std::string::npos &&
+                                             before != std::string::npos && sends - before < 200);
+    std::size_t const returns = text.find("    void ReturnRaidWalkFollow()");
+    std::string const back = returns == std::string::npos ? "" : text.substr(returns, 1700);
+    Check("it is given back by the loan's own rule, not to who leads",
+          back.find("D::ReadRaidWalkLoan(facts)") != std::string::npos &&
+              back.find("facts.steersAnyway = member && LeadsItsParty(member);") !=
+                  std::string::npos &&
+              back.find("ChangeStrategy(\"+follow\", BOT_STATE_NON_COMBAT)") !=
+                  std::string::npos);
+    Check("on every raid poll, after the loan",
+          text.find("        SettleRaidWalkLoans();\n        ReturnRaidWalkFollow();\n") !=
+              std::string::npos);
+    std::size_t const regrants = text.find("had a master but no follow strategy");
+    std::size_t const regrantAsks = text.rfind("if (!botAI->HasStrategy(\"follow\"", regrants);
+    Check("the party poll does not put it on under the walk",
+          regrants != std::string::npos && regrantAsks != std::string::npos &&
+              text.substr(regrantAsks, regrants - regrantAsks).find("!_raidWalkFollow.count(p->GetName())") !=
+                  std::string::npos);
     std::string const drive = Body(text, "    void DriveRaidSeatWalks(");
     Check("a member that left the raid loses its aim",
           drive.find("_travelAims.ReleaseRunAim(*it, aim") != std::string::npos);
