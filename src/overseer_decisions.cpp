@@ -1498,6 +1498,20 @@ AirborneSetDownReading ReadAirborneSetDown(AirborneSetDown const& landing,
                : AirborneSetDownReading::Elsewhere;
 }
 
+// Whether the walk rung was taken from about here within the hour before this stand
+// began: then it did not hold, and only the stone is left for as long as the stand lasts.
+// Asked by the stand's start, not by the clock, or the walk would come due again just
+// before the refusals that end with the stand's first hour, and start that hour anew.
+static bool StallRecoveryWalkedFrom(StallRecoveryState const& state, float x, float y,
+                                    std::int64_t now, StallRecoveryLimits const& limits)
+{
+    float const dx = x - state.walkedX;
+    float const dy = y - state.walkedY;
+    std::int64_t const began = state.offMeshReleases > 0 ? state.since : now;
+    return state.walkedAt != 0 && began - state.walkedAt < limits.seconds &&
+           dx * dx + dy * dy <= limits.movedResetYards * limits.movedResetYards;
+}
+
 StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
                                        StallRecoveryFacts const& facts,
                                        StallRecoveryLimits const& limits)
@@ -1514,6 +1528,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
         state.readingSaidAt = 0;
         state.stillSince = 0;
         state.stillRule = false;
+        state.lookAfterWalk = false;
         if (facts.footing == StallFooting::OnMeshDisconnected &&
             (state.unreachableSaidAt == 0 ||
              facts.now - state.unreachableSaidAt >= limits.saySeconds))
@@ -1569,15 +1584,28 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
     if (state.escalated)
         return verdict;
 
-    if (facts.nearestPolygonYards >= 0.f && facts.nearestPolygonYards <= limits.nearestMeshYards &&
-        facts.walkSafe)
+    bool const walked = StallRecoveryWalkedFrom(state, facts.x, facts.y, facts.now, limits);
+    if (!walked && facts.nearestPolygonYards >= 0.f &&
+        facts.nearestPolygonYards <= limits.nearestMeshYards && facts.walkSafe)
     {
-        state.escalated = true;
+        // THE WALK ENDS THIS STAND. A walker led back to the spot begins a new one, with
+        // every bound counted from its first reading there; only the walk is remembered.
+        state.offMeshReleases = 0;
+        state.since = 0;
+        state.stillSince = 0;
+        state.walkedAt = facts.now;
+        state.walkedX = facts.x;
+        state.walkedY = facts.y;
+        state.lookAfterWalk = true;
         verdict.action = StallRecoveryAction::WalkToMesh;
         verdict.reason = "the nearest polygon the server finds is within reach and the "
                          "walk to it holds ground";
         return verdict;
     }
+
+    char const* const noWalk =
+        walked ? "it was walked to the mesh from here and stands here again, and "
+               : "no safe polygon within reach to walk to, and ";
 
     PlaneHearthFacts hearth;
     hearth.onPlane = true;
@@ -1633,8 +1661,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
     {
         state.escalated = true;
         verdict.action = StallRecoveryAction::Hearth;
-        verdict.reason = "no safe polygon within reach to walk to, and its hearthstone is "
-                         "ready and bound on this map";
+        verdict.reason = std::string(noWalk) + "its hearthstone is ready and bound on this map";
         if (facts.offMeshFromAirborneSetDown)
             verdict.reason += "; the airborne guard set it down here, and the stand is past "
                               "the " +
@@ -1652,7 +1679,7 @@ StallRecoveryVerdict StallRecoveryStep(StallRecoveryState& state,
     {
         state.refusalSaidAt = facts.now;
         verdict.action = StallRecoveryAction::SayNoRecovery;
-        verdict.reason = std::string("no safe polygon within reach to walk to, and ") +
+        verdict.reason = std::string(noWalk) +
                          (ownRefusal.empty() ? hearthVerdict.reason : ownRefusal);
     }
     return verdict;
@@ -1697,6 +1724,17 @@ bool StallRecoveryMayRead(bool alive, bool inCombat)
 bool StallRecoveryIdleDue(StallRecoveryState& state, float x, float y, std::int64_t now,
                           StallRecoveryLimits const& limits, std::int64_t intervalSeconds)
 {
+    // AFTER THE WALK RUNG the walker may be back at the spot with no release to say so.
+    // It is looked at there until one reading finds it on the mesh.
+    if (!state.escalated && StallRecoveryWalkedFrom(state, x, y, now, limits) &&
+        now - state.walkedAt >= limits.stillSeconds &&
+        (state.lookAfterWalk || state.offMeshReleases > 0))
+    {
+        if (state.idleReadAt != 0 && now - state.idleReadAt < intervalSeconds)
+            return false;
+        state.idleReadAt = now;
+        return true;
+    }
     if (state.offMeshReleases == 0 || state.escalated ||
         state.offMeshReleases < limits.releases ||
         (now - state.since < limits.seconds && !StallRecoveryStood(state, x, y, now, limits)))
