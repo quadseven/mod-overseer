@@ -20115,6 +20115,14 @@ constexpr char const* RAID_BOSS_WIPES_WHY =
     "the raid wiped five times without another boss dead; the order ends";
 static_assert(RAID_BOSS_WIPE_LIMIT == 5, "RAID_BOSS_WIPES_WHY names the number");
 
+// Too few of a big raid are inside and alive to clear. A cleared instance has
+// nothing left to be too few for.
+bool RaidIsShortInside(RaidRunFacts const& facts)
+{
+    return !facts.cleared && facts.inWorld > RAID_HOLD_SMALL_RAID &&
+           facts.insideAlive * 100 < facts.inWorld * RAID_HOLD_LEAST_PCT;
+}
+
 // The raid, the head inside and alive, and no wipe: HOLD, or CLEAR.
 RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
 {
@@ -20166,6 +20174,10 @@ RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
     }
 
     bool const waited = facts.heldSeconds >= RAID_HOLD_WAIT_SECONDS;
+    // For raiders outside and for the dead a short raid waits up to the ceiling.
+    bool const waitedForMembers =
+        waited && (facts.heldSeconds >= RAID_HOLD_COMBAT_CEILING_SECONDS ||
+                   !RaidIsShortInside(facts));
     if (facts.heldSeconds < RAID_HOLD_SETTLE_SECONDS)
     {
         step.why = "the raid settles and buffs at the entrance";
@@ -20187,12 +20199,12 @@ RaidRunStep StepRaidRunInside(RaidRunPhase current, RaidRunFacts const& facts)
                    "raid clears with whoever is ready";
         return step;
     }
-    if (!waited && facts.inside < facts.inWorld)
+    if (!waitedForMembers && facts.inside < facts.inWorld)
     {
         step.why = "waiting for raid members still outside";
         return step;
     }
-    if (!waited && facts.insideDead > 0)
+    if (!waitedForMembers && facts.insideDead > 0)
     {
         step.why = "waiting for the dead inside to be resurrected";
         return step;
