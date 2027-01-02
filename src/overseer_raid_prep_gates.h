@@ -185,10 +185,37 @@ struct RaidPrepGateState
     std::set<std::string> consumableNothingSaid;
 
     // The dungeon-brain pause. `brainRefusedAt` bounds the retry after a
-    // refusal (or when no bot would take the action).
+    // refusal (or when no bot would take the action). `brainPauseAsked` stays
+    // set from the first pause sent until a resume is accepted, whatever the
+    // pause was answered with: a pause written down as refused can have landed.
     bool brainPaused{false};
+    bool brainPauseAsked{false};
     std::time_t brainRefusedAt{0};
 };
+
+// Whether the pull waits for the run's own gate, which ends by itself. CLEAR's
+// stall clock does not run meanwhile.
+inline bool RaidPrepHoldsPull(RaidPrepEffects const& effects)
+{
+    return effects.hold && !effects.pullHoldTimedOut;
+}
+
+// What the run remembers of a pause or resume it sent. `accepted` is the answer
+// of the head, whose brain drives the raid.
+inline void RecordRaidPrepBrainAnswer(RaidPrepGateState& state, bool pause, bool accepted,
+                                      std::time_t now)
+{
+    if (pause)
+        state.brainPauseAsked = true;
+    if (!accepted)
+    {
+        state.brainRefusedAt = now;
+        return;
+    }
+    state.brainPaused = pause;
+    if (!pause)
+        state.brainPauseAsked = false;
+}
 
 inline void AddRaidPrepLog(RaidPrepEffects& effects, RaidPrepLogLevel level,
                            std::string text)
@@ -567,8 +594,10 @@ inline RaidPrepEffects StepPrePullGates(RaidPrepGateState& state,
     effects.hold = repairHold || reading.bagHold;
     if (reading.clearPhase && reading.hasHead)
     {
-        bool const shouldPause = effects.hold && !holdTimedOut;
-        if (shouldPause != state.brainPaused &&
+        bool const shouldPause = RaidPrepHoldsPull(effects);
+        bool const change = shouldPause ? !state.brainPaused
+                                        : state.brainPaused || state.brainPauseAsked;
+        if (change &&
             reading.now - state.brainRefusedAt >= RAID_PREP_BRAIN_RETRY_SECONDS)
         {
             effects.brainChangeRequested = true;
