@@ -1711,6 +1711,13 @@ struct StallRecoveryState
     float anchorX{0.f};
     float anchorY{0.f};
     bool escalated{false};
+    // The last walk to the mesh: when, and from where. It is not taken from the same
+    // spot for a stand that began within StallRecoveryLimits::seconds, so a walk that did not hold is
+    // answered by the stone. `lookAfterWalk` asks for a reading there without a release.
+    std::int64_t walkedAt{0};
+    float walkedX{0.f};
+    float walkedY{0.f};
+    bool lookAfterWalk{false};
     std::int64_t unreachableSaidAt{0};
     std::int64_t refusalSaidAt{0};
     // When the reading was last said past the bound (StallRecoveryVerdict::
