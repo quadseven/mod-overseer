@@ -65642,7 +65642,8 @@ private:
                         MAIL_WALK_HOLD_VERB);
             return D::WalkRefusalFor(D::WalkGoal::Spawn, D::MailWalkRefusal::GroundRefused);
         }
-        FarWalkStarts()[name].push_back(static_cast<int64_t>(std::time(nullptr)));
+        if (D::RaidSeatWalkSpendsTheHour(ev.startYards))
+            FarWalkStarts()[name].push_back(static_cast<int64_t>(std::time(nullptr)));
         MailWalkCheck check;
         check.id = D::RAID_SEAT_WALK_ROW;
         check.targetName = name;
@@ -65689,8 +65690,12 @@ private:
             PruneFarWalkBudget(now);
             auto const mine = FarWalkStarts().find(name);
             facts.budget = D::FarWalkBudgetGate(
-                mine == FarWalkStarts().end() ? std::vector<int64_t>() : mine->second, now,
-                farUnderWay, FarWalkAtOnce(), FarWalkStartsPerBot());
+                mine == FarWalkStarts().end() ||
+                        !D::RaidSeatWalkSpendsTheHour(member->GetExactDist(
+                            door->stageX, door->stageY, door->stageZ))
+                    ? std::vector<int64_t>()
+                    : mine->second,
+                now, farUnderWay, FarWalkAtOnce(), FarWalkStartsPerBot());
         }
         D::RaidSeatWayStep step = D::DecideRaidSeatWay(facts, memo);
 
@@ -66188,7 +66193,16 @@ private:
                     run.guildReturnSince.erase(name);
                     run.guildReturnExpiredSaid.erase(name);
                     if (RaidSeatWalkUnderWay(name))
+                    {
                         EndRaidSeatWalk(name, "the raider reached the staging point");
+                        // This poll saw it at the door before its walk did. It arrived, so
+                        // its tries are given back as RaidSeatWalkEnded does.
+                        auto const seat = run.guildSeats.find(name);
+                        if (seat != run.guildSeats.end())
+                            OverseerDecisions::NoteRaidSeatEnd(
+                                seat->second, true, false,
+                                static_cast<int64_t>(std::time(nullptr)));
+                    }
                     bool const stepping =
                         StepOntoRaidTrigger(roster.family, run, door, trigger, member);
                     // In HOLD the door still holds it, and its hold's stop is lent for

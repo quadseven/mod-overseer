@@ -10,6 +10,7 @@
 
 #include "overseer_decisions.h"
 
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -117,6 +118,29 @@ void LoneSeatDeathCountSurvivesEndRaidSeatWalks()
           DecideRaidSeatWay(facts, memo).way == RaidSeatWay::GivenUp);
 }
 
+void AShortWayBackCostsNoFarWalk()
+{
+    Check("60 yards spend none of the hour", !RaidSeatWalkSpendsTheHour(60.f));
+    Check("100 yards do", RaidSeatWalkSpendsTheHour(100.f));
+    Check("a way over the continent does", RaidSeatWalkSpendsTheHour(6000.f));
+    Check("no number does", RaidSeatWalkSpendsTheHour(std::nanf("")));
+}
+
+void AnArrivalGivesTheTriesBack()
+{
+    RaidSeatWalkMemo memo;
+    for (unsigned i = 0; i < 2 * RAID_SEAT_WALK_TRIES; ++i)
+    {
+        NoteRaidSeatStart(memo);
+        NoteRaidSeatEnd(memo, true, false, 1000 + i);
+    }
+    RaidSeatWayFacts facts;
+    facts.onDoorMap = true;
+    facts.now = 2000;
+    Check("a seat led off the door again and again is still sent",
+          DecideRaidSeatWay(facts, memo).way == RaidSeatWay::Walk);
+}
+
 void AdapterWiresGuildSeatReturnToDoor()
 {
     std::string const text = Read("src/mod_overseer.cpp");
@@ -140,6 +164,16 @@ void AdapterWiresGuildSeatReturnToDoor()
               Has(doorWalk, "DriveRaidGuildSeatReturn(roster.family, run, door, member, name);"));
     Check("toDoor ends guild seat walk when arriving at staging",
           Has(doorWalk, "EndRaidSeatWalk(name, \"the raider reached the staging point\")"));
+    std::size_t const ended =
+        doorWalk.find("EndRaidSeatWalk(name, \"the raider reached the staging point\")");
+    std::size_t const back = doorWalk.find("seat->second, true, false,");
+    Check("and counts it as arrived", ended != std::string::npos &&
+                                          back != std::string::npos && ended < back);
+    Check("a short walk spends none of the hour's far walks",
+          Has(text, "if (D::RaidSeatWalkSpendsTheHour(ev.startYards))\n"
+                    "            FarWalkStarts()[name].push_back("));
+    Check("nor is it refused for them", Has(Body(text, "    bool DriveRaidGuildSeat("),
+                                            "!D::RaidSeatWalkSpendsTheHour(member->GetExactDist("));
     Check("toDoor clears return clock when inside or on trigger",
           Has(doorWalk, "run.guildReturnSince.erase(name);"));
 
@@ -171,6 +205,8 @@ int main()
     LivingGuildSeatReturnWindowMatchesGhosts();
     CombatStillRefusesReturnWalk();
     LoneSeatDeathCountSurvivesEndRaidSeatWalks();
+    AShortWayBackCostsNoFarWalk();
+    AnArrivalGivesTheTriesBack();
     AdapterWiresGuildSeatReturnToDoor();
     if (failures == 0)
         std::printf("ok\n");
