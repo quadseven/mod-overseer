@@ -96,12 +96,12 @@ void TestWiring()
     std::string const source = Read("src/mod_overseer.cpp");
     Expect(!source.empty(), "src/mod_overseer.cpp is readable");
 
-    std::string const reach = Between(source, "    static Creature* ReachCouncilCorpse(",
+    std::string const reach = Between(source, "    static WorldObject* ReachCouncilCorpse(",
                                       "    struct CoreMasterLootPort");
     Expect(!reach.empty(), "ReachCouncilCorpse sits just before the master-loot port");
     Expect(InOrder(reach, {"ObjectAccessor::FindPlayer(ObjectGuid(drop.anchor))",
                            "drop.recipient", "drop.ranked",
-                           "ObjectAccessor::GetCreature(*through, ObjectGuid(drop.creature))",
+                           "FindCouncilSource(*through, ObjectGuid(drop.creature))",
                            "group = through->GetGroup()", "reacher = through"}),
            "the corpse is reached through the anchor, then the recipient and the ranking");
     Expect(reach.find("through->IsInWorld()") != std::string::npos,
@@ -152,12 +152,45 @@ void TestWiring()
            "the council's poll passes its clock to the handoff");
 }
 
+// A boss that never dies leaves his reward in a chest. Under master loot its
+// opener gets nothing above the threshold, so the council has to hand it out.
+void TestChestWiring()
+{
+    std::string const source = Read("src/mod_overseer.cpp");
+    std::string const loot =
+        Between(source, "Loot* CouncilLootOf(WorldObject* source)", "void NoteCouncilLoot(");
+    Expect(InOrder(loot, {"ToCreature()", "&creature->loot", "ToGameObject()", "&chest->loot",
+                          "guid.IsGameObject()", "ObjectAccessor::GetGameObject(through, guid)",
+                          "ObjectAccessor::GetCreature(through, guid)"}),
+           "the council finds a chest and its loot as it finds a corpse");
+
+    std::string const hook =
+        Between(source, "void OnPlayerBeforeSendLoot(", "class OverseerDoorScript");
+    Expect(InOrder(hook, {"lootGuid.IsGameObject()", "TakeChestLoot(",
+                          "NoteCouncilChest(player, lootGuid)"}),
+           "a chest is shown to the council when its window opens");
+    std::string const chest =
+        Between(source, "void NoteCouncilChest(", "what an equip displaced");
+    Expect(InOrder(chest, {"GAMEOBJECT_TYPE_CHEST", "chest.groupLootRules",
+                           "NoteCouncilLoot(opener, chest)"}),
+           "only a chest under group rules is the council's");
+
+    std::string const note =
+        Between(source, "void NoteCouncilLoot(", "void NoteCouncilChest(");
+    Expect(InOrder(note, {"GetLootMethod() != MASTER_LOOT", "g_councilRoster.count(",
+                          "noted.creature == killed->GetGUID()", "g_councilKills.push_back("}),
+           "only a family's raid under master loot is noted, and each source once");
+    Expect(source.find("return known.creature == kill.creature;") != std::string::npos,
+           "a chest opened again while the council has it is not taken up twice");
+}
+
 }  // namespace
 
 int main()
 {
     TestRule();
     TestWiring();
+    TestChestWiring();
     if (failures)
     {
         std::fprintf(stderr, "test_loot_council_corpse_reach: %d failure(s)\n", failures);

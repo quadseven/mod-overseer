@@ -5,6 +5,8 @@
 #include <cstdio>
 
 void DispatchLootHook(Player*, ObjectGuid, Loot&);
+// A chest's loot is not this replay's subject.
+void NoteCouncilChest(Player*, ObjectGuid) {}
 
 class Runtime
 {
