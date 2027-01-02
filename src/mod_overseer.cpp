@@ -24988,6 +24988,8 @@ private:
         bool corpseAwaySaid{false};
     };
     std::map<std::string, CouncilDrop> _councilDrops;
+    // Pieces whose winner had no room; a restart forgets them.
+    std::vector<OverseerLootCouncil::OwedPiece> _councilOwed;
 
     struct CouncilCorpse
     {
@@ -25540,6 +25542,55 @@ private:
                      name, drop.itemId, itemName, to, *wall ? wall : "done");
             return *wall ? std::string() : "made room: " + itemName + " went to " + to;
         }
+
+        // The holder of an owed piece trades it to its winner through the
+        // core's trade window, which has the last word.
+        OverseerLootCouncil::OwedStep HandOwed(OverseerLootCouncil::OwedPiece const& piece,
+                                               std::string& why) override
+        {
+            using OverseerLootCouncil::OwedAct;
+            using OverseerLootCouncil::OwedStep;
+            Player* holder = ObjectAccessor::FindPlayerByName(piece.holder);
+            Player* winner = ObjectAccessor::FindPlayerByName(piece.winner);
+            Item* item = holder ? holder->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(
+                                      static_cast<uint32>(piece.itemGuid)))
+                                : nullptr;
+            OverseerLootCouncil::OwedFacts facts;
+            facts.bothHere = holder && winner && holder->IsInWorld() && winner->IsInWorld();
+            facts.held = item != nullptr;
+            if (facts.bothHere && item)
+            {
+                facts.windowOpen = !item->IsSoulBound() || item->IsBOPTradable();
+                facts.winnerAllowed = !item->IsBindedNotWith(winner);
+                facts.worn = item->IsEquipped();
+                facts.bothAlive = holder->IsAlive() && winner->IsAlive();
+                facts.peace = !holder->IsInCombat() && !winner->IsInCombat();
+                facts.yards = holder->IsInMap(winner) ? holder->GetExactDist(winner)
+                                                      : OverseerLootCouncil::ROOM_TRADE_YARDS + 1.0f;
+                ItemPosCountVec dest;
+                facts.room = winner->CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false) !=
+                             EQUIP_ERR_INVENTORY_FULL;
+            }
+            OwedAct act = OverseerLootCouncil::OwedNext(facts, why);
+            if (act == OwedAct::LetGo)
+                return OwedStep::Over;
+            if (act == OwedAct::MakeRoom)
+            {
+                OverseerLootCouncil::DropRef drop;
+                drop.itemId = piece.itemId;
+                if (!MakeRoom(drop, piece.holder, piece.winner).empty())
+                    act = OwedAct::Trade;
+            }
+            if (act != OwedAct::Trade)
+                return OwedStep::Wait;
+            char const* status = "error";
+            std::string out;
+            char const* const wall = DoTrade(holder, piece.winner,
+                                             "guid:" + std::to_string(piece.itemGuid), status, out,
+                                             true);
+            why = *wall ? wall : "traded";
+            return *wall ? OwedStep::Wait : OwedStep::Handed;
+        }
     };
 
     // The master looter hands each decided drop over: the recipient, then the
@@ -25599,8 +25650,26 @@ private:
                                 RecordItemLoot(receiver, item,
                                                OverseerDecisions::ItemVia::Council,
                                                out.source);
+                        if (!out.owedTo.empty())
+                            _councilOwed.push_back(
+                                {out.itemGuid, out.itemId, out.given, out.owedTo, now});
                         break;
                 }
+            });
+        OverseerLootCouncil::DriveOwedPieces(
+            now, _councilOwed, port,
+            [](OverseerLootCouncil::OwedPiece const& piece, OverseerLootCouncil::OwedStep step,
+               std::string const& why)
+            {
+                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(piece.itemId);
+                LOG_INFO("module.overseer",
+                         "overseer: loot council - {}, won by '{}' and held by '{}': {} ({})",
+                         proto ? proto->Name1 : std::to_string(piece.itemId), piece.winner,
+                         piece.holder,
+                         step == OverseerLootCouncil::OwedStep::Handed
+                             ? "the winner has it now"
+                             : "it stays with its holder",
+                         why);
             });
     }
 
@@ -79212,7 +79281,7 @@ private:
     // them again and remains the authority.
     static char const* DoTrade(Player* giver, std::string const& receiverName,
                                std::string const& command, char const*& status,
-                               std::string& out)
+                               std::string& out, bool wonPiece = false)
     {
         auto refuse = [&](char const* reason, char const* detail) -> char const*
         {
@@ -79303,12 +79372,15 @@ private:
         // Soulbound named separately for the same reason DoGive names it: it
         // is the one refusal that is permanent, and an operator told only
         // "cannot be traded" will retry it for ever.
-        if (item->IsSoulBound())
+        // A won piece is the exception: the core lets it pass for two hours to
+        // a player who was allowed the drop.
+        bool const mayPass = wonPiece && item->IsBOPTradable() && !item->IsBindedNotWith(receiver);
+        if (item->IsSoulBound() && !mayPass)
         {
             describe("refused", "item is soulbound to the giver");
             return "item is soulbound and can never be handed over";
         }
-        if (!item->CanBeTraded())
+        if (!item->CanBeTraded(false, mayPass))
         {
             describe("refused", "item cannot be traded (non-empty bag, worn bag, being looted, "
                                 "or bound by enchant)");
